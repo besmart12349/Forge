@@ -1,0 +1,18 @@
+{
+  "id": "c34f459fa6dd",
+  "kind": "evaluation",
+  "benchmark": "hellaswag",
+  "model": "mlx-community/Qwen2.5-1.5B-Instruct-4bit",
+  "runtime": "mlx",
+  "adapter_path": "/Users/brennanwells/Documents/Codex/2026-10-26/bu/outputs/forge-data/runs/346f97150eaa/adapters",
+  "max_samples": 100,
+  "cost_limit": 0.5,
+  "status": "failed",
+  "progress": 0,
+  "step": 0,
+  "iterations": 100,
+  "created_at": "16:15:06",
+  "logs": [],
+  "ended_at": "16:15:09",
+  "error": "Starting benchmark evaluation\u2026\nEvaluation failed: No module named '_lzma'"
+}
