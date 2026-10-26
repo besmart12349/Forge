@@ -16,8 +16,24 @@ main{padding:34px clamp(20px,4vw,58px) 55px;max-width:1480px;width:100%;margin:0
 @media(max-width:900px){.prepare-grid,.train-grid{grid-template-columns:1fr}.sidebar{width:205px}.app{grid-template-columns:205px 1fr}main{padding:27px 22px}}
 @media(max-width:640px){.app{grid-template-columns:1fr;grid-template-rows:40px 1fr}.sidebar{position:fixed;z-index:8;left:-235px;top:40px;bottom:0;width:220px;transition:left .2s;box-shadow:5px 0 22px #0002}.sidebar.open{left:0}.title{margin:0}.system-pill{font-size:0;right:10px}.system-pill .led{margin-right:4px}.page-head{align-items:flex-start;flex-direction:column;gap:14px}.button-row{width:100%}.button-row .btn{flex:1;justify-content:center}main{padding:22px 14px}.chat-card{height:calc(100vh - 160px);min-height:430px;grid-template-columns:1fr}.chat-side{display:flex;max-height:220px;overflow:auto}.page-run.active{height:calc(100vh - 80px)}.chat-body{padding:16px 12px}.metric-grid{grid-template-columns:1fr 1fr}.split{grid-template-columns:1fr 1fr}.steps .step{font-size:0}.step:not(:last-child):after{margin:0 5px}.step b{font-size:9px}}
 </style>
+<link rel="icon" type="image/png" href="/assets/foundation-mark.png">
+<style>
+#splash{position:fixed;inset:0;z-index:100;display:grid;place-items:center;background:var(--bg);transition:opacity .45s ease,visibility .45s;}
+#splash img{width:84px;height:84px;object-fit:contain;animation:splash-in .6s ease both;}
+#splash.done{opacity:0;visibility:hidden;}
+@keyframes splash-in{from{opacity:0;transform:scale(.92)}to{opacity:1;transform:none}}
+@media (prefers-reduced-motion:reduce){#splash img{animation:none}}
+</style>
 </head>
 <body>
+<div id="splash" aria-hidden="true"><img src="/assets/foundation-mark.png" alt="Foundation"></div>
+<script>
+(function(){var el=document.getElementById("splash");var t0=Date.now();
+function hide(){var wait=Math.max(0,900-(Date.now()-t0));setTimeout(function(){el.classList.add("done");setTimeout(function(){el.remove()},500)},wait)}
+if(document.readyState==="complete")hide();else window.addEventListener("load",hide);
+setTimeout(hide,4000);
+})();
+</script>
 <div class="app">
 <header class="titlebar"><div class="title">Forge</div></header>
 <aside class="sidebar" id="sidebar">
