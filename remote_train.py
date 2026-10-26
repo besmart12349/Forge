@@ -7,7 +7,7 @@ Install remotely with:
 import argparse, json, pathlib, torch
 from datasets import Dataset
 from peft import LoraConfig, PeftModel, TaskType, get_peft_model
-from transformers import AutoModelForCausalLM, AutoTokenizer, Trainer, TrainingArguments, DataCollatorForLanguageModeling
+from transformers import AutoModelForCausalLM, AutoTokenizer, Trainer, TrainerCallback, TrainingArguments, DataCollatorForLanguageModeling
 
 p = argparse.ArgumentParser()
 p.add_argument("--model", required=True)
@@ -45,14 +45,23 @@ if a.resume_adapter:
 else:
     config = LoraConfig(task_type=TaskType.CAUSAL_LM, r=16, lora_alpha=32, lora_dropout=0.05, target_modules="all-linear")
     model = get_peft_model(model, config)
+# Gradient checkpointing with frozen embeddings otherwise yields no gradients through LoRA layers.
+model.enable_input_require_grads()
 args = TrainingArguments(
     output_dir=a.output_dir, max_steps=a.iters, per_device_train_batch_size=a.batch_size,
     learning_rate=a.learning_rate, logging_steps=1, save_strategy="steps",
     save_steps=max(1, min(100, a.iters)), save_total_limit=2, report_to="none",
     bf16=bf16, fp16=not bf16, gradient_checkpointing=True,
     gradient_accumulation_steps=1, remove_unused_columns=False,
+    gradient_checkpointing_kwargs={"use_reentrant": False},
 )
-trainer = Trainer(model=model, args=args, train_dataset=dataset,
+class ForgeLog(TrainerCallback):
+    """Print lines the Forge server parses for step and loss (Trainer's dict logs are not parseable)."""
+    def on_log(self, args, state, control, logs=None, **kwargs):
+        if logs and "loss" in logs:
+            print("Iter " + str(state.global_step) + "/" + str(a.iters) + " loss=" + str(round(float(logs["loss"]), 4)), flush=True)
+
+trainer = Trainer(model=model, args=args, train_dataset=dataset, callbacks=[ForgeLog()],
                   data_collator=DataCollatorForLanguageModeling(tokenizer=tokenizer, mlm=False))
 trainer.train()
 trainer.save_model(a.output_dir)

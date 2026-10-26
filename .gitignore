@@ -1,0 +1,7 @@
+# Runtime data created by Forge (datasets, runs, adapters, exports, evaluations)
+forge-data/
+# Local Python environment created by run_forge.command
+.venv/
+# Python bytecode
+__pycache__/
+*.pyc

@@ -26,7 +26,9 @@ DEFAULT_MODEL = "mlx-community/Qwen2.5-1.5B-Instruct-4bit"
 _STATUS = {"time": 0.0, "value": None}
 
 def now() -> str:
-    return time.strftime("%H:%M:%S")
+    return time.strftime("%Y-%m-%d %H:%M:%S")
+
+SSH_HOST_RE = r"[A-Za-z0-9_.@][A-Za-z0-9_.@-]{0,254}"
 
 def safe_id(value: str) -> str:
     if not re.fullmatch(r"[A-Za-z0-9_-]{1,80}", value or ""):
@@ -166,12 +168,13 @@ def start_job(job_id: str, command: list[str], env: dict[str, str] | None = None
                 JOBS[job_id]["error"] = str(exc)
                 JOBS[job_id]["ended_at"] = now()
                 JOBS[job_id]["logs"].append({"time": now(), "text": "Forge error: " + str(exc)})
-                if JOBS[job_id].get("kind") == "evaluation":
-                    record_path = EVALUATIONS / job_id / "evaluation.json"
-                    if record_path.exists():
-                        record = json.loads(record_path.read_text(encoding="utf-8"))
-                        record.update(status="failed", error=str(exc), ended_at=JOBS[job_id]["ended_at"])
-                        record_path.write_text(json.dumps(record, indent=2), encoding="utf-8")
+                PROCESSES.pop(job_id, None)
+                kind = JOBS[job_id].get("kind")
+                record_path = (RUNS / job_id / "run.json") if kind == "training" else (EVALUATIONS / job_id / "evaluation.json") if kind == "evaluation" else None
+                if record_path and record_path.exists():
+                    record = json.loads(record_path.read_text(encoding="utf-8"))
+                    record.update(status="failed", error=str(exc), ended_at=JOBS[job_id]["ended_at"])
+                    record_path.write_text(json.dumps(record, indent=2), encoding="utf-8")
     threading.Thread(target=work, name="forge-" + job_id, daemon=True).start()
 
 def start_remote_job(job_id: str, body: Any, dataset_dir: Path, run_dir: Path, adapter_dir: Path) -> None:
@@ -406,7 +409,7 @@ def train(body: TrainRequest) -> dict[str, Any]:
     else:
         if body.fine_tune_type != "lora":
             raise HTTPException(400, "Remote CUDA training currently supports LoRA adapters.")
-        if not body.ssh_host or not re.fullmatch(r"[A-Za-z0-9_.@-]{1,255}", body.ssh_host):
+        if not body.ssh_host or not re.fullmatch(SSH_HOST_RE, body.ssh_host):
             raise HTTPException(400, "Enter an SSH host or alias such as root@gpu.example.com.")
         if not re.fullmatch(r"/[A-Za-z0-9_./-]{1,180}", body.remote_directory) or ".." in Path(body.remote_directory).parts:
             raise HTTPException(400, "Remote working directory must be an absolute path without parent traversal.")
@@ -554,8 +557,9 @@ def metrics(job_id: str | None = None) -> dict[str, Any]:
                     result["gpu_memory"] = values[2].strip() + " / " + values[3].strip() + " MB"
             except (subprocess.TimeoutExpired, OSError, IndexError):
                 result["gpu"] = "Remote telemetry unavailable"
-    METRIC_HISTORY.append({"host_cpu_percent": result["host_cpu_percent"], "process_cpu_percent": result.get("process_cpu_percent"), "timestamp": time.time()})
-    result["history"] = list(METRIC_HISTORY)
+    with LOCK:
+        METRIC_HISTORY.append({"host_cpu_percent": result["host_cpu_percent"], "process_cpu_percent": result.get("process_cpu_percent"), "timestamp": time.time()})
+        result["history"] = list(METRIC_HISTORY)
     return result
 
 class JobControlRequest(BaseModel):
@@ -593,7 +597,8 @@ def control_job(job_id: str, body: JobControlRequest) -> dict[str, str]:
         if remote_pid and remote_host and sig is not None:
             signal_name = {"pause": "STOP", "resume": "CONT", "cancel": "TERM"}[body.action]
             try:
-                remote_signal = subprocess.run(["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=5", remote_host, "kill -" + signal_name + " " + str(remote_pid)], capture_output=True, text=True, timeout=7)
+                remote_command = ("kill -CONT " + str(remote_pid) + "; " if body.action == "cancel" else "") + "kill -" + signal_name + " " + str(remote_pid)
+                remote_signal = subprocess.run(["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=5", remote_host, remote_command], capture_output=True, text=True, timeout=7)
                 if remote_signal.returncode:
                     raise RuntimeError(tail_error(remote_signal.stderr or remote_signal.stdout))
             except (subprocess.TimeoutExpired, OSError, RuntimeError) as exc:
@@ -604,6 +609,8 @@ def control_job(job_id: str, body: JobControlRequest) -> dict[str, str]:
                 raise HTTPException(502, "Could not signal the remote training process: " + str(exc)) from exc
         elif sig is not None:
             try:
+                if body.action == "cancel":
+                    os.killpg(process.pid, signal.SIGCONT)  # wake a paused process so it can handle SIGTERM
                 os.killpg(process.pid, sig)
             except ProcessLookupError:
                 pass
@@ -620,7 +627,7 @@ def control_job(job_id: str, body: JobControlRequest) -> dict[str, str]:
 
 @app.post("/api/compute/ssh-test")
 def ssh_test(body: SSHTestRequest) -> dict[str, str]:
-    if not re.fullmatch(r"[A-Za-z0-9_.@-]{1,255}", body.host):
+    if not re.fullmatch(SSH_HOST_RE, body.host):
         raise HTTPException(400, "Enter an SSH host or alias such as root@gpu.example.com.")
     if not shutil.which("ssh"):
         raise HTTPException(503, "OpenSSH is not available on this Mac.")
@@ -631,7 +638,7 @@ def ssh_test(body: SSHTestRequest) -> dict[str, str]:
 
 @app.post("/api/compute/ssh-setup")
 def ssh_setup(body: SSHSetupRequest) -> dict[str, str]:
-    if not re.fullmatch(r"[A-Za-z0-9_.@-]{1,255}", body.host):
+    if not re.fullmatch(SSH_HOST_RE, body.host):
         raise HTTPException(400, "Enter an SSH host or alias such as root@gpu.example.com.")
     if not re.fullmatch(r"/[A-Za-z0-9_./-]{1,180}", body.remote_directory) or ".." in Path(body.remote_directory).parts:
         raise HTTPException(400, "Remote directory must be an absolute path without parent-directory segments.")
@@ -656,7 +663,7 @@ def get_job(job_id: str) -> dict[str, Any]:
             return dict(JOBS[job_id])
     meta = RUNS / job_id / "run.json"
     if meta.exists():
-        return json.loads(meta.read_text())
+        return json.loads(meta.read_text(encoding="utf-8"))
     evaluation = EVALUATIONS / job_id / "evaluation.json"
     if evaluation.exists():
         return json.loads(evaluation.read_text(encoding="utf-8"))
@@ -673,7 +680,9 @@ def chat(body: ChatRequest) -> dict[str, Any]:
         base = body.endpoint.rstrip("/")
         if not base.endswith("/v1"):
             base += "/v1"
-        payload = {"model": body.model, "messages": ([{"role": "system", "content": body.system}] if body.system else []) + [{"role": "user", "content": body.message}], "max_tokens": body.max_tokens, "temperature": body.temperature, "top_p": body.top_p, "repetition_penalty": body.repetition_penalty, "stream": False}
+        payload = {"model": body.model, "messages": ([{"role": "system", "content": body.system}] if body.system else []) + [{"role": "user", "content": body.message}], "max_tokens": body.max_tokens, "temperature": body.temperature, "top_p": body.top_p, "stream": False}
+        if body.repetition_penalty != 1.0:
+            payload["repetition_penalty"] = body.repetition_penalty
         headers = {"Content-Type": "application/json"}
         if body.api_key:
             headers["Authorization"] = "Bearer " + body.api_key
@@ -737,5 +746,6 @@ def export_model(body: ExportRequest) -> dict[str, Any]:
     start_job(export_id, command, env)
     return {"id": export_id, "status": "queued", "output": str(destination), "format": body.format}
 
-app.mount("/assets", StaticFiles(directory=ROOT / "assets"), name="assets")
+if (ROOT / "assets").is_dir():
+    app.mount("/assets", StaticFiles(directory=ROOT / "assets"), name="assets")
 

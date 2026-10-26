@@ -34,6 +34,37 @@ The first MLX use may download model weights. Hugging Face upload requires a wri
 
 For SSH cloud training, choose **Remote GPU · SSH / CUDA** under Train → Compute target. Set up SSH key access from this Mac, enter the host and working directory, then use **Prepare GPU worker**. Forge creates a virtual environment that reuses the remote host's CUDA PyTorch and installs Transformers, Datasets, PEFT, and Accelerate. Then start training; Forge transfers the validated dataset and worker, streams logs, and copies the adapter back.
 
+## Project layout
+
+```
+server.py          FastAPI server: datasets, training, jobs, chat, evaluation, export
+benchmark_eval.py  Public benchmark scorer (ARC, HellaSwag, GSM8K, MMLU, GPQA, SWE-bench runner)
+mlx_chat.py        One-shot local MLX chat worker
+remote_train.py    CUDA LoRA worker copied to remote SSH GPU hosts
+index.html         The full-screen Forge interface (served by server.py)
+assets/            Static files (Foundation mark)
+examples/          Sample training data in the chat format
+tests/             Smoke tests that run without Apple silicon
+run_forge.command  macOS launcher
+requirements.txt   Python dependencies
+```
+
+Runtime data is written to `forge-data/` next to the app and is ignored by git.
+
+## Run the tests
+
+```sh
+python3 -m unittest discover -s tests -v
+```
+
+## Troubleshooting
+
+- **"built without lzma support"**: the launcher stops here because the Python interpreter lacks `lzma`, which `datasets` needs. Install a full Python with `brew install xz && brew reinstall python@3.11`, or use the python.org installer, then relaunch.
+- **"Python 3.11 or later is required"**: install with `brew install python@3.11`.
+- **Local training or chat says Metal is unavailable**: MLX only runs on Apple silicon macOS. Use the Remote GPU option or an OpenAI-compatible endpoint elsewhere.
+- **Remote SSH errors**: test the connection with `ssh -o BatchMode=yes <host> nvidia-smi` in Terminal. Forge uses key-based login only.
+- **Cancel or pause does nothing**: pause sends SIGSTOP; resume continues the job. Cancel wakes a paused job before stopping it.
+
 ## Sharing and security
 
 This build is a web harness served on the same Mac that owns its files and MLX runtime. It is not a public multi-user deployment. Keep it bound to localhost; do not expose the server to the internet. A public hosted product needs user authentication, isolated workspaces, managed secrets, and a remote GPU worker.

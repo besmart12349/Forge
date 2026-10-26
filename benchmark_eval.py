@@ -318,7 +318,6 @@ def main() -> int:
                 formatted = tokenizer.apply_chat_template([{"role": "user", "content": prompt}], tokenize=False, add_generation_prompt=True)
             else:
                 formatted = "User: " + prompt + "\n\nAssistant:"
-            from mlx_lm import generate
             output = generate(model, tokenizer, prompt=formatted, max_tokens=192 if benchmark == "gsm8k" else 12, sampler=sampler, verbose=False)
         else:
             payload = {"model": request["model"], "messages": [{"role": "user", "content": prompt}], "max_tokens": 192 if benchmark == "gsm8k" else 12, "temperature": 0}
@@ -338,7 +337,6 @@ def main() -> int:
         if prediction == expected:
             correct += 1
         if index == 1 or index % 5 == 0 or index == total:
-            elapsed = time.monotonic() - start
             print("Iter " + str(index) + "/" + str(total) + " · accuracy " + str(round(100 * correct / index, 2)) + "%", flush=True)
     result = {
         "benchmark": benchmark,
