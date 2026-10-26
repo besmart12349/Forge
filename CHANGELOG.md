@@ -1,3 +1,14 @@
+## Multi-engine release
+
+- Added **Transformers** (PyTorch on CUDA, Apple MPS, or CPU) and **Ollama** as inference and evaluation engines, alongside MLX and OpenAI-compatible endpoints.
+- New `engines.py` holds all engine calls. Chat and the benchmark evaluator use the same code, so cloud behaviour is identical in both places.
+- Remote calls retry 429 and 5xx responses with backoff and report HTTP status, endpoint, and a hint for 401/403.
+- New `/api/engines` (engine availability) and `/api/cloud/test` (connection check: lists models, confirms the model, sends a test reply). The API key is never echoed back.
+- `mlx_chat.py` is now `local_chat.py`, which runs MLX or Transformers in a separate process so a crash cannot take the server down.
+- UI: runtime menus list all four engines, Connection settings has a server-type choice and a **Test connection** button, and labels no longer assume MLX.
+- Fixed Ollama model matching (Ollama reports `name:latest`).
+- Not verified on real hardware: MLX inference, the Transformers engine (needs PyTorch and a model download), remote CUDA training, and Ollama with a real model. Cloud and Ollama API paths were tested against mock servers.
+
 # Changelog
 
 ## Bug fixes (repository review, 2026-10-26)

@@ -14,6 +14,9 @@ import urllib.parse
 import urllib.request
 from pathlib import Path
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from engines import DEFAULT_OLLAMA, remote_engine, transformers_generate  # noqa: E402
+
 BENCHMARKS = {
     "arc_challenge": {
         "name": "ARC-Challenge",
@@ -186,6 +189,8 @@ def run_swebench(request: dict) -> int:
             raise
     else:
         model_process = None
+        if request["runtime"] == "ollama" and not endpoint:
+            endpoint = DEFAULT_OLLAMA
         if endpoint and not endpoint.rstrip("/").endswith("/v1"):
             endpoint = endpoint.rstrip("/") + "/v1"
 
@@ -285,6 +290,37 @@ def run_swebench(request: dict) -> int:
             except subprocess.TimeoutExpired:
                 model_process.kill()
 
+def build_generator(request: dict):
+    """Return generate(messages, max_tokens) -> str for the requested engine."""
+    runtime = request["runtime"]
+    if runtime == "mlx":
+        from mlx_lm import generate, load
+        from mlx_lm.sample_utils import make_sampler
+
+        model, tokenizer = load(request["model"], adapter_path=request.get("adapter_path") or None)
+        sampler = make_sampler(0.0)
+
+        def run_mlx(messages, max_tokens):
+            if getattr(tokenizer, "chat_template", None):
+                formatted = tokenizer.apply_chat_template(messages, tokenize=False, add_generation_prompt=True)
+            else:
+                formatted = "\n\n".join(m["role"].capitalize() + ": " + m["content"] for m in messages) + "\n\nAssistant:"
+            return generate(model, tokenizer, prompt=formatted, max_tokens=max_tokens, sampler=sampler, verbose=False)
+
+        return run_mlx
+    if runtime == "transformers":
+        def run_transformers(messages, max_tokens):
+            return transformers_generate(request["model"], request.get("adapter_path") or None, messages, max_tokens=max_tokens, temperature=0.0, top_p=1.0)
+
+        return run_transformers
+    engine = remote_engine(runtime, request.get("endpoint"), request["model"], request.get("api_key"))
+
+    def run_remote(messages, max_tokens):
+        return engine.generate(messages, max_tokens=max_tokens, temperature=0.0, top_p=1.0)
+
+    return run_remote
+
+
 def main() -> int:
     request = json.load(sys.stdin)
     benchmark = request["benchmark"]
@@ -295,44 +331,12 @@ def main() -> int:
     info = BENCHMARKS[benchmark]
     examples = load_examples(benchmark, int(request["max_samples"]))
     total = len(examples)
-    runtime = request["runtime"]
-    model = tokenizer = sampler = None
-    if runtime == "mlx":
-        from mlx_lm import generate, load
-        from mlx_lm.sample_utils import make_sampler
-        model, tokenizer = load(request["model"], adapter_path=request.get("adapter_path") or None)
-        sampler = make_sampler(0.0)
-    endpoint = request.get("endpoint") or ""
-    parsed = urllib.parse.urlparse(endpoint)
-    if runtime == "openai_compatible" and (parsed.scheme not in {"http", "https"} or not parsed.netloc):
-        raise ValueError("The saved cloud inference endpoint is invalid.")
-    base = endpoint.rstrip("/")
-    if base and not base.endswith("/v1"):
-        base += "/v1"
+    generate_answer = build_generator(request)
     correct = 0
     start = time.monotonic()
     for index, row in enumerate(examples, 1):
         prompt, expected, answer_type = prepare_example(benchmark, row)
-        if runtime == "mlx":
-            if getattr(tokenizer, "chat_template", None):
-                formatted = tokenizer.apply_chat_template([{"role": "user", "content": prompt}], tokenize=False, add_generation_prompt=True)
-            else:
-                formatted = "User: " + prompt + "\n\nAssistant:"
-            output = generate(model, tokenizer, prompt=formatted, max_tokens=192 if benchmark == "gsm8k" else 12, sampler=sampler, verbose=False)
-        else:
-            payload = {"model": request["model"], "messages": [{"role": "user", "content": prompt}], "max_tokens": 192 if benchmark == "gsm8k" else 12, "temperature": 0}
-            headers = {"Content-Type": "application/json"}
-            if request.get("api_key"):
-                headers["Authorization"] = "Bearer " + request["api_key"]
-            http_request = urllib.request.Request(base + "/chat/completions", data=json.dumps(payload).encode("utf-8"), headers=headers, method="POST")
-            try:
-                with urllib.request.urlopen(http_request, timeout=300) as response:
-                    data = json.loads(response.read())
-                output = data["choices"][0]["message"]["content"]
-            except urllib.error.HTTPError as exc:
-                raise RuntimeError("Cloud inference returned HTTP " + str(exc.code) + ". Check the endpoint, model, or key.") from exc
-            except (urllib.error.URLError, TimeoutError, KeyError, IndexError, json.JSONDecodeError) as exc:
-                raise RuntimeError("Cloud inference request failed: " + str(exc)) from exc
+        output = generate_answer([{"role": "user", "content": prompt}], 192 if benchmark == "gsm8k" else 12)
         prediction = normalize_choice(str(output)) if answer_type == "choice" else normalize_number(str(output))
         if prediction == expected:
             correct += 1
@@ -349,7 +353,7 @@ def main() -> int:
         "total": total,
         "requested_samples": int(request["max_samples"]),
         "seed": 42,
-        "runtime": runtime,
+        "runtime": request["runtime"],
         "model": request["model"],
         "duration_seconds": round(time.monotonic() - start, 1),
     }

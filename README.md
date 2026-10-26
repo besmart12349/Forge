@@ -23,11 +23,17 @@ Forge binds to localhost. The browser UI talks to the local Python API; datasets
 - Start real LoRA fine-tuning on an NVIDIA cloud machine over SSH/SCP. The remote worker uses PyTorch, Transformers, Datasets, and PEFT, streams its logs back, and copies the finished adapter into the local Forge workspace.
 - Stream subprocess logs, reported iteration/loss/token speed, and real host CPU, host memory, and Forge process readings into the live system monitor. NVIDIA GPU utilization and VRAM are queried from the remote worker; MLX GPU utilization is reported as unavailable rather than estimated.
 - Pause, resume, and stop active local runs; remote NVIDIA jobs receive matching process signals over SSH.
-- Run real local inference through MLX-LM with an optional Forge adapter.
+- Run real local inference with one of four engines (see below), with an optional Forge adapter where the engine supports it.
 - Control maximum output tokens, temperature, top-p, repetition penalty, system prompt, model, runtime, and fine-tuned adapter in the full-screen Run chat.
 - Evaluate models on public ARC-Challenge, HellaSwag, GSM8K, MMLU, and GPQA Diamond splits. Evaluation can use local MLX or an OpenAI-compatible cloud inference endpoint and reports deterministic sampled accuracy. Results and progress are stored under `forge-data/evaluations/`.
 - Run SWE-bench Lite or SWE-bench Verified with Mini-SWE-agent generating repository patches and the official SWE-bench Docker grader scoring them. SWE-bench requires Docker Desktop, the optional agent/grader packages installed by the launcher, and at least 120 GB of free disk space for Docker images; Apple Silicon container images may run slowly.
-- Connect inference to an OpenAI-compatible `/v1/chat/completions` endpoint, including vLLM and llama.cpp servers. The URL, model, and key are kept in the browser session; the key is passed to the local Forge server for the request and is not written into Forge data files.
+- Chat and evaluate with four engines:
+  - **MLX** (this Mac, Apple silicon): MLX-LM with MLX adapters.
+  - **Transformers** (PyTorch on CUDA, Apple MPS, or CPU): PEFT adapters only.
+  - **Ollama** (a local or LAN Ollama server, default `http://127.0.0.1:11434`).
+  - **OpenAI-compatible** endpoints: OpenAI, vLLM, llama.cpp, LM Studio.
+- **Test connection** checks a cloud or server endpoint: it lists the models, confirms your model is present, and sends a one-word test reply with timing. Keys are never echoed back.
+- Remote calls retry rate limits and server errors with backoff and report failures with the endpoint and status code.
 - Fuse adapters into MLX model folders, export GGUF where the base model type is supported by MLX-LM, or push to a Hugging Face repository.
 
 The first MLX use may download model weights. Hugging Face upload requires a write token. GGUF export is limited by MLX-LM support for the base model architecture. Native Metal GPU utilization is not exposed by MLX to this app, so Forge shows measured host/process CPU and memory and clearly labels GPU utilization as unavailable.
@@ -39,12 +45,13 @@ For SSH cloud training, choose **Remote GPU · SSH / CUDA** under Train → Comp
 ```
 server.py          FastAPI server: datasets, training, jobs, chat, evaluation, export
 benchmark_eval.py  Public benchmark scorer (ARC, HellaSwag, GSM8K, MMLU, GPQA, SWE-bench runner)
-mlx_chat.py        One-shot local MLX chat worker
+engines.py          Inference engines: MLX, Transformers, Ollama, OpenAI-compatible
+local_chat.py       One-shot local chat worker (MLX or Transformers) in its own process
 remote_train.py    CUDA LoRA worker copied to remote SSH GPU hosts
 index.html         The full-screen Forge interface (served by server.py)
 assets/            Static files (Foundation mark)
 examples/          Sample training data in the chat format
-tests/             Smoke tests that run without Apple silicon
+tests/             Tests that run offline: scorer, validation, and cloud/Ollama engines against mock servers
 run_forge.command  macOS launcher
 requirements.txt   Python dependencies
 ```

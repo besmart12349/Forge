@@ -1,0 +1,214 @@
+"""Inference engines Forge can chat and evaluate with.
+
+Engines
+  mlx                 Apple silicon, in-process via mlx-lm (run in a worker process).
+  transformers        Hugging Face Transformers + PyTorch: CUDA, Apple MPS, or CPU (worker process).
+  ollama              A running Ollama server (default http://127.0.0.1:11434).
+  openai_compatible   Any OpenAI-style /v1/chat/completions server: OpenAI, vLLM, llama.cpp, LM Studio.
+
+Remote engines retry transient failures (429 and 5xx, connection resets) with backoff and turn
+HTTP errors into messages that name the endpoint and status. Secrets are passed per request and
+are never written to disk.
+"""
+from __future__ import annotations
+
+import importlib.util
+import json
+import threading
+import time
+import urllib.error
+import urllib.parse
+import urllib.request
+from typing import Any
+
+ENGINES = ("mlx", "transformers", "ollama", "openai_compatible")
+REMOTE_ENGINES = ("ollama", "openai_compatible")
+RETRY_STATUSES = {429, 500, 502, 503, 504}
+DEFAULT_OLLAMA = "http://127.0.0.1:11434"
+
+
+class EngineError(RuntimeError):
+    """A request to an engine failed in a way the user can act on."""
+
+
+def validate_endpoint(url: str | None) -> str:
+    parsed = urllib.parse.urlparse(url or "")
+    if parsed.scheme not in {"http", "https"} or not parsed.netloc or parsed.username or parsed.password:
+        raise ValueError("Endpoint must be a valid HTTP or HTTPS URL without a username or password in it.")
+    return url.rstrip("/")
+
+
+def _request(method: str, url: str, payload: dict[str, Any] | None, headers: dict[str, str], timeout: float, retries: int = 2) -> Any:
+    data = json.dumps(payload).encode("utf-8") if payload is not None else None
+    base_headers = {"Accept": "application/json"}
+    if payload is not None:
+        base_headers["Content-Type"] = "application/json"
+    last: Exception | None = None
+    for attempt in range(retries + 1):
+        req = urllib.request.Request(url, data=data, headers={**base_headers, **headers}, method=method)
+        try:
+            with urllib.request.urlopen(req, timeout=timeout) as response:
+                return json.loads(response.read().decode("utf-8"))
+        except urllib.error.HTTPError as exc:
+            body = exc.read(2000).decode("utf-8", errors="replace")
+            if exc.code in RETRY_STATUSES and attempt < retries:
+                last = exc
+                time.sleep(min(8, 2 ** attempt))
+                continue
+            hint = " Check the API key." if exc.code in {401, 403} else ""
+            raise EngineError("HTTP " + str(exc.code) + " from " + url + "." + hint + " " + body[:400]) from exc
+        except (urllib.error.URLError, TimeoutError, ConnectionError) as exc:
+            last = exc
+            if attempt < retries:
+                time.sleep(min(8, 2 ** attempt))
+                continue
+            raise EngineError("Could not reach " + url + ": " + str(exc)) from exc
+        except json.JSONDecodeError as exc:
+            raise EngineError("The server at " + url + " did not return JSON.") from exc
+    raise EngineError("Request to " + url + " failed: " + str(last))
+
+
+def _auth(api_key: str | None) -> dict[str, str]:
+    return {"Authorization": "Bearer " + api_key} if api_key else {}
+
+
+class OpenAICompatible:
+    name = "openai_compatible"
+
+    def __init__(self, endpoint: str, model: str, api_key: str | None = None, timeout: float = 600):
+        base = validate_endpoint(endpoint)
+        self.base = base if base.endswith("/v1") else base + "/v1"
+        self.model = model
+        self.api_key = api_key
+        self.timeout = timeout
+
+    def list_models(self) -> list[str]:
+        data = _request("GET", self.base + "/models", None, _auth(self.api_key), 15)
+        return sorted(str(item["id"]) for item in data.get("data", []) if isinstance(item, dict) and "id" in item)
+
+    def generate(self, messages: list[dict[str, str]], *, max_tokens: int, temperature: float, top_p: float, repetition_penalty: float = 1.0) -> str:
+        payload: dict[str, Any] = {"model": self.model, "messages": messages, "max_tokens": max_tokens, "temperature": temperature, "top_p": top_p, "stream": False}
+        if repetition_penalty != 1.0:
+            payload["repetition_penalty"] = repetition_penalty
+        data = _request("POST", self.base + "/chat/completions", payload, _auth(self.api_key), self.timeout)
+        try:
+            return str(data["choices"][0]["message"]["content"] or "")
+        except (KeyError, IndexError, TypeError) as exc:
+            raise EngineError("The endpoint returned a response without a chat message.") from exc
+
+
+class Ollama:
+    name = "ollama"
+
+    def __init__(self, endpoint: str | None, model: str, timeout: float = 600):
+        self.base = validate_endpoint(endpoint or DEFAULT_OLLAMA)
+        self.model = model
+        self.timeout = timeout
+
+    def list_models(self) -> list[str]:
+        data = _request("GET", self.base + "/api/tags", None, {}, 15)
+        return sorted(str(item["name"]) for item in data.get("models", []) if isinstance(item, dict) and "name" in item)
+
+    def generate(self, messages: list[dict[str, str]], *, max_tokens: int, temperature: float, top_p: float, repetition_penalty: float = 1.0) -> str:
+        payload = {
+            "model": self.model,
+            "messages": messages,
+            "stream": False,
+            "options": {"num_predict": max_tokens, "temperature": temperature, "top_p": top_p, "repeat_penalty": repetition_penalty},
+        }
+        data = _request("POST", self.base + "/api/chat", payload, {}, self.timeout)
+        try:
+            return str(data["message"]["content"] or "")
+        except (KeyError, TypeError) as exc:
+            raise EngineError("Ollama returned a response without a chat message.") from exc
+
+
+def remote_engine(runtime: str, endpoint: str | None, model: str, api_key: str | None = None) -> OpenAICompatible | Ollama:
+    if runtime == "ollama":
+        return Ollama(endpoint, model)
+    if runtime == "openai_compatible":
+        if not endpoint:
+            raise ValueError("Add an endpoint URL in connection settings first.")
+        return OpenAICompatible(endpoint, model, api_key)
+    raise ValueError("Not a remote engine: " + runtime)
+
+
+def test_connection(runtime: str, endpoint: str | None, model: str | None, api_key: str | None, check_reply: bool = True) -> dict[str, Any]:
+    """Verify a cloud or local-server connection: list models, then optionally send a tiny chat request."""
+    engine = remote_engine(runtime, endpoint, model or "", api_key)
+    started = time.monotonic()
+    models = engine.list_models()
+    listed = None
+    if model:
+        # Ollama reports untagged names with ":latest" appended, so accept either spelling.
+        listed = any(name == model or name == model + ":latest" for name in models)
+    result: dict[str, Any] = {"ok": True, "engine": runtime, "endpoint": engine.base, "models": models[:200], "model_count": len(models), "model_listed": listed}
+    if check_reply and model:
+        reply_started = time.monotonic()
+        answer = engine.generate([{"role": "user", "content": "Reply with the single word OK."}], max_tokens=8, temperature=0.0, top_p=1.0)
+        result["reply"] = answer.strip()[:120]
+        result["reply_ms"] = round((time.monotonic() - reply_started) * 1000)
+    result["total_ms"] = round((time.monotonic() - started) * 1000)
+    return result
+
+
+# ---- Local engines that run in this process -------------------------------
+
+def transformers_status() -> tuple[bool, str]:
+    missing = [name for name in ("torch", "transformers") if importlib.util.find_spec(name) is None]
+    if missing:
+        return False, "Install " + " and ".join(missing) + " to use the Transformers engine."
+    return True, "Transformers engine is installed."
+
+
+_LOAD_LOCK = threading.Lock()
+_LOADED: dict[str, Any] = {"key": None, "model": None, "tokenizer": None, "device": None}
+
+
+def load_transformers(model_id: str, adapter_path: str | None = None):
+    """Load a causal LM once and reuse it while the same model and adapter are requested."""
+    import os
+    import torch
+    from transformers import AutoModelForCausalLM, AutoTokenizer
+
+    key = model_id + "|" + (adapter_path or "")
+    with _LOAD_LOCK:
+        if _LOADED["key"] == key:
+            return _LOADED["model"], _LOADED["tokenizer"], _LOADED["device"]
+        if torch.cuda.is_available():
+            device = "cuda"
+        elif getattr(torch.backends, "mps", None) and torch.backends.mps.is_available():
+            device = "mps"
+        else:
+            device = "cpu"
+        dtype = torch.float32 if device == "cpu" else torch.float16
+        tokenizer = AutoTokenizer.from_pretrained(model_id)
+        model = AutoModelForCausalLM.from_pretrained(model_id, torch_dtype=dtype).to(device)
+        if adapter_path:
+            # Only PEFT-format adapters (adapter_config.json) load here. MLX adapters use a different format.
+            if not os.path.exists(os.path.join(adapter_path, "adapter_config.json")):
+                raise ValueError("This adapter was trained with MLX. Use the MLX engine, or train with the SSH CUDA target to get a PEFT adapter.")
+            from peft import PeftModel
+            model = PeftModel.from_pretrained(model, adapter_path).to(device)
+        model.eval()
+        _LOADED.update(key=key, model=model, tokenizer=tokenizer, device=device)
+        return model, tokenizer, device
+
+
+def transformers_generate(model_id: str, adapter_path: str | None, messages: list[dict[str, str]], *, max_tokens: int, temperature: float, top_p: float, repetition_penalty: float = 1.0) -> str:
+    import torch
+
+    model, tokenizer, device = load_transformers(model_id, adapter_path)
+    if getattr(tokenizer, "chat_template", None):
+        prompt = tokenizer.apply_chat_template(messages, tokenize=False, add_generation_prompt=True)
+    else:
+        prompt = "\n\n".join(m["role"].capitalize() + ": " + m["content"] for m in messages) + "\n\nAssistant:"
+    inputs = tokenizer(prompt, return_tensors="pt").to(device)
+    kwargs: dict[str, Any] = {"max_new_tokens": max_tokens, "repetition_penalty": repetition_penalty, "pad_token_id": tokenizer.eos_token_id or tokenizer.pad_token_id}
+    if temperature > 0:
+        kwargs.update(do_sample=True, temperature=temperature, top_p=top_p)
+    else:
+        kwargs["do_sample"] = False
+    with torch.no_grad():
+        output = model.generate(**inputs, **kwargs)
+    return tokenizer.decode(output[0][inputs["input_ids"].shape[1]:], skip_special_tokens=True)

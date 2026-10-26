@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Forge local web harness. Model files and jobs stay on this machine."""
 from __future__ import annotations
-import csv, importlib.util, json, os, platform, re, shlex, shutil, signal, subprocess, sys, threading, time, uuid, urllib.error, urllib.parse, urllib.request
+import csv, importlib.util, json, os, platform, re, shlex, shutil, signal, subprocess, sys, threading, time, uuid
 from collections import deque
 from pathlib import Path
 from typing import Any
@@ -10,6 +10,8 @@ from fastapi import FastAPI, File, HTTPException, UploadFile
 from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
+
+from engines import DEFAULT_OLLAMA, ENGINES, REMOTE_ENGINES, EngineError, remote_engine, test_connection, transformers_status, validate_endpoint
 
 ROOT = Path(__file__).resolve().parent
 DATA = ROOT / "forge-data"
@@ -310,6 +312,13 @@ class SSHTestRequest(BaseModel):
 class SSHSetupRequest(SSHTestRequest):
     remote_directory: str = Field(default="/workspace/forge", min_length=1, max_length=180)
 
+class CloudTestRequest(BaseModel):
+    runtime: str = Field(default="openai_compatible")
+    endpoint: str | None = Field(default=None, max_length=500)
+    api_key: str | None = Field(default=None, max_length=500)
+    model: str | None = Field(default=None, max_length=240)
+    check_reply: bool = True
+
 class EvaluationRequest(BaseModel):
     benchmark: str
     model: str = Field(min_length=2, max_length=240)
@@ -480,22 +489,20 @@ def create_evaluation(body: EvaluationRequest) -> dict[str, Any]:
     supported_benchmarks = {"arc_challenge", "hellaswag", "gsm8k", "mmlu", "gpqa_diamond", "swebench_lite", "swebench_verified"}
     if body.benchmark not in supported_benchmarks:
         raise HTTPException(400, "Choose a supported evaluation: ARC, HellaSwag, GSM8K, MMLU, GPQA Diamond, or SWE-bench.")
-    if body.runtime not in {"mlx", "openai_compatible"}:
-        raise HTTPException(400, "Choose local MLX or an OpenAI-compatible cloud endpoint.")
-    if body.runtime == "mlx":
-        metal, message = cached_metal_status()
-        if not metal:
-            raise HTTPException(503, message)
-        if body.adapter_path:
-            adapter = Path(body.adapter_path).expanduser().resolve()
-            if not adapter.is_relative_to(RUNS.resolve()) or not adapter.exists():
-                raise HTTPException(400, "Adapter path must be a Forge run output.")
+    if body.runtime not in ENGINES:
+        raise HTTPException(400, "Choose one of: " + ", ".join(ENGINES) + ".")
+    if body.runtime in REMOTE_ENGINES:
+        if body.runtime == "openai_compatible" and not body.endpoint:
+            raise HTTPException(400, "Add an endpoint URL in connection settings first.")
+        try:
+            validate_endpoint(body.endpoint or DEFAULT_OLLAMA)
+        except ValueError as exc:
+            raise HTTPException(400, str(exc)) from exc
     else:
-        if not body.endpoint:
-            raise HTTPException(400, "Add an OpenAI-compatible endpoint in Compute settings first.")
-        parsed = urllib.parse.urlparse(body.endpoint)
-        if parsed.scheme not in {"http", "https"} or not parsed.netloc or parsed.username or parsed.password:
-            raise HTTPException(400, "Endpoint must be a valid HTTP or HTTPS URL.")
+        _local_ready(body.runtime)
+        _local_adapter(body.adapter_path)
+    if body.runtime == "transformers" and body.benchmark.startswith("swebench_"):
+        raise HTTPException(400, "SWE-bench runs need MLX, Ollama, or an OpenAI-compatible endpoint. The Transformers engine is not supported for agent runs yet.")
     if body.benchmark.startswith("swebench_"):
         if importlib.util.find_spec("minisweagent") is None or importlib.util.find_spec("swebench") is None:
             raise HTTPException(503, "SWE-bench needs the optional agent and grading packages. Restart Forge to install its expanded requirements.")
@@ -515,11 +522,11 @@ def create_evaluation(body: EvaluationRequest) -> dict[str, Any]:
     eval_id = uuid.uuid4().hex[:12]
     folder = EVALUATIONS / eval_id
     folder.mkdir(parents=True)
-    meta = {"id": eval_id, "kind": "evaluation", "benchmark": body.benchmark, "model": body.model, "runtime": body.runtime, "adapter_path": body.adapter_path if body.runtime == "mlx" else None, "max_samples": body.max_samples, "cost_limit": body.cost_limit, "status": "queued", "progress": 0, "step": 0, "iterations": body.max_samples, "created_at": now(), "logs": []}
+    meta = {"id": eval_id, "kind": "evaluation", "benchmark": body.benchmark, "model": body.model, "runtime": body.runtime, "adapter_path": body.adapter_path if body.runtime in {"mlx", "transformers"} else None, "max_samples": body.max_samples, "cost_limit": body.cost_limit, "status": "queued", "progress": 0, "step": 0, "iterations": body.max_samples, "created_at": now(), "logs": []}
     (folder / "evaluation.json").write_text(json.dumps(meta, indent=2), encoding="utf-8")
     with LOCK:
         JOBS[eval_id] = meta
-    request_data = {"id": eval_id, "benchmark": body.benchmark, "model": body.model, "runtime": body.runtime, "adapter_path": body.adapter_path if body.runtime == "mlx" else None, "endpoint": body.endpoint, "api_key": body.api_key, "max_samples": body.max_samples, "cost_limit": body.cost_limit, "output": str(folder / "evaluation.json")}
+    request_data = {"id": eval_id, "benchmark": body.benchmark, "model": body.model, "runtime": body.runtime, "adapter_path": (str(_local_adapter(body.adapter_path)) if body.adapter_path else None) if body.runtime in {"mlx", "transformers"} else None, "endpoint": body.endpoint, "api_key": body.api_key, "max_samples": body.max_samples, "cost_limit": body.cost_limit, "output": str(folder / "evaluation.json")}
     start_job(eval_id, [sys.executable, str(ROOT / "benchmark_eval.py")], input_data=json.dumps(request_data))
     return {"id": eval_id, "status": "queued"}
 
@@ -669,54 +676,80 @@ def get_job(job_id: str) -> dict[str, Any]:
         return json.loads(evaluation.read_text(encoding="utf-8"))
     raise HTTPException(404, "Job not found.")
 
+def _local_adapter(adapter_path: str | None) -> Path | None:
+    if not adapter_path:
+        return None
+    adapter = Path(adapter_path).expanduser().resolve()
+    if not adapter.is_relative_to(RUNS.resolve()) or not adapter.exists():
+        raise HTTPException(400, "Adapter path must be a Forge run output.")
+    return adapter
+
+def _local_ready(runtime: str) -> None:
+    if runtime == "mlx":
+        metal, message = cached_metal_status()
+        if not metal:
+            raise HTTPException(503, message)
+    elif runtime == "transformers":
+        ready, message = transformers_status()
+        if not ready:
+            raise HTTPException(503, message)
+    else:
+        raise HTTPException(400, "Choose one of: " + ", ".join(ENGINES) + ".")
+
 @app.post("/api/chat")
 def chat(body: ChatRequest) -> dict[str, Any]:
-    if body.runtime == "openai_compatible":
-        if not body.endpoint:
-            raise HTTPException(400, "Enter an OpenAI-compatible endpoint URL in Compute settings.")
-        parsed = urllib.parse.urlparse(body.endpoint)
-        if parsed.scheme not in {"http", "https"} or not parsed.netloc or parsed.username or parsed.password:
-            raise HTTPException(400, "Endpoint must be a valid HTTP or HTTPS URL.")
-        base = body.endpoint.rstrip("/")
-        if not base.endswith("/v1"):
-            base += "/v1"
-        payload = {"model": body.model, "messages": ([{"role": "system", "content": body.system}] if body.system else []) + [{"role": "user", "content": body.message}], "max_tokens": body.max_tokens, "temperature": body.temperature, "top_p": body.top_p, "stream": False}
-        if body.repetition_penalty != 1.0:
-            payload["repetition_penalty"] = body.repetition_penalty
-        headers = {"Content-Type": "application/json"}
-        if body.api_key:
-            headers["Authorization"] = "Bearer " + body.api_key
-        request = urllib.request.Request(base + "/chat/completions", data=json.dumps(payload).encode(), headers=headers, method="POST")
+    if body.runtime not in ENGINES:
+        raise HTTPException(400, "Choose one of: " + ", ".join(ENGINES) + ".")
+    if body.runtime in REMOTE_ENGINES:
+        messages = ([{"role": "system", "content": body.system}] if body.system else []) + [{"role": "user", "content": body.message}]
         try:
-            with urllib.request.urlopen(request, timeout=600) as response:
-                data = json.loads(response.read())
-            return {"response": data["choices"][0]["message"]["content"], "model": body.model}
-        except urllib.error.HTTPError as exc:
-            detail = exc.read(2000).decode("utf-8", errors="replace")
-            raise HTTPException(502, "Remote model request failed (" + str(exc.code) + "): " + detail) from exc
-        except (urllib.error.URLError, TimeoutError, KeyError, IndexError, json.JSONDecodeError) as exc:
-            raise HTTPException(502, "Could not get a chat completion from this endpoint: " + str(exc)) from exc
-    if body.runtime != "mlx":
-        raise HTTPException(400, "Runtime must be MLX or OpenAI-compatible.")
-    metal, message = cached_metal_status()
-    if not metal:
-        raise HTTPException(503, message)
-    if body.adapter_path:
-        adapter = Path(body.adapter_path).expanduser().resolve()
-        if not adapter.is_relative_to(RUNS.resolve()) or not adapter.exists():
-            raise HTTPException(400, "Adapter path must be a Forge run output.")
-    request_data = {"model": body.model, "message": body.message, "system": body.system, "adapter_path": body.adapter_path, "max_tokens": body.max_tokens, "temperature": body.temperature, "top_p": body.top_p, "repetition_penalty": body.repetition_penalty}
-    helper = ROOT / "mlx_chat.py"
+            engine = remote_engine(body.runtime, body.endpoint, body.model, body.api_key)
+            text = engine.generate(messages, max_tokens=body.max_tokens, temperature=body.temperature, top_p=body.top_p, repetition_penalty=body.repetition_penalty)
+        except ValueError as exc:
+            raise HTTPException(400, str(exc)) from exc
+        except EngineError as exc:
+            raise HTTPException(502, str(exc)) from exc
+        return {"response": text, "model": body.model, "runtime": body.runtime}
+    _local_ready(body.runtime)
+    adapter = _local_adapter(body.adapter_path)
+    request_data = {"runtime": body.runtime, "model": body.model, "message": body.message, "system": body.system, "adapter_path": str(adapter) if adapter else None, "max_tokens": body.max_tokens, "temperature": body.temperature, "top_p": body.top_p, "repetition_penalty": body.repetition_penalty}
+    helper = ROOT / "local_chat.py"
     try:
         result = subprocess.run([sys.executable, str(helper)], input=json.dumps(request_data), text=True, capture_output=True, timeout=900)
     except subprocess.TimeoutExpired as exc:
-        raise HTTPException(504, "Inference timed out.") from exc
+        raise HTTPException(504, "Inference timed out after 15 minutes.") from exc
     if result.returncode:
         raise HTTPException(502, tail_error(result.stderr or result.stdout))
     try:
         return json.loads(result.stdout.strip().splitlines()[-1])
     except Exception as exc:
         raise HTTPException(502, "Model runtime returned an unreadable response.") from exc
+
+@app.get("/api/engines")
+def engines() -> dict[str, Any]:
+    metal, metal_message = cached_metal_status()
+    tf_ready, tf_message = transformers_status()
+    catalog = [
+        {"id": "mlx", "name": "MLX (this Mac)", "where": "local", "ready": metal, "message": metal_message},
+        {"id": "transformers", "name": "Transformers + PyTorch (CUDA, MPS or CPU)", "where": "local", "ready": tf_ready, "message": tf_message},
+        {"id": "ollama", "name": "Ollama (local server)", "where": "local server", "ready": None, "message": "Test the connection to confirm Ollama is running at " + DEFAULT_OLLAMA + "."},
+        {"id": "openai_compatible", "name": "OpenAI-compatible endpoint", "where": "cloud or self-hosted", "ready": None, "message": "Add an endpoint and test the connection."},
+    ]
+    return {"engines": catalog}
+
+@app.post("/api/cloud/test")
+def cloud_test(body: CloudTestRequest) -> dict[str, Any]:
+    if body.runtime not in REMOTE_ENGINES:
+        raise HTTPException(400, "Connection tests are for Ollama or OpenAI-compatible endpoints.")
+    if body.runtime == "openai_compatible" and not body.endpoint:
+        raise HTTPException(400, "Enter an endpoint URL first.")
+    try:
+        result = test_connection(body.runtime, body.endpoint, body.model, body.api_key, body.check_reply)
+    except ValueError as exc:
+        raise HTTPException(400, str(exc)) from exc
+    except EngineError as exc:
+        raise HTTPException(502, str(exc)) from exc
+    return result
 
 @app.post("/api/export")
 def export_model(body: ExportRequest) -> dict[str, Any]:
