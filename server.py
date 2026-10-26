@@ -1,0 +1,741 @@
+#!/usr/bin/env python3
+"""Forge local web harness. Model files and jobs stay on this machine."""
+from __future__ import annotations
+import csv, importlib.util, json, os, platform, re, shlex, shutil, signal, subprocess, sys, threading, time, uuid, urllib.error, urllib.parse, urllib.request
+from collections import deque
+from pathlib import Path
+from typing import Any
+import psutil
+from fastapi import FastAPI, File, HTTPException, UploadFile
+from fastapi.responses import FileResponse
+from fastapi.staticfiles import StaticFiles
+from pydantic import BaseModel, Field
+
+ROOT = Path(__file__).resolve().parent
+DATA = ROOT / "forge-data"
+DATASETS, RUNS, MODELS, EVALUATIONS = DATA / "datasets", DATA / "runs", DATA / "models", DATA / "evaluations"
+for folder in (DATASETS, RUNS, MODELS, EVALUATIONS): folder.mkdir(parents=True, exist_ok=True)
+app = FastAPI(title="Forge by Foundation", version="0.2.0")
+LOCK = threading.RLock()
+JOBS: dict[str, dict[str, Any]] = {}
+PROCESSES: dict[str, subprocess.Popen[str]] = {}
+PROCESS_SAMPLERS: dict[int, psutil.Process] = {}
+METRIC_HISTORY: deque[dict[str, Any]] = deque(maxlen=90)
+MAX_UPLOAD = 100 * 1024 * 1024
+DEFAULT_MODEL = "mlx-community/Qwen2.5-1.5B-Instruct-4bit"
+_STATUS = {"time": 0.0, "value": None}
+
+def now() -> str:
+    return time.strftime("%H:%M:%S")
+
+def safe_id(value: str) -> str:
+    if not re.fullmatch(r"[A-Za-z0-9_-]{1,80}", value or ""):
+        raise HTTPException(400, "Invalid identifier")
+    return value
+
+def tail_error(text: str) -> str:
+    return "\n".join([line.strip() for line in text.splitlines() if line.strip()][-8:]) or "Process exited without an error message."
+
+def validate_rows(rows: list[dict[str, Any]]) -> tuple[str, list[str]]:
+    if not rows:
+        raise ValueError("The dataset has no examples.")
+    first = rows[0]
+    if isinstance(first.get("messages"), list):
+        for i, row in enumerate(rows, 1):
+            messages = row.get("messages")
+            if not isinstance(messages, list) or not messages:
+                raise ValueError("Example " + str(i) + ": messages must be a non-empty array")
+            if any(not isinstance(m, dict) or not m.get("role") or not isinstance(m.get("content"), str) for m in messages):
+                raise ValueError("Example " + str(i) + ": messages need role and string content")
+        return "chat", ["messages"]
+    if "prompt" in first and "completion" in first:
+        for i, row in enumerate(rows, 1):
+            if not isinstance(row.get("prompt"), str) or not isinstance(row.get("completion"), str):
+                raise ValueError("Example " + str(i) + ": prompt and completion must be strings")
+        return "completion", ["prompt", "completion"]
+    if "text" in first and all(isinstance(row.get("text"), str) for row in rows):
+        return "text", ["text"]
+    raise ValueError("Expected JSONL with messages, prompt + completion, or text fields.")
+
+def metal_status() -> tuple[bool, str]:
+    if platform.system() != "Darwin" or platform.machine() != "arm64":
+        return False, "Local MLX training requires Apple silicon macOS."
+    if importlib.util.find_spec("mlx") is None or importlib.util.find_spec("mlx_lm") is None:
+        return False, "Install MLX with the Forge launcher to enable local training."
+    try:
+        check = subprocess.run([sys.executable, "-c", "import mlx.core as mx; print(mx.metal.is_available())"], capture_output=True, text=True, timeout=12)
+        if check.returncode == 0 and check.stdout.strip().endswith("True"):
+            return True, "Apple silicon GPU is ready."
+        return False, "MLX is installed, but Metal is unavailable to this server process. " + tail_error(check.stderr or check.stdout)
+    except Exception as exc:
+        return False, "Could not access the Metal device: " + str(exc)
+
+def cached_metal_status() -> tuple[bool, str]:
+    if time.monotonic() - _STATUS["time"] > 20 or _STATUS["value"] is None:
+        _STATUS["value"] = metal_status()
+        _STATUS["time"] = time.monotonic()
+    return _STATUS["value"]
+
+def cached_models() -> list[str]:
+    found: set[str] = set()
+    cache = Path.home() / ".cache" / "huggingface" / "hub"
+    if cache.exists():
+        found.update(p.name.removeprefix("models--").replace("--", "/") for p in cache.glob("models--*--*"))
+    return sorted(found)
+
+def start_job(job_id: str, command: list[str], env: dict[str, str] | None = None, input_data: str | None = None) -> None:
+    def work() -> None:
+        with LOCK:
+            if JOBS[job_id].get("cancel_requested"):
+                return
+            JOBS[job_id]["status"] = "running"
+            JOBS[job_id]["started_at"] = now()
+            label = "benchmark evaluation" if JOBS[job_id].get("kind") == "evaluation" else "MLX process"
+            JOBS[job_id]["logs"].append({"time": now(), "text": "Starting " + label + "…"})
+        try:
+            process = subprocess.Popen(command, cwd=ROOT, env=env or os.environ.copy(), stdin=subprocess.PIPE if input_data is not None else None, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, encoding="utf-8", errors="replace", bufsize=1, start_new_session=True)
+            with LOCK:
+                PROCESSES[job_id] = process
+                JOBS[job_id]["pid"] = process.pid
+                if JOBS[job_id].get("cancel_requested"):
+                    os.killpg(process.pid, signal.SIGTERM)
+            assert process.stdout is not None
+            if process.stdin is not None:
+                try:
+                    process.stdin.write(input_data or "")
+                    process.stdin.close()
+                except BrokenPipeError:
+                    pass
+            for raw in process.stdout:
+                line = raw.rstrip()
+                if not line:
+                    continue
+                with LOCK:
+                    job = JOBS[job_id]
+                    job["logs"].append({"time": now(), "text": line[-900:]})
+                    job["logs"] = job["logs"][-500:]
+                    stage = re.search(r"FORGE_PROGRESS\s+(\d{1,3})\s+(.+)", line)
+                    if stage:
+                        job["progress"] = min(99, max(0, int(stage.group(1))))
+                        job["current_stage"] = stage.group(2).strip()
+                    match = re.search(r"(?:Iter|Step)\s*[:#]?\s*(\d+)", line, re.I)
+                    if match and job.get("iterations"):
+                        job["step"] = int(match.group(1))
+                        total_match = re.search(r"(?:Iter|Step)\s*[:#]?\s*\d+\s*/\s*(\d+)", line, re.I)
+                        if total_match:
+                            job["iterations"] = int(total_match.group(1))
+                        job["progress"] = min(99, round(100 * job["step"] / job["iterations"]))
+                    loss = re.search(r"(?:Train|Val(?:idation)?)\s+loss\s*[:=]?\s*([0-9.]+)", line, re.I)
+                    if loss:
+                        job["loss"] = loss.group(1)
+                    speed = re.search(r"([0-9.]+)\s*tokens?/sec", line, re.I)
+                    if speed:
+                        job["tokens_per_second"] = float(speed.group(1))
+                    result_match = re.search(r"FORGE_RESULT\s+(\{.*\})", line)
+                    if result_match:
+                        try:
+                            job["results"] = json.loads(result_match.group(1))
+                        except json.JSONDecodeError:
+                            pass
+                    peak = re.search(r"(?:peak\s+)?memory\s*[:=]\s*([0-9.]+)\s*(GB|GiB|MB|MiB)", line, re.I)
+                    if peak:
+                        job["peak_memory"] = peak.group(1) + " " + peak.group(2)
+            code = process.wait()
+            with LOCK:
+                PROCESSES.pop(job_id, None)
+                job = JOBS[job_id]
+                job["returncode"] = code
+                job["ended_at"] = now()
+                job["status"] = "canceled" if job.get("cancel_requested") else ("completed" if code == 0 else "failed")
+                if code and job["status"] == "failed":
+                    job["error"] = tail_error("\n".join(row["text"] for row in job["logs"]))
+                elif job["status"] == "completed":
+                    job["progress"] = 100
+                job["logs"].append({"time": now(), "text": "Process finished with exit code " + str(code)})
+                if job.get("kind") in {"training", "evaluation"}:
+                    record_path = (RUNS / job_id / "run.json") if job.get("kind") == "training" else (EVALUATIONS / job_id / "evaluation.json")
+                    if record_path.exists():
+                        record = json.loads(record_path.read_text(encoding="utf-8"))
+                        for key in ("status", "progress", "step", "loss", "current_stage", "ended_at", "error"):
+                            if key in job:
+                                record[key] = job[key]
+                        record_path.write_text(json.dumps(record, indent=2), encoding="utf-8")
+        except Exception as exc:
+            with LOCK:
+                JOBS[job_id]["status"] = "failed"
+                JOBS[job_id]["error"] = str(exc)
+                JOBS[job_id]["ended_at"] = now()
+                JOBS[job_id]["logs"].append({"time": now(), "text": "Forge error: " + str(exc)})
+                if JOBS[job_id].get("kind") == "evaluation":
+                    record_path = EVALUATIONS / job_id / "evaluation.json"
+                    if record_path.exists():
+                        record = json.loads(record_path.read_text(encoding="utf-8"))
+                        record.update(status="failed", error=str(exc), ended_at=JOBS[job_id]["ended_at"])
+                        record_path.write_text(json.dumps(record, indent=2), encoding="utf-8")
+    threading.Thread(target=work, name="forge-" + job_id, daemon=True).start()
+
+def start_remote_job(job_id: str, body: Any, dataset_dir: Path, run_dir: Path, adapter_dir: Path) -> None:
+    def add_log(text: str) -> None:
+        with LOCK:
+            JOBS[job_id]["logs"].append({"time": now(), "text": text[-900:]})
+            JOBS[job_id]["logs"] = JOBS[job_id]["logs"][-500:]
+    def run(command: list[str], label: str) -> int:
+        add_log(label)
+        with LOCK:
+            if JOBS[job_id].get("cancel_requested"):
+                return 143
+        process = subprocess.Popen(command, cwd=ROOT, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, encoding="utf-8", errors="replace", bufsize=1, start_new_session=True)
+        with LOCK:
+            PROCESSES[job_id] = process
+            JOBS[job_id]["pid"] = process.pid
+            if JOBS[job_id].get("cancel_requested"):
+                os.killpg(process.pid, signal.SIGTERM)
+        assert process.stdout is not None
+        for raw in process.stdout:
+            line = raw.rstrip()
+            if line:
+                add_log(line)
+                remote_pid = re.search(r"FORGE_REMOTE_PID=(\d+)", line)
+                if remote_pid:
+                    with LOCK:
+                        JOBS[job_id]["remote_pid"] = int(remote_pid.group(1))
+                match = re.search(r"(?:step|steps|iteration|iter)\s*[:#]?\s*(\d+)", line, re.I)
+                if match:
+                    with LOCK:
+                        job = JOBS[job_id]
+                        job["step"] = int(match.group(1))
+                        job["progress"] = min(99, round(100 * job["step"] / job["iterations"]))
+                loss = re.search(r"loss\s*[=:]\s*([0-9.]+)", line, re.I)
+                if loss:
+                    with LOCK:
+                        JOBS[job_id]["loss"] = loss.group(1)
+        code = process.wait()
+        with LOCK:
+            PROCESSES.pop(job_id, None)
+        return code
+    def work() -> None:
+        host = body.ssh_host
+        remote_job = body.remote_directory.rstrip("/") + "/" + job_id
+        ssh_opts = ["-o", "BatchMode=yes", "-o", "ConnectTimeout=15"]
+        remote_prefix = ["ssh", *ssh_opts, host]
+        ssh_script = ROOT / "remote_train.py"
+        try:
+            with LOCK:
+                if JOBS[job_id].get("cancel_requested"):
+                    return
+                JOBS[job_id]["status"] = "running"
+                JOBS[job_id]["started_at"] = now()
+            code = run([*remote_prefix, "mkdir -p " + shlex.quote(remote_job)], "Connecting to remote GPU: " + host)
+            if code:
+                raise RuntimeError("SSH setup failed. Check the host, SSH key, and remote directory.")
+            code = run(["scp", *ssh_opts, str(dataset_dir / "train.jsonl"), str(ssh_script), host + ":" + remote_job + "/"], "Uploading dataset and Forge CUDA worker")
+            if code:
+                raise RuntimeError("Could not upload the dataset or worker script over SCP.")
+            remote_adapter = remote_job + "/adapters"
+            command = [body.remote_directory.rstrip("/") + "/.venv/bin/python", remote_job + "/remote_train.py", "--model", body.model, "--data", remote_job + "/train.jsonl", "--output-dir", remote_adapter, "--iters", str(body.iterations), "--learning-rate", str(body.learning_rate), "--batch-size", str(body.batch_size)]
+            if body.resume_run_id:
+                previous = RUNS / safe_id(body.resume_run_id) / "adapters"
+                command += ["--resume-adapter", remote_job + "/resume-adapter"]
+                code = run(["scp", *ssh_opts, "-r", str(previous), host + ":" + remote_job + "/resume-adapter"], "Uploading previous PEFT adapter")
+                if code:
+                    raise RuntimeError("Could not upload the selected adapter checkpoint.")
+            remote_command = "echo FORGE_REMOTE_PID=$$; exec " + " ".join(shlex.quote(part) for part in command)
+            code = run([*remote_prefix, remote_command], "Starting LoRA training on the remote CUDA GPU")
+            if code:
+                raise RuntimeError("Remote training failed. Review the worker logs and remote Python dependencies.")
+            adapter_dir.mkdir(parents=True, exist_ok=True)
+            code = run(["scp", *ssh_opts, "-r", host + ":" + remote_adapter + "/.", str(adapter_dir) + "/"], "Downloading trained adapter to this Mac")
+            if code:
+                raise RuntimeError("Training finished, but Forge could not download the adapter. Check SCP access and retry the download.")
+            status = "canceled" if JOBS[job_id].get("cancel_requested") else "completed"
+        except Exception as exc:
+            status = "canceled" if JOBS[job_id].get("cancel_requested") else "failed"
+            add_log("Forge remote worker: " + str(exc))
+        with LOCK:
+            job = JOBS[job_id]
+            job["status"] = status
+            job["ended_at"] = now()
+            if status == "completed":
+                job["progress"] = 100
+            else:
+                job["error"] = job["logs"][-1]["text"] if job["logs"] else "Remote training failed."
+            record_path = run_dir / "run.json"
+            if record_path.exists():
+                record = json.loads(record_path.read_text(encoding="utf-8"))
+                for key in ("status", "progress", "step", "loss", "ended_at", "error"):
+                    if key in job:
+                        record[key] = job[key]
+                record_path.write_text(json.dumps(record, indent=2), encoding="utf-8")
+    threading.Thread(target=work, name="forge-ssh-" + job_id, daemon=True).start()
+
+class TrainRequest(BaseModel):
+    model: str = Field(min_length=2, max_length=240)
+    dataset_id: str = Field(min_length=1, max_length=80)
+    iterations: int = Field(default=300, ge=1, le=100000)
+    learning_rate: float = Field(default=0.0001, gt=0, le=1)
+    batch_size: int = Field(default=2, ge=1, le=128)
+    fine_tune_type: str = "lora"
+    resume_run_id: str | None = None
+    compute_target: str = "local"
+    ssh_host: str | None = None
+    remote_directory: str = "/workspace/forge"
+
+class ChatRequest(BaseModel):
+    model: str = Field(min_length=2, max_length=240)
+    message: str = Field(min_length=1, max_length=20000)
+    system: str = Field(default="", max_length=10000)
+    adapter_path: str | None = None
+    runtime: str = "mlx"
+    endpoint: str | None = None
+    api_key: str | None = None
+    max_tokens: int = Field(default=512, ge=1, le=8192)
+    temperature: float = Field(default=0.7, ge=0, le=2)
+    top_p: float = Field(default=0.9, gt=0, le=1)
+    repetition_penalty: float = Field(default=1.0, ge=1, le=2)
+
+class ExportRequest(BaseModel):
+    model: str = Field(min_length=2, max_length=240)
+    adapter_path: str = Field(min_length=1, max_length=500)
+    format: str
+    output_name: str = Field(default="forge-export", min_length=1, max_length=100)
+    repo_id: str | None = None
+    hf_token: str | None = None
+
+class SSHTestRequest(BaseModel):
+    host: str = Field(min_length=1, max_length=255)
+
+class SSHSetupRequest(SSHTestRequest):
+    remote_directory: str = Field(default="/workspace/forge", min_length=1, max_length=180)
+
+class EvaluationRequest(BaseModel):
+    benchmark: str
+    model: str = Field(min_length=2, max_length=240)
+    runtime: str = "mlx"
+    adapter_path: str | None = None
+    endpoint: str | None = None
+    api_key: str | None = None
+    max_samples: int = Field(default=100, ge=1, le=50000)
+    cost_limit: float = Field(default=0.5, ge=0, le=100)
+
+@app.get("/")
+def index() -> FileResponse:
+    return FileResponse(ROOT / "index.html")
+
+@app.get("/api/status")
+def status() -> dict[str, Any]:
+    metal, message = cached_metal_status()
+    return {"app": "Forge by Foundation", "version": app.version, "platform": platform.system() + " · " + platform.machine(), "mlxInstalled": importlib.util.find_spec("mlx_lm") is not None, "metalAvailable": metal, "message": message, "dataPath": str(DATA), "modelCount": len(cached_models())}
+
+@app.get("/api/models")
+def models() -> dict[str, Any]:
+    items = cached_models()
+    if DEFAULT_MODEL not in items:
+        items.insert(0, DEFAULT_MODEL)
+    return {"models": items}
+
+@app.get("/api/datasets")
+def datasets() -> dict[str, Any]:
+    items = []
+    for folder in sorted(DATASETS.iterdir(), key=lambda p: p.stat().st_mtime, reverse=True):
+        meta = folder / "dataset.json"
+        if meta.exists():
+            try:
+                items.append(json.loads(meta.read_text(encoding="utf-8")))
+            except Exception:
+                pass
+    return {"datasets": items}
+
+@app.post("/api/datasets")
+async def upload_dataset(file: UploadFile = File(...)) -> dict[str, Any]:
+    filename = Path(file.filename or "dataset.jsonl").name
+    ext = Path(filename).suffix.lower()
+    if ext not in {".jsonl", ".json", ".csv", ".txt"}:
+        raise HTTPException(415, "Upload JSONL, JSON, CSV, or TXT data.")
+    raw = await file.read(MAX_UPLOAD + 1)
+    if len(raw) > MAX_UPLOAD:
+        raise HTTPException(413, "Dataset exceeds the 100 MB upload limit.")
+    try:
+        text = raw.decode("utf-8-sig")
+        if ext == ".jsonl":
+            rows = [json.loads(line) for line in text.splitlines() if line.strip()]
+        elif ext == ".json":
+            parsed = json.loads(text)
+            rows = parsed if isinstance(parsed, list) else parsed.get("data", [parsed])
+        elif ext == ".csv":
+            source = list(csv.DictReader(text.splitlines()))
+            keys = {str(k).lower(): k for k in (source[0].keys() if source else [])}
+            q = next((keys[k] for k in ("prompt", "input", "question") if k in keys), None)
+            a = next((keys[k] for k in ("completion", "output", "response", "answer") if k in keys), None)
+            if q and a:
+                rows = [{"prompt": row[q], "completion": row[a]} for row in source]
+            elif source and "text" in keys:
+                rows = [{"text": row[keys["text"]]} for row in source]
+            else:
+                raise ValueError("CSV needs prompt/response columns, or a text column.")
+        else:
+            rows = [{"text": line.strip()} for line in text.splitlines() if line.strip()]
+        if not isinstance(rows, list) or any(not isinstance(row, dict) for row in rows):
+            raise ValueError("Dataset must contain JSON objects.")
+        kind, fields = validate_rows(rows)
+    except (UnicodeDecodeError, json.JSONDecodeError, ValueError, AttributeError) as exc:
+        raise HTTPException(422, str(exc)) from exc
+    dataset_id = uuid.uuid4().hex[:12]
+    folder = DATASETS / dataset_id
+    folder.mkdir(parents=True)
+    with (folder / "train.jsonl").open("w", encoding="utf-8") as out:
+        for row in rows:
+            out.write(json.dumps(row, ensure_ascii=False) + "\n")
+    record = {"id": dataset_id, "name": filename, "examples": len(rows), "format": kind, "fields": fields, "bytes": len(raw), "created_at": now()}
+    (folder / "dataset.json").write_text(json.dumps(record, indent=2), encoding="utf-8")
+    return record
+
+@app.post("/api/train")
+def train(body: TrainRequest) -> dict[str, Any]:
+    dataset_id = safe_id(body.dataset_id)
+    dataset_dir = DATASETS / dataset_id
+    if not (dataset_dir / "train.jsonl").exists():
+        raise HTTPException(404, "Upload a valid training dataset first.")
+    if body.fine_tune_type not in {"lora", "dora", "full"}:
+        raise HTTPException(400, "Choose LoRA, DoRA, or full fine-tuning.")
+    if body.compute_target not in {"local", "ssh_cuda"}:
+        raise HTTPException(400, "Choose local MLX or remote SSH GPU compute.")
+    if body.compute_target == "local":
+        metal, message = cached_metal_status()
+        if not metal:
+            raise HTTPException(503, message)
+    else:
+        if body.fine_tune_type != "lora":
+            raise HTTPException(400, "Remote CUDA training currently supports LoRA adapters.")
+        if not body.ssh_host or not re.fullmatch(r"[A-Za-z0-9_.@-]{1,255}", body.ssh_host):
+            raise HTTPException(400, "Enter an SSH host or alias such as root@gpu.example.com.")
+        if not re.fullmatch(r"/[A-Za-z0-9_./-]{1,180}", body.remote_directory) or ".." in Path(body.remote_directory).parts:
+            raise HTTPException(400, "Remote working directory must be an absolute path without parent traversal.")
+        if not shutil.which("ssh") or not shutil.which("scp"):
+            raise HTTPException(503, "This Mac needs the system ssh and scp commands for remote training.")
+    resume_file = None
+    if body.resume_run_id:
+        parent = safe_id(body.resume_run_id)
+        parent_record = RUNS / parent / "run.json"
+        if not parent_record.exists():
+            raise HTTPException(404, "The selected checkpoint run does not exist.")
+        parent_data = json.loads(parent_record.read_text(encoding="utf-8"))
+        if parent_data.get("compute_target", "local") != body.compute_target:
+            raise HTTPException(400, "Continue from a checkpoint created on the same compute target.")
+        parent_adapter = RUNS / parent / "adapters"
+        if body.compute_target == "local":
+            resume_file = parent_adapter / "adapters.safetensors"
+        else:
+            resume_file = parent_adapter
+        if not resume_file.exists():
+            raise HTTPException(404, "The selected run has no saved adapter checkpoint.")
+    run_id = uuid.uuid4().hex[:12]
+    run_dir = RUNS / run_id
+    adapter_dir = run_dir / "adapters"
+    run_dir.mkdir(parents=True)
+    command = [sys.executable, "-m", "mlx_lm", "lora", "--model", body.model, "--train", "--data", str(dataset_dir), "--iters", str(body.iterations), "--learning-rate", str(body.learning_rate), "--batch-size", str(body.batch_size), "--fine-tune-type", body.fine_tune_type, "--adapter-path", str(adapter_dir), "--steps-per-report", "10"]
+    if body.resume_run_id and body.compute_target == "local":
+        command += ["--resume-adapter-file", str(resume_file)]
+    meta = {"id": run_id, "model": body.model, "dataset_id": dataset_id, "iterations": body.iterations, "learning_rate": body.learning_rate, "batch_size": body.batch_size, "fine_tune_type": body.fine_tune_type, "adapter_path": str(adapter_dir), "compute_target": body.compute_target, "status": "queued", "created_at": now()}
+    (run_dir / "run.json").write_text(json.dumps(meta, indent=2), encoding="utf-8")
+    with LOCK:
+        JOBS[run_id] = {**meta, "kind": "training", "status": "queued", "progress": 0, "step": 0, "loss": None, "logs": []}
+    if body.compute_target == "ssh_cuda":
+        with LOCK:
+            JOBS[run_id]["remote_host"] = body.ssh_host
+        start_remote_job(run_id, body, dataset_dir, run_dir, adapter_dir)
+    else:
+        start_job(run_id, command)
+    return {"id": run_id, "status": "queued", "adapter_path": str(adapter_dir)}
+
+@app.get("/api/jobs")
+def jobs() -> dict[str, Any]:
+    with LOCK:
+        items = list(JOBS.values())
+        known = {item.get("id") for item in items}
+        for record_path in RUNS.glob("*/run.json"):
+            try:
+                record = json.loads(record_path.read_text(encoding="utf-8"))
+                if record.get("id") not in known:
+                    record.setdefault("kind", "training")
+                    record.setdefault("logs", [])
+                    items.append(record)
+            except Exception:
+                pass
+        for record_path in EVALUATIONS.glob("*/evaluation.json"):
+            try:
+                record = json.loads(record_path.read_text(encoding="utf-8"))
+                if record.get("id") not in known:
+                    record.setdefault("kind", "evaluation")
+                    record.setdefault("logs", [])
+                    items.append(record)
+            except Exception:
+                pass
+        return {"jobs": sorted(items, key=lambda item: item.get("started_at", item.get("created_at", "")), reverse=True)}
+
+@app.post("/api/evaluations")
+def create_evaluation(body: EvaluationRequest) -> dict[str, Any]:
+    supported_benchmarks = {"arc_challenge", "hellaswag", "gsm8k", "mmlu", "gpqa_diamond", "swebench_lite", "swebench_verified"}
+    if body.benchmark not in supported_benchmarks:
+        raise HTTPException(400, "Choose a supported evaluation: ARC, HellaSwag, GSM8K, MMLU, GPQA Diamond, or SWE-bench.")
+    if body.runtime not in {"mlx", "openai_compatible"}:
+        raise HTTPException(400, "Choose local MLX or an OpenAI-compatible cloud endpoint.")
+    if body.runtime == "mlx":
+        metal, message = cached_metal_status()
+        if not metal:
+            raise HTTPException(503, message)
+        if body.adapter_path:
+            adapter = Path(body.adapter_path).expanduser().resolve()
+            if not adapter.is_relative_to(RUNS.resolve()) or not adapter.exists():
+                raise HTTPException(400, "Adapter path must be a Forge run output.")
+    else:
+        if not body.endpoint:
+            raise HTTPException(400, "Add an OpenAI-compatible endpoint in Compute settings first.")
+        parsed = urllib.parse.urlparse(body.endpoint)
+        if parsed.scheme not in {"http", "https"} or not parsed.netloc or parsed.username or parsed.password:
+            raise HTTPException(400, "Endpoint must be a valid HTTP or HTTPS URL.")
+    if body.benchmark.startswith("swebench_"):
+        if importlib.util.find_spec("minisweagent") is None or importlib.util.find_spec("swebench") is None:
+            raise HTTPException(503, "SWE-bench needs the optional agent and grading packages. Restart Forge to install its expanded requirements.")
+        if not (Path(sys.prefix) / "bin" / "mini-extra").is_file() and not shutil.which("mini-extra"):
+            raise HTTPException(503, "SWE-bench agent runner is missing. Restart Forge to install its expanded requirements.")
+        if not shutil.which("docker"):
+            raise HTTPException(503, "SWE-bench needs Docker Desktop installed and running on this Mac.")
+        try:
+            docker = subprocess.run(["docker", "info", "--format", "{{.ServerVersion}}"], capture_output=True, text=True, timeout=10)
+        except (subprocess.TimeoutExpired, OSError) as exc:
+            raise HTTPException(503, "Could not check Docker: " + str(exc)) from exc
+        if docker.returncode:
+            raise HTTPException(503, "Docker Desktop is not ready: " + tail_error(docker.stderr or docker.stdout))
+        free_gb = shutil.disk_usage(DATA).free / (1024 ** 3)
+        if free_gb < 120:
+            raise HTTPException(507, "SWE-bench recommends at least 120 GB of free storage for its Docker image cache. This Mac currently has " + str(round(free_gb)) + " GB free.")
+    eval_id = uuid.uuid4().hex[:12]
+    folder = EVALUATIONS / eval_id
+    folder.mkdir(parents=True)
+    meta = {"id": eval_id, "kind": "evaluation", "benchmark": body.benchmark, "model": body.model, "runtime": body.runtime, "adapter_path": body.adapter_path if body.runtime == "mlx" else None, "max_samples": body.max_samples, "cost_limit": body.cost_limit, "status": "queued", "progress": 0, "step": 0, "iterations": body.max_samples, "created_at": now(), "logs": []}
+    (folder / "evaluation.json").write_text(json.dumps(meta, indent=2), encoding="utf-8")
+    with LOCK:
+        JOBS[eval_id] = meta
+    request_data = {"id": eval_id, "benchmark": body.benchmark, "model": body.model, "runtime": body.runtime, "adapter_path": body.adapter_path if body.runtime == "mlx" else None, "endpoint": body.endpoint, "api_key": body.api_key, "max_samples": body.max_samples, "cost_limit": body.cost_limit, "output": str(folder / "evaluation.json")}
+    start_job(eval_id, [sys.executable, str(ROOT / "benchmark_eval.py")], input_data=json.dumps(request_data))
+    return {"id": eval_id, "status": "queued"}
+
+@app.get("/api/metrics")
+def metrics(job_id: str | None = None) -> dict[str, Any]:
+    vm = psutil.virtual_memory()
+    host_memory_percent = round(vm.used * 100 / vm.total, 1) if vm.total else 0.0
+    result: dict[str, Any] = {"host_cpu_percent": psutil.cpu_percent(interval=0.15), "host_memory_used": vm.used, "host_memory_total": vm.total, "host_memory_percent": host_memory_percent, "accelerator": "Apple Metal" if platform.system() == "Darwin" and platform.machine() == "arm64" else "CPU", "gpu": "Utilization unavailable from local MLX runtime"}
+    active = None
+    if job_id:
+        with LOCK:
+            active = dict(JOBS.get(safe_id(job_id), {}))
+        pid = active.get("pid")
+        if pid and active.get("status") in {"running", "paused", "canceling"}:
+            try:
+                with LOCK:
+                    proc = PROCESS_SAMPLERS.get(pid)
+                    if proc is None:
+                        proc = psutil.Process(pid)
+                        PROCESS_SAMPLERS[pid] = proc
+                result["process_cpu_percent"] = proc.cpu_percent(interval=0)
+                result["process_memory"] = proc.memory_info().rss
+            except (psutil.NoSuchProcess, psutil.AccessDenied):
+                result["process_cpu_percent"] = None
+                result["process_memory"] = None
+        if active.get("peak_memory"):
+            result["gpu_memory"] = active["peak_memory"] + " peak"
+        if active.get("compute_target") == "ssh_cuda" and active.get("remote_host"):
+            try:
+                remote = subprocess.run(["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=3", active["remote_host"], "nvidia-smi --query-gpu=name,utilization.gpu,memory.used,memory.total --format=csv,noheader,nounits"], capture_output=True, text=True, timeout=4)
+                values = remote.stdout.strip().splitlines()[0].split(",") if remote.returncode == 0 and remote.stdout.strip() else []
+                if len(values) >= 4:
+                    result["accelerator"] = values[0].strip()
+                    result["gpu"] = values[1].strip() + "% utilization"
+                    result["gpu_memory"] = values[2].strip() + " / " + values[3].strip() + " MB"
+            except (subprocess.TimeoutExpired, OSError, IndexError):
+                result["gpu"] = "Remote telemetry unavailable"
+    METRIC_HISTORY.append({"host_cpu_percent": result["host_cpu_percent"], "process_cpu_percent": result.get("process_cpu_percent"), "timestamp": time.time()})
+    result["history"] = list(METRIC_HISTORY)
+    return result
+
+class JobControlRequest(BaseModel):
+    action: str
+
+@app.post("/api/jobs/{job_id}/control")
+def control_job(job_id: str, body: JobControlRequest) -> dict[str, str]:
+    job_id = safe_id(job_id)
+    if body.action not in {"pause", "resume", "cancel"}:
+        raise HTTPException(400, "Choose pause, resume, or cancel.")
+    with LOCK:
+        job = JOBS.get(job_id)
+        if not job:
+            raise HTTPException(404, "Job not found or not active in this server session.")
+        process = PROCESSES.get(job_id)
+        status = job.get("status")
+        if body.action == "cancel":
+            if status not in {"queued", "running", "paused", "canceling"}:
+                raise HTTPException(409, "Only queued or active jobs can be canceled.")
+            job["cancel_requested"] = True
+            job["status"] = "canceling" if process else "canceled"
+        elif body.action == "pause":
+            if status != "running" or not process:
+                raise HTTPException(409, "Only a running job can be paused.")
+            job["status"] = "paused"
+        else:
+            if status != "paused" or not process:
+                raise HTTPException(409, "Only a paused job can be resumed.")
+            job["status"] = "running"
+        next_status = job["status"]
+    if process and body.action in {"pause", "resume", "cancel"}:
+        sig = {"pause": signal.SIGSTOP, "resume": signal.SIGCONT, "cancel": signal.SIGTERM}[body.action] if platform.system() != "Windows" else None
+        remote_pid = job.get("remote_pid") if job.get("compute_target") == "ssh_cuda" else None
+        remote_host = job.get("remote_host")
+        if remote_pid and remote_host and sig is not None:
+            signal_name = {"pause": "STOP", "resume": "CONT", "cancel": "TERM"}[body.action]
+            try:
+                remote_signal = subprocess.run(["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=5", remote_host, "kill -" + signal_name + " " + str(remote_pid)], capture_output=True, text=True, timeout=7)
+                if remote_signal.returncode:
+                    raise RuntimeError(tail_error(remote_signal.stderr or remote_signal.stdout))
+            except (subprocess.TimeoutExpired, OSError, RuntimeError) as exc:
+                with LOCK:
+                    job["status"] = status
+                    if body.action == "cancel":
+                        job.pop("cancel_requested", None)
+                raise HTTPException(502, "Could not signal the remote training process: " + str(exc)) from exc
+        elif sig is not None:
+            try:
+                os.killpg(process.pid, sig)
+            except ProcessLookupError:
+                pass
+    if body.action == "cancel" and not process:
+        with LOCK:
+            job["ended_at"] = now()
+            if job.get("kind") in {"training", "evaluation"}:
+                record_path = (RUNS / job_id / "run.json") if job.get("kind") == "training" else (EVALUATIONS / job_id / "evaluation.json")
+                if record_path.exists():
+                    record = json.loads(record_path.read_text(encoding="utf-8"))
+                    record.update(status="canceled", ended_at=job["ended_at"])
+                    record_path.write_text(json.dumps(record, indent=2), encoding="utf-8")
+    return {"id": job_id, "status": next_status}
+
+@app.post("/api/compute/ssh-test")
+def ssh_test(body: SSHTestRequest) -> dict[str, str]:
+    if not re.fullmatch(r"[A-Za-z0-9_.@-]{1,255}", body.host):
+        raise HTTPException(400, "Enter an SSH host or alias such as root@gpu.example.com.")
+    if not shutil.which("ssh"):
+        raise HTTPException(503, "OpenSSH is not available on this Mac.")
+    result = subprocess.run(["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=8", body.host, "nvidia-smi --query-gpu=name,memory.total --format=csv,noheader"], capture_output=True, text=True, timeout=10)
+    if result.returncode:
+        raise HTTPException(502, tail_error(result.stderr or result.stdout))
+    return {"host": body.host, "gpu": result.stdout.strip() or "SSH connected; nvidia-smi returned no GPU."}
+
+@app.post("/api/compute/ssh-setup")
+def ssh_setup(body: SSHSetupRequest) -> dict[str, str]:
+    if not re.fullmatch(r"[A-Za-z0-9_.@-]{1,255}", body.host):
+        raise HTTPException(400, "Enter an SSH host or alias such as root@gpu.example.com.")
+    if not re.fullmatch(r"/[A-Za-z0-9_./-]{1,180}", body.remote_directory) or ".." in Path(body.remote_directory).parts:
+        raise HTTPException(400, "Remote directory must be an absolute path without parent-directory segments.")
+    if not shutil.which("ssh"):
+        raise HTTPException(503, "OpenSSH is not available on this Mac.")
+    work = shlex.quote(body.remote_directory)
+    env = work + "/.venv"
+    command = "nvidia-smi >/dev/null && mkdir -p " + work + " && python3 -m venv --system-site-packages " + shlex.quote(env) + " && " + shlex.quote(env + "/bin/python") + " -m pip install --upgrade pip transformers datasets peft accelerate"
+    try:
+        result = subprocess.run(["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=12", body.host, command], capture_output=True, text=True, timeout=900)
+    except subprocess.TimeoutExpired as exc:
+        raise HTTPException(504, "Remote setup timed out while preparing the Python environment.") from exc
+    if result.returncode:
+        raise HTTPException(502, tail_error(result.stderr or result.stdout))
+    return {"host": body.host, "python": env + "/bin/python", "status": "ready", "detail": (result.stdout or "CUDA worker environment is ready.")[-1500:]}
+
+@app.get("/api/jobs/{job_id}")
+def get_job(job_id: str) -> dict[str, Any]:
+    job_id = safe_id(job_id)
+    with LOCK:
+        if job_id in JOBS:
+            return dict(JOBS[job_id])
+    meta = RUNS / job_id / "run.json"
+    if meta.exists():
+        return json.loads(meta.read_text())
+    evaluation = EVALUATIONS / job_id / "evaluation.json"
+    if evaluation.exists():
+        return json.loads(evaluation.read_text(encoding="utf-8"))
+    raise HTTPException(404, "Job not found.")
+
+@app.post("/api/chat")
+def chat(body: ChatRequest) -> dict[str, Any]:
+    if body.runtime == "openai_compatible":
+        if not body.endpoint:
+            raise HTTPException(400, "Enter an OpenAI-compatible endpoint URL in Compute settings.")
+        parsed = urllib.parse.urlparse(body.endpoint)
+        if parsed.scheme not in {"http", "https"} or not parsed.netloc or parsed.username or parsed.password:
+            raise HTTPException(400, "Endpoint must be a valid HTTP or HTTPS URL.")
+        base = body.endpoint.rstrip("/")
+        if not base.endswith("/v1"):
+            base += "/v1"
+        payload = {"model": body.model, "messages": ([{"role": "system", "content": body.system}] if body.system else []) + [{"role": "user", "content": body.message}], "max_tokens": body.max_tokens, "temperature": body.temperature, "top_p": body.top_p, "repetition_penalty": body.repetition_penalty, "stream": False}
+        headers = {"Content-Type": "application/json"}
+        if body.api_key:
+            headers["Authorization"] = "Bearer " + body.api_key
+        request = urllib.request.Request(base + "/chat/completions", data=json.dumps(payload).encode(), headers=headers, method="POST")
+        try:
+            with urllib.request.urlopen(request, timeout=600) as response:
+                data = json.loads(response.read())
+            return {"response": data["choices"][0]["message"]["content"], "model": body.model}
+        except urllib.error.HTTPError as exc:
+            detail = exc.read(2000).decode("utf-8", errors="replace")
+            raise HTTPException(502, "Remote model request failed (" + str(exc.code) + "): " + detail) from exc
+        except (urllib.error.URLError, TimeoutError, KeyError, IndexError, json.JSONDecodeError) as exc:
+            raise HTTPException(502, "Could not get a chat completion from this endpoint: " + str(exc)) from exc
+    if body.runtime != "mlx":
+        raise HTTPException(400, "Runtime must be MLX or OpenAI-compatible.")
+    metal, message = cached_metal_status()
+    if not metal:
+        raise HTTPException(503, message)
+    if body.adapter_path:
+        adapter = Path(body.adapter_path).expanduser().resolve()
+        if not adapter.is_relative_to(RUNS.resolve()) or not adapter.exists():
+            raise HTTPException(400, "Adapter path must be a Forge run output.")
+    request_data = {"model": body.model, "message": body.message, "system": body.system, "adapter_path": body.adapter_path, "max_tokens": body.max_tokens, "temperature": body.temperature, "top_p": body.top_p, "repetition_penalty": body.repetition_penalty}
+    helper = ROOT / "mlx_chat.py"
+    try:
+        result = subprocess.run([sys.executable, str(helper)], input=json.dumps(request_data), text=True, capture_output=True, timeout=900)
+    except subprocess.TimeoutExpired as exc:
+        raise HTTPException(504, "Inference timed out.") from exc
+    if result.returncode:
+        raise HTTPException(502, tail_error(result.stderr or result.stdout))
+    try:
+        return json.loads(result.stdout.strip().splitlines()[-1])
+    except Exception as exc:
+        raise HTTPException(502, "Model runtime returned an unreadable response.") from exc
+
+@app.post("/api/export")
+def export_model(body: ExportRequest) -> dict[str, Any]:
+    metal, message = cached_metal_status()
+    if not metal:
+        raise HTTPException(503, message)
+    if body.format not in {"mlx", "gguf", "huggingface"}:
+        raise HTTPException(400, "Choose MLX, GGUF, or Hugging Face export.")
+    adapter = Path(body.adapter_path).expanduser().resolve()
+    if not adapter.is_relative_to(RUNS.resolve()) or not adapter.exists():
+        raise HTTPException(400, "Adapter path must be an existing Forge run output.")
+    if body.format == "huggingface" and not re.fullmatch(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+", body.repo_id or ""):
+        raise HTTPException(400, "Enter a Hugging Face repository as account/model.")
+    name = re.sub(r"[^A-Za-z0-9_.-]+", "-", body.output_name).strip("-.")[:90] or "forge-export"
+    export_id = uuid.uuid4().hex[:12]
+    destination = MODELS / (name + "-" + export_id)
+    command = [sys.executable, "-m", "mlx_lm", "fuse", "--model", body.model, "--adapter-path", str(adapter), "--save-path", str(destination)]
+    env = os.environ.copy()
+    if body.format == "gguf":
+        command += ["--export-gguf", "--gguf-path", str(MODELS / (name + "-" + export_id + ".gguf"))]
+    elif body.format == "huggingface":
+        command += ["--upload-repo", body.repo_id]
+        if body.hf_token:
+            env["HF_TOKEN"] = body.hf_token
+    with LOCK:
+        JOBS[export_id] = {"id": export_id, "kind": "export", "format": body.format, "status": "queued", "progress": 0, "output": str(destination), "logs": [], "created_at": now()}
+    start_job(export_id, command, env)
+    return {"id": export_id, "status": "queued", "output": str(destination), "format": body.format}
+
+app.mount("/assets", StaticFiles(directory=ROOT / "assets"), name="assets")
+

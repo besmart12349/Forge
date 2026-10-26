@@ -1,0 +1,61 @@
+#!/usr/bin/env python3
+"""Simple CUDA LoRA worker for Forge remote SSH GPU hosts.
+
+Install remotely with:
+  pip install torch transformers datasets peft accelerate
+"""
+import argparse, json, pathlib, torch
+from datasets import Dataset
+from peft import LoraConfig, PeftModel, TaskType, get_peft_model
+from transformers import AutoModelForCausalLM, AutoTokenizer, Trainer, TrainingArguments, DataCollatorForLanguageModeling
+
+p = argparse.ArgumentParser()
+p.add_argument("--model", required=True)
+p.add_argument("--data", required=True)
+p.add_argument("--output-dir", required=True)
+p.add_argument("--iters", type=int, required=True)
+p.add_argument("--learning-rate", type=float, required=True)
+p.add_argument("--batch-size", type=int, required=True)
+p.add_argument("--resume-adapter")
+a = p.parse_args()
+if not torch.cuda.is_available():
+    raise SystemExit("No CUDA GPU is visible on this remote worker.")
+rows = [json.loads(line) for line in pathlib.Path(a.data).read_text(encoding="utf-8").splitlines() if line.strip()]
+tokenizer = AutoTokenizer.from_pretrained(a.model, use_fast=True)
+if tokenizer.pad_token is None:
+    tokenizer.pad_token = tokenizer.eos_token
+def render(row):
+    if isinstance(row.get("messages"), list):
+        if tokenizer.chat_template:
+            return tokenizer.apply_chat_template(row["messages"], tokenize=False)
+        return "\n".join(str(m.get("role", "user")) + ": " + str(m.get("content", "")) for m in row["messages"])
+    if "prompt" in row and "completion" in row:
+        return str(row["prompt"]) + "\n" + str(row["completion"])
+    return str(row.get("text", ""))
+texts = [render(row) for row in rows]
+dataset = Dataset.from_dict({"text": texts})
+def tokenize(batch):
+    return tokenizer(batch["text"], truncation=True, max_length=2048)
+dataset = dataset.map(tokenize, batched=True, remove_columns=["text"])
+bf16 = torch.cuda.is_bf16_supported()
+dtype = torch.bfloat16 if bf16 else torch.float16
+model = AutoModelForCausalLM.from_pretrained(a.model, torch_dtype=dtype, device_map="auto")
+if a.resume_adapter:
+    model = PeftModel.from_pretrained(model, a.resume_adapter, is_trainable=True)
+else:
+    config = LoraConfig(task_type=TaskType.CAUSAL_LM, r=16, lora_alpha=32, lora_dropout=0.05, target_modules="all-linear")
+    model = get_peft_model(model, config)
+args = TrainingArguments(
+    output_dir=a.output_dir, max_steps=a.iters, per_device_train_batch_size=a.batch_size,
+    learning_rate=a.learning_rate, logging_steps=1, save_strategy="steps",
+    save_steps=max(1, min(100, a.iters)), save_total_limit=2, report_to="none",
+    bf16=bf16, fp16=not bf16, gradient_checkpointing=True,
+    gradient_accumulation_steps=1, remove_unused_columns=False,
+)
+trainer = Trainer(model=model, args=args, train_dataset=dataset,
+                  data_collator=DataCollatorForLanguageModeling(tokenizer=tokenizer, mlm=False))
+trainer.train()
+trainer.save_model(a.output_dir)
+tokenizer.save_pretrained(a.output_dir)
+print("Forge adapter saved to " + a.output_dir, flush=True)
+
