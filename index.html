@@ -302,16 +302,38 @@ async function applyForgeUpdate(){
  if(!confirmed)return;
  button.disabled=true;$("checkUpdate").disabled=true;status.className="update-status";status.textContent="Downloading update…";
  try{
+  // Capture the currently running server instance before asking it to update.
+  // A successful status response alone is not enough: the old process may
+  // still answer during the delay before its scheduled restart.
+  const before=await api("/api/status");
   const result=await api("/api/update/apply",{method:"POST"});
   status.textContent=result.message||"Restarting Forge…";
   button.textContent="Restarting…";
   let attempts=0;
   const poll=async()=>{
    attempts++;
-   try{await api("/api/status");window.location.reload()}
-   catch{if(attempts<30)setTimeout(poll,1000);else{status.textContent="Update installed; restart Forge manually";button.disabled=false;$("checkUpdate").disabled=false}}
+   try{
+    const current=await api("/api/status");
+    if(current.instanceId && current.instanceId!==before.instanceId){
+     window.location.reload();
+     return;
+    }
+   }catch(error){
+    // The API is briefly unavailable while the server process restarts.
+   }
+   if(attempts<45){
+    status.textContent="Restarting Forge… ("+attempts+"/45)";
+    setTimeout(poll,1000);
+   }else{
+    status.className="update-status error";
+    status.textContent="Update installed, but restart was not confirmed";
+    button.textContent="Update Forge";
+    button.disabled=false;
+    $("checkUpdate").disabled=false;
+    window.alert("Forge downloaded the update, but the server did not report a new instance. Close Forge and launch it again.");
+   }
   };
-  setTimeout(poll,1800);
+  setTimeout(poll,1000);
  }catch(error){
   status.className="update-status error";status.textContent="Update failed";
   button.disabled=false;$("checkUpdate").disabled=false;
