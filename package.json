@@ -1,0 +1,15 @@
+{
+  "name": "forge-by-foundation",
+  "version": "0.3.0",
+  "private": true,
+  "description": "Forge web interface with an optional local Python backend",
+  "type": "module",
+  "scripts": {
+    "start": "node static-server.mjs",
+    "dev": "node static-server.mjs",
+    "check": "node --check static-server.mjs"
+  },
+  "engines": {
+    "node": ">=18"
+  }
+}
