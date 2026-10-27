@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Forge local web harness. Model files and jobs stay on this machine."""
 from __future__ import annotations
-import csv, importlib.util, json, os, platform, re, shlex, shutil, signal, subprocess, sys, threading, time, uuid, urllib.error, urllib.parse, urllib.request
+import csv, importlib.util, json, os, platform, re, shlex, shutil, signal, subprocess, sys, threading, time, uuid, urllib.error, urllib.parse, urllib.request, io, zipfile, tempfile
 from collections import deque
 from pathlib import Path
 from typing import Any
@@ -332,6 +332,146 @@ class EvaluationRequest(BaseModel):
 @app.get("/")
 def index() -> FileResponse:
     return FileResponse(ROOT / "index.html")
+
+
+GITHUB_REPO = "besmart12349/Forge"
+VERSION_FILE = ROOT / ".forge-version"
+_UPDATE_LOCK = threading.Lock()
+
+def _github_json(url: str) -> dict[str, Any]:
+    request = urllib.request.Request(url, headers={"User-Agent": "Forge-Updater/1.0", "Accept": "application/vnd.github+json"})
+    try:
+        with urllib.request.urlopen(request, timeout=12) as response:
+            payload = json.loads(response.read(2_000_000).decode("utf-8"))
+    except (urllib.error.URLError, TimeoutError, json.JSONDecodeError, UnicodeDecodeError) as exc:
+        raise HTTPException(502, "Could not check the Forge repository. Check your internet connection and try again.") from exc
+    if not isinstance(payload, dict):
+        raise HTTPException(502, "The Forge repository returned an unexpected response.")
+    return payload
+
+def _installed_commit() -> str:
+    if VERSION_FILE.is_file():
+        value = VERSION_FILE.read_text(encoding="utf-8").strip()
+        if re.fullmatch(r"[0-9a-f]{40}", value):
+            return value
+    git_dir = ROOT / ".git"
+    if git_dir.exists():
+        try:
+            result = subprocess.run(["git", "-C", str(ROOT), "rev-parse", "HEAD"], capture_output=True, text=True, timeout=3, check=True)
+            value = result.stdout.strip()
+            if re.fullmatch(r"[0-9a-f]{40}", value):
+                return value
+        except (OSError, subprocess.SubprocessError):
+            pass
+    return "unknown"
+
+@app.get("/api/update/check")
+def check_update() -> dict[str, Any]:
+    local = _installed_commit()
+    remote_data = _github_json("https://api.github.com/repos/" + GITHUB_REPO + "/commits/main")
+    remote = str(remote_data.get("sha", ""))
+    if not re.fullmatch(r"[0-9a-f]{40}", remote):
+        raise HTTPException(502, "Could not verify the latest Forge version.")
+    return {
+        "current": local,
+        "latest": remote,
+        "updateAvailable": local != remote,
+        "repository": "https://github.com/" + GITHUB_REPO,
+        "checkedAt": now(),
+        "message": "Update available" if local != remote else "Forge is up to date",
+    }
+
+def _install_repository_archive(commit: str) -> None:
+    archive_url = "https://codeload.github.com/" + GITHUB_REPO + "/zip/" + commit
+    request = urllib.request.Request(archive_url, headers={"User-Agent": "Forge-Updater/1.0"})
+    try:
+        with urllib.request.urlopen(request, timeout=30) as response:
+            archive = response.read(80 * 1024 * 1024 + 1)
+    except (urllib.error.URLError, TimeoutError) as exc:
+        raise HTTPException(502, "Could not download the Forge update.") from exc
+    if len(archive) > 80 * 1024 * 1024:
+        raise HTTPException(413, "The Forge update archive is too large.")
+    try:
+        bundle = zipfile.ZipFile(io.BytesIO(archive))
+    except zipfile.BadZipFile as exc:
+        raise HTTPException(502, "The downloaded Forge update was not a valid ZIP archive.") from exc
+
+    # Only install regular files from the official archive. Keep local datasets,
+    # model weights, virtual environments, Git metadata, and user settings untouched.
+    excluded = {".git", ".venv", "forge-data", "__pycache__", ".github", "tests"}
+    backup = DATA / "update-backups" / time.strftime("%Y%m%d-%H%M%S")
+    staging = Path(tempfile.mkdtemp(prefix="forge-update-", dir=str(DATA)))
+    try:
+        with bundle:
+            members = bundle.infolist()
+            if not members:
+                raise HTTPException(502, "The Forge update archive was empty.")
+            root_prefix = members[0].filename.split("/", 1)[0] + "/"
+            for member in members:
+                name = member.filename
+                if not name.startswith(root_prefix) or name.endswith("/"):
+                    continue
+                relative = name[len(root_prefix):]
+                parts = Path(relative).parts
+                if not parts or any(part in {"", ".", ".."} for part in parts) or parts[0] in excluded:
+                    continue
+                if relative.startswith(".forge-version") or ".git" in parts:
+                    continue
+                mode = (member.external_attr >> 16) & 0o170000
+                if mode == 0o120000 or mode not in (0, 0o100000, 0o040000):
+                    continue
+                # App files at repository root and files inside assets are supported.
+                if len(parts) > 1 and parts[0] != "assets":
+                    continue
+                target = staging.joinpath(*parts)
+                target.parent.mkdir(parents=True, exist_ok=True)
+                with bundle.open(member) as source, target.open("wb") as dest:
+                    shutil.copyfileobj(source, dest)
+        if not (staging / "server.py").is_file() or not (staging / "index.html").is_file():
+            raise HTTPException(502, "The update did not contain the required Forge application files.")
+        backup.mkdir(parents=True, exist_ok=True)
+        for source in staging.iterdir():
+            destination = ROOT / source.name
+            if destination.exists():
+                saved = backup / source.name
+                if source.is_dir():
+                    shutil.copytree(destination, saved, dirs_exist_ok=True)
+                else:
+                    saved.parent.mkdir(parents=True, exist_ok=True)
+                    shutil.copy2(destination, saved)
+            if source.is_dir():
+                shutil.copytree(source, destination, dirs_exist_ok=True)
+            else:
+                shutil.copy2(source, destination)
+        VERSION_FILE.write_text(commit + "\n", encoding="utf-8")
+    finally:
+        shutil.rmtree(staging, ignore_errors=True)
+
+def _restart_after_update() -> None:
+    # Re-exec the same server process so the new Python code is loaded without
+    # requiring the user to relaunch Forge manually.
+    os.execv(sys.executable, [
+        sys.executable, "-m", "uvicorn", "server:app",
+        "--app-dir", str(ROOT), "--host", "127.0.0.1", "--port", "8765",
+    ])
+
+@app.post("/api/update/apply")
+def apply_update() -> dict[str, Any]:
+    if not _UPDATE_LOCK.acquire(blocking=False):
+        raise HTTPException(409, "A Forge update is already in progress.")
+    try:
+        local = _installed_commit()
+        remote_data = _github_json("https://api.github.com/repos/" + GITHUB_REPO + "/commits/main")
+        remote = str(remote_data.get("sha", ""))
+        if not re.fullmatch(r"[0-9a-f]{40}", remote):
+            raise HTTPException(502, "Could not verify the latest Forge version.")
+        if local == remote:
+            return {"updated": False, "current": local, "message": "Forge is already up to date."}
+        _install_repository_archive(remote)
+        threading.Timer(1.8, _restart_after_update).start()
+        return {"updated": True, "current": remote, "restarting": True, "message": "Update installed. Forge is restarting with the new version."}
+    finally:
+        _UPDATE_LOCK.release()
 
 @app.get("/api/status")
 def status() -> dict[str, Any]:
