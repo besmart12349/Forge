@@ -4,16 +4,21 @@ Forge is a local-first web harness for the Prepare → Train → Run → Evaluat
 
 ## Start Forge
 
-### Option 1: npm (static UI preview)
+### Option 1: npm (full app)
 
-Requires Node.js 18 or newer. The static UI server has no npm dependencies.
+Requires Node.js 18+ and Python 3.11+. Run these commands from the repository folder:
 
 ```sh
 npm install
-npm start
+npm run setup:python
+npm run forge
 ```
 
-Open `http://127.0.0.1:4173`. This mode serves the interface only; it does **not** run model training, inference, dataset storage, evaluation, exports, or self-updates. Those features require the Python backend below.
+Open `http://127.0.0.1:8765`. This installs and starts the Python backend through npm scripts. MLX training requires an Apple silicon Mac.
+
+### Option 2: npm (static UI preview)
+
+Requires Node.js 18+. Run `npm install` then `npm start`, and open `http://127.0.0.1:4173`. This serves the interface only; training, chat, datasets, evaluation, exports, and updates need the Python backend.
 
 You can also open `index.html` directly in a browser. The page and Foundation mark can be viewed from disk, but browser security and the missing backend mean live Forge actions will not work in direct-file mode.
 
