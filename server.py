@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Forge local web harness. Model files and jobs stay on this machine."""
 from __future__ import annotations
-import csv, importlib.util, json, os, platform, re, shlex, shutil, signal, subprocess, sys, threading, time, uuid
+import csv, importlib.util, json, os, platform, re, shlex, shutil, signal, subprocess, sys, threading, time, uuid, urllib.error, urllib.parse, urllib.request
 from collections import deque
 from pathlib import Path
 from typing import Any
@@ -344,6 +344,44 @@ def models() -> dict[str, Any]:
     if DEFAULT_MODEL not in items:
         items.insert(0, DEFAULT_MODEL)
     return {"models": items}
+
+
+@app.get("/api/hub/models")
+def hub_models(q: str = "", limit: int = 12) -> dict[str, Any]:
+    """Search public Hugging Face model repositories for the model picker."""
+    query = q.strip()[:160]
+    if len(query) < 2:
+        return {"models": []}
+    limit = max(1, min(limit, 20))
+    url = "https://huggingface.co/api/models?" + urllib.parse.urlencode({
+        "search": query, "limit": limit, "sort": "downloads", "direction": "-1"
+    })
+    request = urllib.request.Request(url, headers={"User-Agent": "Forge-Foundation/0.2", "Accept": "application/json"})
+    try:
+        with urllib.request.urlopen(request, timeout=6) as response:
+            payload = json.loads(response.read(2_000_000).decode("utf-8"))
+    except urllib.error.HTTPError as exc:
+        raise HTTPException(502, "Hugging Face search returned HTTP " + str(exc.code)) from exc
+    except (urllib.error.URLError, TimeoutError, json.JSONDecodeError, UnicodeDecodeError) as exc:
+        raise HTTPException(502, "Hugging Face search is temporarily unavailable.") from exc
+    if not isinstance(payload, list):
+        raise HTTPException(502, "Unexpected response from Hugging Face search.")
+    models_out = []
+    for item in payload[:limit]:
+        if not isinstance(item, dict):
+            continue
+        repo_id = item.get("modelId") or item.get("id")
+        if not isinstance(repo_id, str) or not repo_id or len(repo_id) > 240:
+            continue
+        models_out.append({
+            "id": repo_id,
+            "downloads": item.get("downloads", 0),
+            "likes": item.get("likes", 0),
+            "pipeline_tag": item.get("pipeline_tag"),
+            "library_name": item.get("library_name"),
+            "gated": bool(item.get("gated")),
+        })
+    return {"models": models_out}
 
 @app.get("/api/datasets")
 def datasets() -> dict[str, Any]:
