@@ -4,6 +4,22 @@ Forge is a local-first web harness for the Prepare → Train → Run → Evaluat
 
 ## Start Forge
 
+### Option 1: npm (static UI preview)
+
+Requires Node.js 18 or newer. The static UI server has no npm dependencies.
+
+```sh
+npm install
+npm start
+```
+
+Open `http://127.0.0.1:4173`. This mode serves the interface only; it does **not** run model training, inference, dataset storage, evaluation, exports, or self-updates. Those features require the Python backend below.
+
+You can also open `index.html` directly in a browser. The page and Foundation mark can be viewed from disk, but browser security and the missing backend mean live Forge actions will not work in direct-file mode.
+
+### Option 2: Full Forge application
+
+
 On an Apple silicon Mac with Python 3.11 or later, double-click `run_forge.command`. The first start creates a local Python environment and installs the app dependencies. Forge opens at `http://127.0.0.1:8765`.
 
 You can also start it from Terminal:
@@ -48,7 +64,7 @@ benchmark_eval.py  Public benchmark scorer (ARC, HellaSwag, GSM8K, MMLU, GPQA, S
 engines.py          Inference engines: MLX, Transformers, Ollama, OpenAI-compatible
 local_chat.py       One-shot local chat worker (MLX or Transformers) in its own process
 remote_train.py    CUDA LoRA worker copied to remote SSH GPU hosts
-index.html         The full-screen Forge interface (served by server.py)
+index.html         The Forge interface (served by server.py or opened for static viewing)\npackage.json       npm scripts for the static UI preview\nstatic-server.mjs  Zero-dependency Node.js static file server
 assets/            Static files (Foundation mark)
 examples/          Sample training data in the chat format
 tests/             Tests that run offline: scorer, validation, and cloud/Ollama engines against mock servers
