@@ -18,6 +18,7 @@ DATA = ROOT / "forge-data"
 DATASETS, RUNS, MODELS, EVALUATIONS = DATA / "datasets", DATA / "runs", DATA / "models", DATA / "evaluations"
 for folder in (DATASETS, RUNS, MODELS, EVALUATIONS): folder.mkdir(parents=True, exist_ok=True)
 app = FastAPI(title="Forge by Foundation", version="0.2.0")
+SERVER_INSTANCE_ID = uuid.uuid4().hex
 LOCK = threading.RLock()
 JOBS: dict[str, dict[str, Any]] = {}
 PROCESSES: dict[str, subprocess.Popen[str]] = {}
@@ -476,7 +477,7 @@ def apply_update() -> dict[str, Any]:
 @app.get("/api/status")
 def status() -> dict[str, Any]:
     metal, message = cached_metal_status()
-    return {"app": "Forge by Foundation", "version": app.version, "platform": platform.system() + " · " + platform.machine(), "mlxInstalled": importlib.util.find_spec("mlx_lm") is not None, "metalAvailable": metal, "message": message, "dataPath": str(DATA), "modelCount": len(cached_models())}
+    return {"app": "Forge by Foundation", "version": app.version, "instanceId": SERVER_INSTANCE_ID, "platform": platform.system() + " · " + platform.machine(), "mlxInstalled": importlib.util.find_spec("mlx_lm") is not None, "metalAvailable": metal, "message": message, "dataPath": str(DATA), "modelCount": len(cached_models())}
 
 @app.get("/api/models")
 def models() -> dict[str, Any]:
