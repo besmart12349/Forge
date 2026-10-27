@@ -24,6 +24,93 @@ main{padding:34px clamp(20px,4vw,58px) 55px;max-width:1480px;width:100%;margin:0
 @keyframes splash-in{from{opacity:0;transform:scale(.92)}to{opacity:1;transform:none}}
 @media (prefers-reduced-motion:reduce){#splash img{animation:none}}
 </style>
+
+<style id="forge-ui-refresh">
+/* Forge UI refresh: restrained Foundation styling, clearer hierarchy, and resilient layouts. */
+:root{
+  --bg:#f5f5f2;--paper:#fff;--ink:#191b1c;--muted:#777e79;--line:#e4e6e1;
+  --soft:#f3f4f1;--accent:#b95738;--green:#3f7658;--shadow:0 1px 2px #11110a08,0 10px 30px #171a1408;
+}
+html{scroll-behavior:smooth}
+body{background:radial-gradient(ellipse at 52% -18%,#fff 0%,var(--bg) 60%);-webkit-font-smoothing:antialiased}
+.titlebar{background:#ffffffdf;border-color:#e7e8e4;backdrop-filter:saturate(150%) blur(14px)}
+.title{font-size:12px;letter-spacing:-.025em;color:#363a37}
+.titlebar:after{content:"LOCAL WORKSPACE";position:absolute;right:16px;padding:5px 8px;border:1px solid #e6e8e3;border-radius:6px;background:#fff;color:#858b86;font:8px ui-monospace,SFMono-Regular,Menlo,monospace;letter-spacing:.06em}
+.sidebar{background:#fbfbf9f2;border-color:#e5e7e2}
+.brand{padding-bottom:24px}
+.brand-name{letter-spacing:-.045em}
+.nav-label{padding-top:15px}
+.nav{gap:4px}
+.nav button{min-height:37px;transition:background .16s ease,color .16s ease,transform .16s ease}
+.nav button:hover{background:#f0f1ed;transform:translateX(1px)}
+.nav button.active{background:#f2e9e4;color:#6f3525;box-shadow:inset 2px 0 #b95738}
+.nav button.active svg{color:#a64d32}
+main{padding-top:39px}
+.page-head{margin-bottom:27px;gap:20px}
+.page h1{font-size:clamp(27px,2.4vw,34px);letter-spacing:-.065em;font-weight:620}
+.eyebrow{color:#a45a43}
+.sub{max-width:680px;line-height:1.65;font-size:12px}
+.card{border-radius:13px;box-shadow:var(--shadow);border-color:#e5e7e2}
+.card-head{padding:17px 18px}
+.card-title,.form-title,.monitor-title{letter-spacing:-.02em}
+.form-card{border-radius:13px}
+.btn{min-height:34px;border-radius:8px;transition:background .16s ease,border-color .16s ease,transform .16s ease,box-shadow .16s ease}
+.btn:hover{transform:translateY(-1px);box-shadow:0 3px 10px #171a140c}
+.btn.dark{background:#202322;border-color:#202322;box-shadow:0 2px 5px #171a1412}
+.btn.dark:hover{background:#383c39}
+.input,.select{border-color:#dfe2dc;border-radius:8px;min-height:37px;transition:border-color .15s ease,box-shadow .15s ease}
+.input:focus,.select:focus,textarea:focus{border-color:#b9a39a;box-shadow:0 0 0 3px #b9573812}
+.dataset-drop{border-radius:10px;background:linear-gradient(180deg,#fff,#fcfcfa);transition:border-color .16s ease,background .16s ease}
+.dataset-drop:hover{border-color:#b95738;background:#fffaf7}
+.dataset-row,.run-row,.eval-history-row{border-radius:9px}
+.steps{padding:11px 13px;background:#ffffffa6;border:1px solid #e8e9e5;border-radius:11px;margin-bottom:20px}
+.step.active b{background:#b95738;border-color:#b95738}
+.step:not(:last-child):after{background:#e6e7e2}
+.status-card{border-radius:12px;background:#ffffffdb}
+.tag{border:1px solid #e9ebe6;background:#f7f8f5}
+.tag.green{border-color:#dce9df}
+.tag.red{border-color:#f2ddda}
+.metric{border-radius:12px}
+.metric-value{letter-spacing:-.07em}
+.meter{background:#f0efec}
+.meter i{background:linear-gradient(90deg,#b95738,#d58a65)}
+.chat-card{border-radius:14px}
+.chat-side{background:#fafaf8}
+.chat-top{background:#ffffff}
+.composer{border-radius:13px;box-shadow:0 4px 18px #171a140a}
+.composer:focus-within{border-color:#c4b0a7;box-shadow:0 0 0 3px #b957380d,0 4px 18px #171a140a}
+.send{border-radius:8px;background:#b95738}
+.send:hover{background:#9f482e}
+.bubble{border-radius:12px}
+.message.user .bubble{background:#282b29}
+.benchmark-option{border-radius:11px;transition:border-color .16s ease,background .16s ease,transform .16s ease}
+.benchmark-option:hover{transform:translateY(-1px)}
+.benchmark-option.selected{border-color:#bd8a77;box-shadow:0 0 0 2px #b9573810;background:#fffaf7}
+.modal{border-radius:15px}
+.toast{border-radius:10px}
+button:focus-visible,[role=button]:focus-visible{outline:2px solid #b95738;outline-offset:3px}
+@media(max-width:900px){
+  main{padding-top:27px}
+  .page-head{gap:15px}
+}
+@media(max-width:640px){
+  .titlebar:after{display:none}
+  main{padding:23px 13px 35px}
+  .page h1{font-size:28px}
+  .steps{padding:9px 7px;overflow:hidden}
+  .step{gap:5px}
+  .step b{flex:none}
+  .card-head{padding:14px}
+  .form-card{padding:15px}
+  .chat-card{border-radius:12px}
+  .chat-side{border-bottom:1px solid var(--line);border-right:0}
+  .composer-wrap{padding:0 10px 11px}
+}
+@media(prefers-reduced-motion:reduce){
+  html{scroll-behavior:auto}
+  *,*:before,*:after{animation-duration:.01ms!important;animation-iteration-count:1!important;transition-duration:.01ms!important}
+}
+</style>
 </head>
 <body>
 <div id="splash" aria-hidden="true"><img src="/assets/foundation-mark.png" alt="Foundation"></div>
