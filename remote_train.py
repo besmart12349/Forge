@@ -26,9 +26,23 @@ if tokenizer.pad_token is None:
     tokenizer.pad_token = tokenizer.eos_token
 def render(row):
     if isinstance(row.get("messages"), list):
-        if tokenizer.chat_template:
-            return tokenizer.apply_chat_template(row["messages"], tokenize=False)
-        return "\n".join(str(m.get("role", "user")) + ": " + str(m.get("content", "")) for m in row["messages"])
+        # Some Hugging Face tokenizers ship without a chat template, and some
+        # expose a template that still raises ValueError when rendered. Neither
+        # should abort a training run: use the model's template when valid and
+        # fall back to a simple role-prefixed text format otherwise.
+        if getattr(tokenizer, "chat_template", None):
+            try:
+                return tokenizer.apply_chat_template(row["messages"], tokenize=False)
+            except (ValueError, TypeError, KeyError) as exc:
+                print(
+                    "Warning: tokenizer chat template could not be applied; "
+                    "using role-prefixed text instead (" + str(exc).splitlines()[0] + ")",
+                    flush=True,
+                )
+        return "\n".join(
+            str(m.get("role", "user")) + ": " + str(m.get("content", ""))
+            for m in row["messages"]
+        )
     if "prompt" in row and "completion" in row:
         return str(row["prompt"]) + "\n" + str(row["completion"])
     return str(row.get("text", ""))
