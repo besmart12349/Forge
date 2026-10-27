@@ -15,6 +15,71 @@ main{padding:34px clamp(20px,4vw,58px) 55px;max-width:1480px;width:100%;margin:0
 .modal-back{position:fixed;inset:0;display:none;place-items:center;background:#14181766;z-index:10;backdrop-filter:blur(3px)}.modal-back.show{display:grid}.modal{width:min(490px,calc(100% - 28px));max-height:calc(100vh - 30px);overflow:auto;border:1px solid var(--line);border-radius:12px;background:#fff;padding:20px;box-shadow:0 18px 60px #0003}.modal h2{font-size:16px;letter-spacing:-.04em;margin:0}.modal p{font-size:10px;color:#8c928e;margin:5px 0 16px}.modal-head{display:flex;justify-content:space-between;align-items:flex-start}.close{border:0;background:none;color:#939995;font-size:19px}.formats{display:grid;grid-template-columns:repeat(3,1fr);gap:6px;margin:14px 0}.format{border:1px solid #e3e6e1;border-radius:7px;background:#fff;padding:9px;text-align:left;font-size:10px;font-weight:650;color:#727875}.format small{display:block;font-size:9px;color:#a1a6a3;font-weight:400;margin-top:3px}.format.active{border-color:#9ca49d;background:#f7f8f6;color:#252a27}.note{border:1px solid #eceeeb;border-radius:7px;background:#fbfbf9;padding:10px;font-size:9px;line-height:1.5;color:#777d79;margin:10px 0}.modal-actions{display:flex;justify-content:flex-end;gap:8px;margin-top:17px}.toast{position:fixed;bottom:20px;left:50%;transform:translate(-50%,18px);opacity:0;pointer-events:none;z-index:20;background:#202223;color:#fff;padding:10px 14px;border-radius:8px;box-shadow:0 7px 22px #0003;font-size:10px;transition:.2s}.toast.show{opacity:1;transform:translate(-50%,0)}.error-text{color:#b04739;font-size:10px;margin:8px 0;white-space:pre-wrap}.hidden{display:none!important}
 @media(max-width:900px){.prepare-grid,.train-grid{grid-template-columns:1fr}.sidebar{width:205px}.app{grid-template-columns:205px 1fr}main{padding:27px 22px}}
 @media(max-width:640px){.app{grid-template-columns:1fr;grid-template-rows:40px 1fr}.sidebar{position:fixed;z-index:8;left:-235px;top:40px;bottom:0;width:220px;transition:left .2s;box-shadow:5px 0 22px #0002}.sidebar.open{left:0}.title{margin:0}.system-pill{font-size:0;right:10px}.system-pill .led{margin-right:4px}.page-head{align-items:flex-start;flex-direction:column;gap:14px}.button-row{width:100%}.button-row .btn{flex:1;justify-content:center}main{padding:22px 14px}.chat-card{height:calc(100vh - 160px);min-height:430px;grid-template-columns:1fr}.chat-side{display:flex;max-height:220px;overflow:auto}.page-run.active{height:calc(100vh - 80px)}.chat-body{padding:16px 12px}.metric-grid{grid-template-columns:1fr 1fr}.split{grid-template-columns:1fr 1fr}.steps .step{font-size:0}.step:not(:last-child):after{margin:0 5px}.step b{font-size:9px}}
+
+/* Run view: use the entire workspace below the title bar, not a nested card. */
+.app:has(#page-run.active){
+  height:100vh;
+  min-height:0;
+  grid-template-rows:40px minmax(0,1fr);
+  overflow:hidden;
+}
+main:has(#page-run.active){
+  width:100%;
+  max-width:none;
+  min-width:0;
+  min-height:0;
+  height:100%;
+  margin:0;
+  padding:0;
+  overflow:hidden;
+}
+#page-run.active{
+  display:flex;
+  flex-direction:column;
+  width:100%;
+  height:100%;
+  min-height:0;
+  flex:1 1 auto;
+  animation:none;
+}
+#page-run .chat-card{
+  flex:1 1 auto;
+  width:100%;
+  height:auto;
+  min-height:0;
+  max-height:none;
+  grid-template-columns:260px minmax(0,1fr);
+  border:0;
+  border-radius:0;
+  box-shadow:none;
+}
+#page-run .chat-main{height:100%;min-height:0}
+#page-run .chat-body{min-height:0}
+@media(max-width:900px){
+  main:has(#page-run.active){padding:0}
+}
+@media(max-width:640px){
+  main:has(#page-run.active){padding:0}
+  #page-run .chat-card{
+    grid-template-columns:minmax(0,1fr);
+    grid-template-rows:minmax(0,auto) minmax(0,1fr);
+  }
+  #page-run .chat-side{
+    width:100%;
+    max-height:165px;
+    overflow:auto;
+    padding:10px 12px;
+    border-right:0;
+    border-bottom:1px solid var(--line);
+  }
+  #page-run .chat-side-title{padding-bottom:8px}
+  #page-run .chat-side .field{margin-bottom:8px}
+  #page-run .chat-setting{margin-top:0;padding-top:8px}
+  #page-run .chat-main{min-height:0}
+  #page-run .chat-body{padding:16px 12px}
+  #page-run .composer-wrap{padding:0 10px 8px}
+}
+
 </style>
 <link rel="icon" type="image/png" href="/assets/foundation-mark.png">
 <style>
