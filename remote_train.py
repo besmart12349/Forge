@@ -17,6 +17,9 @@ p.add_argument("--iters", type=int, required=True)
 p.add_argument("--learning-rate", type=float, required=True)
 p.add_argument("--batch-size", type=int, required=True)
 p.add_argument("--resume-adapter")
+p.add_argument("--save-every", type=int, default=None)
+p.add_argument("--seed", type=int, default=None)
+p.add_argument("--max-seq-length", type=int, default=2048)
 a = p.parse_args()
 if not torch.cuda.is_available():
     raise SystemExit("No CUDA GPU is visible on this remote worker.")
@@ -49,7 +52,7 @@ def render(row):
 texts = [render(row) for row in rows]
 dataset = Dataset.from_dict({"text": texts})
 def tokenize(batch):
-    return tokenizer(batch["text"], truncation=True, max_length=2048)
+    return tokenizer(batch["text"], truncation=True, max_length=a.max_seq_length)
 dataset = dataset.map(tokenize, batched=True, remove_columns=["text"])
 bf16 = torch.cuda.is_bf16_supported()
 dtype = torch.bfloat16 if bf16 else torch.float16
@@ -61,10 +64,13 @@ else:
     model = get_peft_model(model, config)
 # Gradient checkpointing with frozen embeddings otherwise yields no gradients through LoRA layers.
 model.enable_input_require_grads()
+if a.seed is not None:
+    torch.manual_seed(a.seed)
 args = TrainingArguments(
     output_dir=a.output_dir, max_steps=a.iters, per_device_train_batch_size=a.batch_size,
     learning_rate=a.learning_rate, logging_steps=1, save_strategy="steps",
-    save_steps=max(1, min(100, a.iters)), save_total_limit=2, report_to="none",
+    save_steps=a.save_every or max(1, min(100, a.iters)), save_total_limit=2, report_to="none",
+    seed=a.seed if a.seed is not None else 42,
     bf16=bf16, fp16=not bf16, gradient_checkpointing=True,
     gradient_accumulation_steps=1, remove_unused_columns=False,
     gradient_checkpointing_kwargs={"use_reentrant": False},

@@ -105,6 +105,45 @@ class ServerTests(unittest.TestCase):
             self.assertGreater(mean, 20)
             self.assertIsNone(self.server.cpt_text_stats(Path(td) / "missing"))
 
+
+    def test_split_rows(self):
+        rows = [{"text": str(i)} for i in range(20)]
+        train, valid = self.server.split_rows(rows, 0.2, 42)
+        self.assertEqual(len(valid), 4)
+        self.assertEqual(len(train), 16)
+        self.assertEqual(len(set(r["text"] for r in train) & set(r["text"] for r in valid)), 0)
+        # Deterministic: same seed, same split
+        train2, valid2 = self.server.split_rows(rows, 0.2, 42)
+        self.assertEqual([r["text"] for r in valid], [r["text"] for r in valid2])
+        with self.assertRaises(ValueError):
+            self.server.split_rows(rows[:5], 0.2, 1)
+
+    def test_training_controls_validation(self):
+        v = self.server.validate_training_controls
+        self.assertIsNone(v(None, 0.0, "local"))
+        self.assertIsNone(v(-1, 0.1, "local"))
+        self.assertIsNone(v(16, 0.0, "local"))
+        self.assertIsNotNone(v(0, 0.0, "local"))
+        self.assertIsNotNone(v(200, 0.0, "local"))
+        self.assertIsNotNone(v(None, 0.2, "ssh_cuda"))
+        self.assertIsNotNone(v(None, 0.6, "local"))
+
+    def test_train_request_new_fields(self):
+        req = self.server.TrainRequest(model="ml", dataset_id="abc123", save_every=50,
+                                       steps_per_report=20, seed=42, num_layers=16,
+                                       grad_checkpoint=True, validation_fraction=0.1,
+                                       steps_per_eval=100)
+        self.assertEqual(req.save_every, 50)
+        self.assertEqual(req.seed, 42)
+        self.assertEqual(req.num_layers, 16)
+        self.assertTrue(req.grad_checkpoint)
+        self.assertEqual(req.validation_fraction, 0.1)
+        default = self.server.TrainRequest(model="ml", dataset_id="abc123")
+        self.assertIsNone(default.save_every)
+        self.assertEqual(default.steps_per_report, 10)
+        self.assertFalse(default.grad_checkpoint)
+        self.assertEqual(default.validation_fraction, 0.0)
+
     def test_now_includes_date(self):
         self.assertRegex(self.server.now(), r"\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}")
 

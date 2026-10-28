@@ -76,6 +76,31 @@ CPT teaches a base model a new domain, vocabulary, or code style from raw text, 
 
 CPT training itself runs through `mlx_lm lora` with `--max-seq-length`, so it needs an Apple silicon Mac with MLX installed, like all local Forge training. It has not been run on real MLX hardware in this change — verify on a Mac before relying on it.
 
+
+## Training controls
+
+The Train page now exposes, in addition to steps, batch size, learning rate, method, mode and max sequence length:
+
+- **Save every** — checkpoint frequency in steps (mlx default 100 when blank).
+- **Seed** — reproducible data order and training; blank means random.
+- **Layers to fine-tune** — `-1` for all layers, or 1–128.
+- **Steps per loss report** — default 10.
+- **Gradient checkpointing** — slower, less memory; automatic for full CPT.
+- **Validation split** — hold out 10% or 20% of the dataset as `valid.jsonl` in a run-specific data folder (the shared dataset folder is never modified), with **steps per validation** (default 200) and 25 validation batches. Validation split is local MLX only; remote CUDA training uses the full dataset.
+
+New controls are passed through to the remote CUDA worker where they apply (save frequency, seed, max sequence length); validation split is rejected for remote runs instead of being silently ignored.
+
+## Notifications
+
+Forge now keeps a notification history in the title bar (🔔). It records, and toasts, when a training, evaluation or export job starts, finishes, fails or is canceled, and when a model appears in the local cache — which is how a first-use model download finishing is detected, since Forge downloads weights on first use rather than through a separate download step. The model list refreshes every 15 seconds, so downloads are noticed without reloading the page. **Enable browser alerts** in the panel to also get a system notification when a job finishes while the tab is in the background. Notifications persist in the browser (up to 50) until cleared.
+
+## Bug fixes in this change
+
+- Starting training with no dataset selected now shows "Upload and select a dataset first" in the form instead of a cryptic "Invalid identifier" error from the server.
+- Export jobs now survive a server restart: their record is written to `forge-data/exports/` and loaded by `/api/jobs`, instead of existing only in memory.
+- When a training job finishes, the Run output no longer stays stuck on it if another job is live — the view switches to the live job.
+- The dataset validation banner now follows the dataset selected in the Train form, not just the first dataset in the list.
+
 ## Project layout
 
 ```

@@ -15,8 +15,8 @@ from engines import DEFAULT_OLLAMA, ENGINES, REMOTE_ENGINES, EngineError, remote
 
 ROOT = Path(__file__).resolve().parent
 DATA = ROOT / "forge-data"
-DATASETS, RUNS, MODELS, EVALUATIONS = DATA / "datasets", DATA / "runs", DATA / "models", DATA / "evaluations"
-for folder in (DATASETS, RUNS, MODELS, EVALUATIONS): folder.mkdir(parents=True, exist_ok=True)
+DATASETS, RUNS, MODELS, EVALUATIONS, EXPORTS = DATA / "datasets", DATA / "runs", DATA / "models", DATA / "evaluations", DATA / "exports"
+for folder in (DATASETS, RUNS, MODELS, EVALUATIONS, EXPORTS): folder.mkdir(parents=True, exist_ok=True)
 app = FastAPI(title="Forge by Foundation", version="0.2.0")
 SERVER_INSTANCE_ID = uuid.uuid4().hex
 LOCK = threading.RLock()
@@ -126,6 +126,35 @@ def cpt_text_stats(dataset_dir: Path) -> tuple[int, float] | None:
     return len(lengths), sum(lengths) / len(lengths)
 
 
+def split_rows(rows: list[dict[str, Any]], fraction: float, seed: int | None) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+    """Deterministically split rows into train/valid for a held-out eval set.
+
+    Shuffling with a fixed seed keeps the split reproducible across runs.
+    Requires at least 10 rows and at least 1 valid row, so tiny datasets
+    are rejected instead of silently training on almost nothing.
+    """
+    import random
+    if len(rows) < 10:
+        raise ValueError("Validation split needs at least 10 examples.")
+    shuffled = list(rows)
+    random.Random(seed if seed is not None else 0).shuffle(shuffled)
+    n_valid = max(1, round(len(rows) * fraction))
+    if n_valid >= len(rows):
+        raise ValueError("Validation split is too large for this dataset.")
+    return shuffled[n_valid:], shuffled[:n_valid]
+
+
+def validate_training_controls(num_layers: int | None, validation_fraction: float,
+                               compute_target: str) -> str | None:
+    if num_layers is not None and not (num_layers == -1 or 1 <= num_layers <= 128):
+        return "Layers to fine-tune must be -1 (all layers) or between 1 and 128."
+    if validation_fraction < 0 or validation_fraction > 0.5:
+        return "Validation fraction must be between 0 and 0.5."
+    if validation_fraction > 0 and compute_target != "local":
+        return "Validation split is local MLX only in Forge. Remote CUDA training uses the full dataset."
+    return None
+
+
 def metal_status() -> tuple[bool, str]:
     if platform.system() != "Darwin" or platform.machine() != "arm64":
         return False, "Local MLX training requires Apple silicon macOS."
@@ -221,8 +250,8 @@ def start_job(job_id: str, command: list[str], env: dict[str, str] | None = None
                 elif job["status"] == "completed":
                     job["progress"] = 100
                 job["logs"].append({"time": now(), "text": "Process finished with exit code " + str(code)})
-                if job.get("kind") in {"training", "evaluation"}:
-                    record_path = (RUNS / job_id / "run.json") if job.get("kind") == "training" else (EVALUATIONS / job_id / "evaluation.json")
+                if job.get("kind") in {"training", "evaluation", "export"}:
+                    record_path = (RUNS / job_id / "run.json") if job.get("kind") == "training" else (EVALUATIONS / job_id / "evaluation.json") if job.get("kind") == "evaluation" else (EXPORTS / job_id / "export.json")
                     if record_path.exists():
                         record = json.loads(record_path.read_text(encoding="utf-8"))
                         for key in ("status", "progress", "step", "loss", "current_stage", "ended_at", "error"):
@@ -303,6 +332,12 @@ def start_remote_job(job_id: str, body: Any, dataset_dir: Path, run_dir: Path, a
                 raise RuntimeError("Could not upload the dataset or worker script over SCP.")
             remote_adapter = remote_job + "/adapters"
             command = [body.remote_directory.rstrip("/") + "/.venv/bin/python", remote_job + "/remote_train.py", "--model", body.model, "--data", remote_job + "/train.jsonl", "--output-dir", remote_adapter, "--iters", str(body.iterations), "--learning-rate", str(body.learning_rate), "--batch-size", str(body.batch_size)]
+            if body.save_every:
+                command += ["--save-every", str(body.save_every)]
+            if body.seed is not None:
+                command += ["--seed", str(body.seed)]
+            if body.max_seq_length:
+                command += ["--max-seq-length", str(body.max_seq_length)]
             if body.resume_run_id:
                 previous = RUNS / safe_id(body.resume_run_id) / "adapters"
                 command += ["--resume-adapter", remote_job + "/resume-adapter"]
@@ -347,6 +382,13 @@ class TrainRequest(BaseModel):
     fine_tune_type: str = "lora"
     training_mode: str = "sft"
     max_seq_length: int | None = Field(default=None, ge=128, le=16384)
+    save_every: int | None = Field(default=None, ge=1, le=100000)
+    steps_per_report: int = Field(default=10, ge=1, le=1000)
+    seed: int | None = Field(default=None, ge=0, le=2147483647)
+    num_layers: int | None = Field(default=None, ge=-1, le=128)
+    grad_checkpoint: bool = False
+    validation_fraction: float = Field(default=0.0, ge=0, le=0.5)
+    steps_per_eval: int | None = Field(default=None, ge=1, le=10000)
     resume_run_id: str | None = None
     compute_target: str = "local"
     ssh_host: str | None = None
@@ -648,6 +690,8 @@ async def upload_dataset(file: UploadFile = File(...)) -> dict[str, Any]:
 
 @app.post("/api/train")
 def train(body: TrainRequest) -> dict[str, Any]:
+    if not body.dataset_id or not body.dataset_id.strip():
+        raise HTTPException(400, "Upload a dataset first.")
     dataset_id = safe_id(body.dataset_id)
     dataset_dir = DATASETS / dataset_id
     if not (dataset_dir / "train.jsonl").exists():
@@ -658,6 +702,9 @@ def train(body: TrainRequest) -> dict[str, Any]:
                                         body.compute_target, body.fine_tune_type, body.learning_rate)
     if cpt_error:
         raise HTTPException(400, cpt_error)
+    controls_error = validate_training_controls(body.num_layers, body.validation_fraction, body.compute_target)
+    if controls_error:
+        raise HTTPException(400, controls_error)
     if body.training_mode == "cpt":
         stats = cpt_text_stats(dataset_dir)
         if stats is not None and stats[1] < 100:
@@ -700,7 +747,36 @@ def train(body: TrainRequest) -> dict[str, Any]:
     run_dir = RUNS / run_id
     adapter_dir = run_dir / "adapters"
     run_dir.mkdir(parents=True)
-    command = [sys.executable, "-m", "mlx_lm", "lora", "--model", body.model, "--train", "--data", str(dataset_dir), "--iters", str(body.iterations), "--learning-rate", str(body.learning_rate), "--batch-size", str(body.batch_size), "--fine-tune-type", body.fine_tune_type, "--adapter-path", str(adapter_dir), "--steps-per-report", "10"]
+    # Validation split: mlx-lm reads valid.jsonl from the same data folder,
+    # so a split run gets its own copy of the data folder instead of writing
+    # valid.jsonl into the shared dataset folder (which would change every
+    # later run on that dataset).
+    data_dir = dataset_dir
+    train_examples = valid_examples = None
+    if body.validation_fraction > 0:
+        try:
+            rows = [json.loads(line) for line in (dataset_dir / "train.jsonl").read_text(encoding="utf-8").splitlines() if line.strip()]
+            train_rows, valid_rows = split_rows(rows, body.validation_fraction, body.seed)
+        except ValueError as exc:
+            raise HTTPException(400, str(exc)) from exc
+        data_dir = run_dir / "data"
+        data_dir.mkdir(parents=True)
+        with (data_dir / "train.jsonl").open("w", encoding="utf-8") as out:
+            for row in train_rows:
+                out.write(json.dumps(row, ensure_ascii=False) + "\n")
+        with (data_dir / "valid.jsonl").open("w", encoding="utf-8") as out:
+            for row in valid_rows:
+                out.write(json.dumps(row, ensure_ascii=False) + "\n")
+        train_examples, valid_examples = len(train_rows), len(valid_rows)
+    command = [sys.executable, "-m", "mlx_lm", "lora", "--model", body.model, "--train", "--data", str(data_dir), "--iters", str(body.iterations), "--learning-rate", str(body.learning_rate), "--batch-size", str(body.batch_size), "--fine-tune-type", body.fine_tune_type, "--adapter-path", str(adapter_dir), "--steps-per-report", str(body.steps_per_report)]
+    if body.save_every:
+        command += ["--save-every", str(body.save_every)]
+    if body.seed is not None:
+        command += ["--seed", str(body.seed)]
+    if body.num_layers is not None:
+        command += ["--num-layers", str(body.num_layers)]
+    if body.validation_fraction > 0:
+        command += ["--steps-per-eval", str(body.steps_per_eval or 200), "--val-batches", "25"]
     if body.training_mode == "cpt":
         # Text rows are trained with loss on the full sequence (no chat
         # template, no prompt masking). Do NOT pass --mask-prompt here: it
@@ -713,9 +789,11 @@ def train(body: TrainRequest) -> dict[str, Any]:
             command += ["--grad-checkpoint"]
     elif body.max_seq_length:
         command += ["--max-seq-length", str(body.max_seq_length)]
+    if body.grad_checkpoint and "--grad-checkpoint" not in command:
+        command += ["--grad-checkpoint"]
     if body.resume_run_id and body.compute_target == "local":
         command += ["--resume-adapter-file", str(resume_file)]
-    meta = {"id": run_id, "model": body.model, "dataset_id": dataset_id, "iterations": body.iterations, "learning_rate": body.learning_rate, "batch_size": body.batch_size, "fine_tune_type": body.fine_tune_type, "training_mode": body.training_mode, "max_seq_length": body.max_seq_length or (2048 if body.training_mode == "cpt" else None), "adapter_path": str(adapter_dir), "compute_target": body.compute_target, "status": "queued", "created_at": now()}
+    meta = {"id": run_id, "model": body.model, "dataset_id": dataset_id, "iterations": body.iterations, "learning_rate": body.learning_rate, "batch_size": body.batch_size, "fine_tune_type": body.fine_tune_type, "training_mode": body.training_mode, "max_seq_length": body.max_seq_length or (2048 if body.training_mode == "cpt" else None), "save_every": body.save_every, "steps_per_report": body.steps_per_report, "seed": body.seed, "num_layers": body.num_layers, "grad_checkpoint": body.grad_checkpoint, "validation_fraction": body.validation_fraction, "steps_per_eval": body.steps_per_eval, "train_examples": train_examples, "valid_examples": valid_examples, "adapter_path": str(adapter_dir), "compute_target": body.compute_target, "status": "queued", "created_at": now()}
     (run_dir / "run.json").write_text(json.dumps(meta, indent=2), encoding="utf-8")
     with LOCK:
         JOBS[run_id] = {**meta, "kind": "training", "status": "queued", "progress": 0, "step": 0, "loss": None, "logs": []}
@@ -737,6 +815,15 @@ def jobs() -> dict[str, Any]:
                 record = json.loads(record_path.read_text(encoding="utf-8"))
                 if record.get("id") not in known:
                     record.setdefault("kind", "training")
+                    record.setdefault("logs", [])
+                    items.append(record)
+            except Exception:
+                pass
+        for record_path in EXPORTS.glob("*/export.json"):
+            try:
+                record = json.loads(record_path.read_text(encoding="utf-8"))
+                if record.get("id") not in known:
+                    record.setdefault("kind", "export")
                     record.setdefault("logs", [])
                     items.append(record)
             except Exception:
@@ -1042,8 +1129,12 @@ def export_model(body: ExportRequest) -> dict[str, Any]:
         command += ["--upload-repo", body.repo_id]
         if body.hf_token:
             env["HF_TOKEN"] = body.hf_token
+    export_dir = EXPORTS / export_id
+    export_dir.mkdir(parents=True)
+    export_record = {"id": export_id, "kind": "export", "format": body.format, "model": body.model, "status": "queued", "progress": 0, "output": str(destination), "logs": [], "created_at": now()}
+    (export_dir / "export.json").write_text(json.dumps(export_record, indent=2), encoding="utf-8")
     with LOCK:
-        JOBS[export_id] = {"id": export_id, "kind": "export", "format": body.format, "status": "queued", "progress": 0, "output": str(destination), "logs": [], "created_at": now()}
+        JOBS[export_id] = dict(export_record)
     start_job(export_id, command, env)
     return {"id": export_id, "status": "queued", "output": str(destination), "format": body.format}
 
