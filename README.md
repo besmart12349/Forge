@@ -108,6 +108,12 @@ Upload a **ZIP bundle** (`train.jsonl` + `images/`) so the image files are store
 
 Not yet run on real hardware in this change: MLX-VLM training/inference and CUDA VLM training need a Mac with `mlx-vlm[train]` and a GPU host respectively — verify both before relying on them, as with CPT and reasoning training.
 
+## Multiple datasets in one run
+
+On the Train page, hold Cmd/Ctrl to select several datasets — they are combined in order into one run (a validation split shuffles the combined rows; CPT chunks the combined text). All datasets in a run must share one format (chat, prompt/completion, or text); a mixed-format combination is rejected. For vision, each row's images resolve from the dataset that row came from, so two datasets can both have `images/cat.jpg` without clobbering each other — including across the train/valid split.
+
+Dataset uploads have no size cap. JSONL, CSV, and ZIP uploads stream to disk in 1 MB chunks and are validated row by row, so a multi-gigabyte dataset never sits in server memory; the only practical limit is free disk on the Mac. (TXT is one document and JSON arrays are parsed whole, so those two formats are still bounded by memory at validation.) ZIP safety checks still apply: no symlinks, no absolute paths, no parent traversal, and image references must resolve inside the bundle.
+
 ## Training controls
 
 The Train page now exposes, in addition to steps, batch size, learning rate, method, mode and max sequence length:

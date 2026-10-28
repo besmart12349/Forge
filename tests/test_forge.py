@@ -343,6 +343,74 @@ class BugCheckTests(unittest.TestCase):
             shutil.rmtree(Path(self.server.DATASETS) / ds, ignore_errors=True)
 
 
+class MultiDatasetTests(unittest.TestCase):
+    """Multi-dataset training and streaming uploads."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.server = load("server")
+
+    def _upload(self, client, name, content, ctype="application/jsonl"):
+        resp = client.post("/api/datasets", files={"file": (name, content, ctype)})
+        self.assertEqual(resp.status_code, 200, resp.text)
+        return resp.json()["id"]
+
+    def test_multi_dataset_same_format_passes_format_check(self):
+        from fastapi.testclient import TestClient
+        client = TestClient(self.server.app)
+        chat = '{"messages": [{"role": "user", "content": "q"}, {"role": "assistant", "content": "a"}]}'
+        ids = [self._upload(client, "a.jsonl", (chat + "\n") * 3), self._upload(client, "b.jsonl", (chat + "\n") * 3)]
+        try:
+            resp = client.post("/api/train", json={"model": "mlx-community/Qwen2.5-1.5B-Instruct-4bit", "dataset_ids": ids})
+            # On Linux the run stops at the Apple-silicon check, which proves
+            # the multi-dataset format and combination checks passed.
+            self.assertEqual(resp.status_code, 503, resp.text)
+        finally:
+            import shutil
+            for did in ids:
+                shutil.rmtree(Path(self.server.DATASETS) / did, ignore_errors=True)
+
+    def test_multi_dataset_mixed_formats_rejected(self):
+        from fastapi.testclient import TestClient
+        client = TestClient(self.server.app)
+        chat = '{"messages": [{"role": "user", "content": "q"}, {"role": "assistant", "content": "a"}]}'
+        chat_id = self._upload(client, "a.jsonl", (chat + "\n") * 3)
+        text_id = self._upload(client, "t.jsonl", '{"text": "a long document for pretraining purposes here"}\n' * 3)
+        try:
+            resp = client.post("/api/train", json={"model": "mlx-community/Qwen2.5-1.5B-Instruct-4bit", "dataset_ids": [chat_id, text_id]})
+            self.assertEqual(resp.status_code, 400)
+            self.assertIn("share one format", resp.text)
+        finally:
+            import shutil
+            for did in (chat_id, text_id):
+                shutil.rmtree(Path(self.server.DATASETS) / did, ignore_errors=True)
+
+    def test_vision_pairs_resolve_per_dataset(self):
+        import tempfile
+        with tempfile.TemporaryDirectory() as td:
+            base = Path(td)
+            d1, d2 = base / "d1", base / "d2"
+            for d, content in ((d1, b"one"), (d2, b"two")):
+                (d / "images").mkdir(parents=True)
+                (d / "images" / "cat.jpg").write_bytes(content)
+            out = base / "run" / "data"
+            pairs = [({"messages": [{"role": "user", "content": "q"}], "images": ["images/cat.jpg"]}, d1),
+                     ({"messages": [{"role": "user", "content": "q"}], "images": ["images/cat.jpg"]}, d2)]
+            self.server.prepare_vision_data_pairs(pairs, out, "train.jsonl")
+            self.assertEqual((out / "images" / "cat.jpg").read_bytes(), b"one")
+            self.assertEqual((out / "images" / "cat-1.jpg").read_bytes(), b"two")
+
+    def test_streaming_upload_bad_row_rolls_back(self):
+        from fastapi.testclient import TestClient
+        client = TestClient(self.server.app)
+        good = '{"messages": [{"role": "user", "content": "q"}, {"role": "assistant", "content": "a"}]}'
+        before = {p.name for p in Path(self.server.DATASETS).iterdir()}
+        resp = client.post("/api/datasets", files={"file": ("bad.jsonl", (good + "\n" + "{not json}\n").encode(), "application/jsonl")})
+        self.assertEqual(resp.status_code, 422)
+        after = {p.name for p in Path(self.server.DATASETS).iterdir()}
+        self.assertEqual(before, after)
+
+
 class EngineStreamTests(unittest.TestCase):
     """SSE / NDJSON delta parsing used by streaming chat (no network)."""
 

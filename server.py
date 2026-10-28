@@ -309,6 +309,85 @@ def normalize_vision_row(row: dict[str, Any]) -> dict[str, Any]:
     return {**row, "messages": messages, "images": refs}
 
 
+def prepare_vision_data_pairs(pairs: list[tuple[dict[str, Any], Path]], out_dir: Path, filename: str, state: dict[str, Any] | None = None) -> tuple[int, int]:
+    """Same as prepare_vision_data, but each row carries its own dataset folder.
+
+    This is what makes multi-dataset vision training work: images resolve
+    from the dataset each row came from, not from one folder. The optional
+    state dict (resolved refs + used names) is shared across the train and
+    valid calls of one run, so the same basename from two datasets cannot
+    overwrite each other across the split.
+    """
+    out_dir.mkdir(parents=True, exist_ok=True)
+    images_dir = out_dir / "images"
+    images_dir.mkdir(parents=True, exist_ok=True)
+    if state is None:
+        state = {"resolved": {}, "used_names": set()}
+    resolved: dict[tuple[str, str], str] = state["resolved"]
+    used_names: set[str] = state["used_names"]
+    images_count = 0
+
+    def unique_name(name: str) -> str:
+        if name not in used_names:
+            used_names.add(name)
+            return name
+        stem, suffix = Path(name).stem, Path(name).suffix
+        n = 1
+        while f"{stem}-{n}{suffix}" in used_names:
+            n += 1
+        unique = f"{stem}-{n}{suffix}"
+        used_names.add(unique)
+        return unique
+    out_rows: list[dict[str, Any]] = []
+    for row, row_dir in pairs:
+        normalized = normalize_vision_row(row)
+        new_refs: list[str] = []
+        for ref in normalized.get("images", []):
+            # Local refs are keyed by their dataset folder: two datasets
+            # can both have images/cat.jpg with different pictures.
+            key = ("url", ref) if ref.startswith("http://") or ref.startswith("https://") or ref.startswith("data:") else (str(row_dir), ref)
+            if key in resolved:
+                new_refs.append(resolved[key])
+                continue
+            if ref.startswith("http://") or ref.startswith("https://"):
+                name = Path(urllib.parse.urlparse(ref).path).name or ("image-" + str(images_count))
+                if Path(name).suffix.lower() not in IMAGE_EXTS:
+                    raise ValueError("Image URL has an unsupported extension: " + ref)
+                target = images_dir / unique_name(name)
+                try:
+                    req = urllib.request.Request(ref, headers={"User-Agent": "Forge/1.0"})
+                    with urllib.request.urlopen(req, timeout=30) as response:
+                        data = response.read(20 * 1024 * 1024 + 1)
+                    if len(data) > 20 * 1024 * 1024:
+                        raise ValueError("Image exceeds the 20 MB download cap: " + ref)
+                    target.write_bytes(data)
+                except ValueError:
+                    raise
+                except Exception as exc:
+                    raise ValueError("Could not download image " + ref + ": " + str(exc)) from exc
+            elif ref.startswith("data:"):
+                raise ValueError("Data-URL images cannot be used for training; upload the image file in a dataset ZIP instead.")
+            else:
+                candidate = (row_dir / ref).resolve()
+                if not str(candidate).startswith(str(row_dir.resolve()) + os.sep):
+                    raise ValueError("Image path escapes the dataset folder: " + ref)
+                if not candidate.exists() or candidate.suffix.lower() not in IMAGE_EXTS:
+                    raise ValueError("Image not found in the dataset folder, or unsupported type: " + ref)
+                target = images_dir / unique_name(candidate.name)
+                if candidate != target:
+                    shutil.copyfile(candidate, target)
+            resolved[key] = "images/" + target.name
+            new_refs.append(resolved[key])
+            images_count += 1
+        if new_refs:
+            normalized = {**normalized, "images": new_refs}
+        out_rows.append(normalized)
+    with (out_dir / filename).open("w", encoding="utf-8") as out:
+        for row in out_rows:
+            out.write(json.dumps(row, ensure_ascii=False) + "\n")
+    return len(out_rows), images_count
+
+
 def prepare_vision_data(rows: list[dict[str, Any]], dataset_dir: Path, out_dir: Path, filename: str) -> tuple[int, int]:
     """Write normalized vision rows to out_dir/filename and resolve their images.
 
@@ -721,7 +800,8 @@ def start_remote_job(job_id: str, body: Any, data_dir: Path, run_dir: Path, adap
 
 class TrainRequest(BaseModel):
     model: str = Field(min_length=2, max_length=240)
-    dataset_id: str = Field(min_length=1, max_length=80)
+    dataset_id: str = ""
+    dataset_ids: list[str] | None = None
     iterations: int = Field(default=300, ge=1, le=100000)
     learning_rate: float = Field(default=0.0001, gt=0, le=1)
     batch_size: int = Field(default=2, ge=1, le=128)
@@ -992,145 +1072,227 @@ def datasets() -> dict[str, Any]:
                 pass
     return {"datasets": items}
 
+def write_validated_rows(rows_iter, out_path: Path) -> tuple[int, str, list[str], dict[str, int], dict[str, int]]:
+    """Validate rows one at a time and write train.jsonl incrementally.
+
+    Rows are never all held in memory, so a multi-gigabyte JSONL streams
+    through instead of blowing up the server. All rows must share one
+    format; a mixed-format file is rejected. Returns (count, kind, fields,
+    think_stats, vision_stats).
+    """
+    kind: str | None = None
+    fields: list[str] = []
+    count = 0
+    think = {"think_rows": 0, "think_blocks": 0, "unclosed_think": 0}
+    vision = {"vision_rows": 0, "image_refs": 0, "url_images": 0, "local_images": 0}
+    with out_path.open("w", encoding="utf-8") as out:
+        for row in rows_iter:
+            if not isinstance(row, dict):
+                raise ValueError("Dataset must contain JSON objects.")
+            row_kind, row_fields = validate_rows([row])
+            if kind is None:
+                kind, fields = row_kind, row_fields
+            elif row_kind != kind:
+                raise ValueError("Dataset mixes formats: first rows are " + str(kind) + " but a later row is " + str(row_kind) + ". Upload one format per dataset, or train on several datasets together.")
+            out.write(json.dumps(row, ensure_ascii=False) + "\n")
+            count += 1
+            row_think = think_stats([row])
+            row_vision = vision_stats([row])
+            for key in think:
+                think[key] += row_think[key]
+            for key in vision:
+                vision[key] += row_vision[key]
+    if count == 0:
+        raise ValueError("The dataset has no examples.")
+    assert kind is not None
+    return count, kind, fields, think, vision
+
+
+def jsonl_dicts(lines) -> Any:
+    """Yield row dicts from JSONL text lines, with line numbers on bad JSON."""
+    for i, line in enumerate(lines, 1):
+        if not line.strip():
+            continue
+        try:
+            yield json.loads(line)
+        except json.JSONDecodeError as exc:
+            raise ValueError("Invalid JSON on line " + str(i) + ": " + str(exc)) from exc
+
+
+def csv_dicts(path: Path) -> Any:
+    """Yield row dicts from a CSV file, using its header to pick the format."""
+    with path.open("r", encoding="utf-8-sig", newline="") as handle:
+        reader = csv.DictReader(handle)
+        if reader.fieldnames is None:
+            raise ValueError("CSV needs prompt/response columns, or a text column.")
+        keys = {str(k).lower(): k for k in reader.fieldnames}
+        q = next((keys[k] for k in ("prompt", "input", "question") if k in keys), None)
+        a = next((keys[k] for k in ("completion", "output", "response", "answer") if k in keys), None)
+        if q and a:
+            for row in reader:
+                yield {"prompt": row[q], "completion": row[a]}
+        elif "text" in keys:
+            for row in reader:
+                yield {"text": row[keys["text"]]}
+        else:
+            raise ValueError("CSV needs prompt/response columns, or a text column.")
+
+
 @app.post("/api/datasets")
 async def upload_dataset(file: UploadFile = File(...)) -> dict[str, Any]:
     filename = Path(file.filename or "dataset.jsonl").name
     ext = Path(filename).suffix.lower()
     if ext not in {".jsonl", ".json", ".csv", ".txt", ".zip"}:
         raise HTTPException(415, "Upload JSONL, JSON, CSV, TXT, or a ZIP bundle (train.jsonl + images/).")
-    raw = await file.read()
-    extra_files: list[tuple[str, bytes]] = []
-    if ext == ".zip":
-        # Vision dataset bundle: a ZIP with train.jsonl plus its images.
-        # Zip-slip protection: no absolute paths, no parent traversal, no symlinks.
-        try:
-            with zipfile.ZipFile(io.BytesIO(raw)) as archive:
-                # ZipInfo has no is_symlink method, so inspect Unix file-type
-                # bits in external_attr to reject symlinks that could point
-                # outside the dataset folder. Dataset uploads have no fixed
-                # compressed or uncompressed size cap; available disk and
-                # memory still constrain the largest practical bundle.
-                if any((info.external_attr >> 16) & 0o170000 == 0o120000 for info in archive.infolist()):
-                    raise ValueError("ZIP bundles must not contain symlinks.")
-                names = [info.filename for info in archive.infolist() if not info.is_dir()]
-                jsonl_names = sorted(name for name in names if name.lower().endswith(".jsonl"))
-                if not jsonl_names:
-                    raise ValueError("ZIP bundle needs a .jsonl file (train.jsonl).")
-                main = "train.jsonl" if "train.jsonl" in jsonl_names else jsonl_names[0]
-                text = archive.read(main).decode("utf-8-sig")
-                for name in names:
-                    if name == main:
-                        continue
-                    parts = Path(name).parts
-                    if Path(name).is_absolute() or ".." in parts:
-                        raise ValueError("ZIP bundle contains an unsafe path: " + name)
-                    extra_files.append((name, archive.read(name)))
-        except HTTPException:
-            raise
-        except (zipfile.BadZipFile, UnicodeDecodeError, ValueError) as exc:
-            raise HTTPException(422, str(exc)) from exc
-        try:
-            rows = [json.loads(line) for line in text.splitlines() if line.strip()]
-        except json.JSONDecodeError as exc:
-            raise HTTPException(422, str(exc)) from exc
-        if not isinstance(rows, list) or any(not isinstance(row, dict) for row in rows):
-            raise HTTPException(422, "Dataset must contain JSON objects.")
-        try:
-            kind, fields = validate_rows(rows)
-        except ValueError as exc:
-            raise HTTPException(422, str(exc)) from exc
+    # No size limit: the upload streams to a temp file in 1 MB chunks, and
+    # JSONL/CSV/ZIP rows stream through validation, so a multi-gigabyte
+    # dataset never sits in server memory. The practical limit is free disk
+    # on this Mac. (TXT is one document and JSON arrays are parsed whole,
+    # so those two formats are still bounded by memory at validation.)
+    tmp_path: Path | None = None
+    try:
+        with tempfile.NamedTemporaryFile(delete=False, suffix=ext) as tmp:
+            tmp_path = Path(tmp.name)
+            while True:
+                chunk = await file.read(1024 * 1024)
+                if not chunk:
+                    break
+                tmp.write(chunk)
+        assert tmp_path is not None
+        size = tmp_path.stat().st_size
         dataset_id = uuid.uuid4().hex[:12]
         folder = DATASETS / dataset_id
         folder.mkdir(parents=True)
-        with (folder / "train.jsonl").open("w", encoding="utf-8") as out:
-            for row in rows:
-                out.write(json.dumps(row, ensure_ascii=False) + "\n")
-        for name, data in extra_files:
-            target = folder / name
-            target.parent.mkdir(parents=True, exist_ok=True)
-            target.write_bytes(data)
-        # Local image references in a ZIP bundle must resolve inside the folder.
-        vstats = vision_stats(rows)
-        if vstats["local_images"]:
-            bundled = {name for name, _ in extra_files}
-            for row in rows:
-                for ref in row_images(row):
-                    if ref.startswith("http://") or ref.startswith("https://") or ref.startswith("data:"):
-                        continue
-                    if ref not in bundled:
-                        shutil.rmtree(folder, ignore_errors=True)
-                        raise HTTPException(422, "Image not found in the ZIP bundle: " + ref)
-        stats = think_stats(rows)
-        record = {"id": dataset_id, "name": filename, "examples": len(rows), "format": kind, "fields": fields, "bytes": len(raw), "created_at": now(),
+        try:
+            if ext == ".zip":
+                # Vision dataset bundle: a ZIP with train.jsonl plus its images.
+                # Zip-slip protection: no absolute paths, no parent traversal,
+                # no symlinks (unix file-type bits in external_attr).
+                with zipfile.ZipFile(tmp_path) as archive:
+                    if any((info.external_attr >> 16) & 0o170000 == 0o120000 for info in archive.infolist()):
+                        raise ValueError("ZIP bundles must not contain symlinks.")
+                    names = [info.filename for info in archive.infolist() if not info.is_dir()]
+                    jsonl_names = sorted(name for name in names if name.lower().endswith(".jsonl"))
+                    if not jsonl_names:
+                        raise ValueError("ZIP bundle needs a .jsonl file (train.jsonl).")
+                    main = "train.jsonl" if "train.jsonl" in jsonl_names else jsonl_names[0]
+                    with archive.open(main, "r") as raw_stream:
+                        count, kind, fields, stats, vstats = write_validated_rows(
+                            jsonl_dicts(io.TextIOWrapper(raw_stream, encoding="utf-8-sig")), folder / "train.jsonl")
+                    bundled: set[str] = set()
+                    for name in names:
+                        if name == main:
+                            continue
+                        parts = Path(name).parts
+                        if Path(name).is_absolute() or ".." in parts:
+                            raise ValueError("ZIP bundle contains an unsafe path: " + name)
+                        target = folder / name
+                        target.parent.mkdir(parents=True, exist_ok=True)
+                        with archive.open(name, "r") as src, target.open("wb") as dst:
+                            shutil.copyfileobj(src, dst, length=1024 * 1024)
+                        bundled.add(name)
+                    # Local image references must resolve inside the bundle.
+                    if vstats["local_images"]:
+                        with (folder / "train.jsonl").open("r", encoding="utf-8") as handle:
+                            for row in jsonl_dicts(handle):
+                                for ref in row_images(row):
+                                    if ref.startswith("http://") or ref.startswith("https://") or ref.startswith("data:"):
+                                        continue
+                                    if ref not in bundled:
+                                        raise ValueError("Image not found in the ZIP bundle: " + ref)
+            elif ext == ".jsonl":
+                with tmp_path.open("r", encoding="utf-8-sig") as handle:
+                    count, kind, fields, stats, vstats = write_validated_rows(jsonl_dicts(handle), folder / "train.jsonl")
+            elif ext == ".txt":
+                # A TXT file is a raw-text corpus, not one example per line:
+                # one document, chunked later at CPT train time.
+                text = tmp_path.read_text(encoding="utf-8-sig")
+                rows = [{"text": text.strip()}] if text.strip() else []
+                if not rows:
+                    raise ValueError("The dataset has no examples.")
+                kind, fields = validate_rows(rows)
+                with (folder / "train.jsonl").open("w", encoding="utf-8") as out:
+                    for row in rows:
+                        out.write(json.dumps(row, ensure_ascii=False) + "\n")
+                count = len(rows)
+                stats = think_stats(rows)
+                vstats = vision_stats(rows)
+            elif ext == ".csv":
+                count, kind, fields, stats, vstats = write_validated_rows(csv_dicts(tmp_path), folder / "train.jsonl")
+            else:
+                text = tmp_path.read_text(encoding="utf-8-sig")
+                parsed = json.loads(text)
+                rows = parsed if isinstance(parsed, list) else parsed.get("data", [parsed])
+                if not isinstance(rows, list) or any(not isinstance(row, dict) for row in rows):
+                    raise ValueError("Dataset must contain JSON objects.")
+                kind, fields = validate_rows(rows)
+                with (folder / "train.jsonl").open("w", encoding="utf-8") as out:
+                    for row in rows:
+                        out.write(json.dumps(row, ensure_ascii=False) + "\n")
+                count = len(rows)
+                stats = think_stats(rows)
+                vstats = vision_stats(rows)
+        except (UnicodeDecodeError, json.JSONDecodeError, ValueError, AttributeError, zipfile.BadZipFile) as exc:
+            shutil.rmtree(folder, ignore_errors=True)
+            raise HTTPException(422, str(exc)) from exc
+        except OSError as exc:
+            shutil.rmtree(folder, ignore_errors=True)
+            raise HTTPException(507, "Could not store the dataset (disk full?): " + str(exc)) from exc
+        record = {"id": dataset_id, "name": filename, "examples": count, "format": kind, "fields": fields, "bytes": size, "created_at": now(),
                   "think_rows": stats["think_rows"], "think_blocks": stats["think_blocks"],
                   "vision_rows": vstats["vision_rows"], "image_refs": vstats["image_refs"]}
         (folder / "dataset.json").write_text(json.dumps(record, indent=2), encoding="utf-8")
         return record
-    try:
-        text = raw.decode("utf-8-sig")
-        if ext == ".jsonl":
-            rows = [json.loads(line) for line in text.splitlines() if line.strip()]
-        elif ext == ".json":
-            parsed = json.loads(text)
-            rows = parsed if isinstance(parsed, list) else parsed.get("data", [parsed])
-        elif ext == ".csv":
-            source = list(csv.DictReader(text.splitlines()))
-            keys = {str(k).lower(): k for k in (source[0].keys() if source else [])}
-            q = next((keys[k] for k in ("prompt", "input", "question") if k in keys), None)
-            a = next((keys[k] for k in ("completion", "output", "response", "answer") if k in keys), None)
-            if q and a:
-                rows = [{"prompt": row[q], "completion": row[a]} for row in source]
-            elif source and "text" in keys:
-                rows = [{"text": row[keys["text"]]} for row in source]
-            else:
-                raise ValueError("CSV needs prompt/response columns, or a text column.")
-        else:
-            # A TXT file is a raw-text corpus, not one training example per
-            # physical line. Keep it as one document; CPT preparation chunks it
-            # later, so wrapped paragraphs are not learned as tiny fragments.
-            rows = [{"text": text.strip()}] if text.strip() else []
-        if not isinstance(rows, list) or any(not isinstance(row, dict) for row in rows):
-            raise ValueError("Dataset must contain JSON objects.")
-        kind, fields = validate_rows(rows)
-    except (UnicodeDecodeError, json.JSONDecodeError, ValueError, AttributeError) as exc:
-        raise HTTPException(422, str(exc)) from exc
-    dataset_id = uuid.uuid4().hex[:12]
-    folder = DATASETS / dataset_id
-    folder.mkdir(parents=True)
-    with (folder / "train.jsonl").open("w", encoding="utf-8") as out:
-        for row in rows:
-            out.write(json.dumps(row, ensure_ascii=False) + "\n")
-    stats = think_stats(rows)
-    vstats = vision_stats(rows)
-    record = {"id": dataset_id, "name": filename, "examples": len(rows), "format": kind, "fields": fields, "bytes": len(raw), "created_at": now(),
-              "think_rows": stats["think_rows"], "think_blocks": stats["think_blocks"],
-              "vision_rows": vstats["vision_rows"], "image_refs": vstats["image_refs"]}
-    (folder / "dataset.json").write_text(json.dumps(record, indent=2), encoding="utf-8")
-    return record
+    finally:
+        if tmp_path is not None:
+            tmp_path.unlink(missing_ok=True)
 
 @app.post("/api/train")
 def train(body: TrainRequest) -> dict[str, Any]:
-    if not body.dataset_id or not body.dataset_id.strip():
+    # Multi-dataset runs: dataset_ids wins when given, otherwise the single
+    # dataset_id (the old UI and API shape). Rows are combined in the order
+    # given, and every dataset must share one format — mlx-lm and the CUDA
+    # worker both read a single data folder with one format.
+    raw_ids = body.dataset_ids if body.dataset_ids else ([body.dataset_id] if body.dataset_id and body.dataset_id.strip() else [])
+    if not raw_ids:
         raise HTTPException(400, "Upload a dataset first.")
-    dataset_id = safe_id(body.dataset_id)
-    dataset_dir = DATASETS / dataset_id
-    if not (dataset_dir / "train.jsonl").exists():
-        raise HTTPException(404, "Upload a valid training dataset first.")
+    dataset_ids = [safe_id(raw) for raw in raw_ids]
+    dataset_dirs = [DATASETS / did for did in dataset_ids]
+    for d in dataset_dirs:
+        if not (d / "train.jsonl").exists():
+            raise HTTPException(404, "Upload a valid training dataset first.")
+    dataset_id = dataset_ids[0]
+    dataset_dir = dataset_dirs[0]
+    multi = len(dataset_dirs) > 1
+    formats = [dataset_format_for(d) for d in dataset_dirs]
+    known_formats = sorted({f for f in formats if f})
+    if len(known_formats) > 1:
+        raise HTTPException(400, "Multiple datasets must share one format to train together (got " + ", ".join(known_formats) + ").")
+    combined_format = known_formats[0] if known_formats else None
     if body.fine_tune_type not in {"lora", "dora", "full"}:
         raise HTTPException(400, "Choose LoRA, DoRA, or full fine-tuning.")
-    cpt_error = validate_training_mode(body.training_mode, dataset_format_for(dataset_dir),
+    cpt_error = validate_training_mode(body.training_mode, combined_format,
                                         body.compute_target, body.fine_tune_type, body.learning_rate)
     if cpt_error:
         raise HTTPException(400, cpt_error)
     controls_error = validate_training_controls(body.num_layers, body.validation_fraction, body.compute_target)
     if controls_error:
         raise HTTPException(400, controls_error)
-    think = think_stats_for(dataset_dir)
+    think = {"think_rows": 0, "think_blocks": 0, "unclosed_think": 0}
+    for d in dataset_dirs:
+        stats = think_stats_for(d)
+        think["think_rows"] += stats["think_rows"]
+        think["think_blocks"] += stats["think_blocks"]
+        think["unclosed_think"] += stats["unclosed_think"]
     if body.reasoning_training:
-        reasoning_error = validate_reasoning_training(dataset_format_for(dataset_dir), think)
+        reasoning_error = validate_reasoning_training(combined_format, think)
         if reasoning_error:
             raise HTTPException(400, reasoning_error)
-    vstats = vision_stats_for(dataset_dir)
+    vstats = {"vision_rows": 0, "image_refs": 0, "url_images": 0, "local_images": 0}
+    for d in dataset_dirs:
+        stats = vision_stats_for(d)
+        for key in vstats:
+            vstats[key] += stats[key]
     is_vision = vstats["vision_rows"] > 0
     if is_vision and body.training_mode == "cpt":
         raise HTTPException(400, "Vision datasets need SFT, not CPT: CPT trains on raw text with no image turns.")
@@ -1152,7 +1314,7 @@ def train(body: TrainRequest) -> dict[str, Any]:
             unsupported.append("gradient checkpointing")
         if unsupported:
             raise HTTPException(400, "Vision training on MLX does not support " + ", ".join(unsupported) + " in Forge yet; unset them or train on remote CUDA.")
-    if body.training_mode == "cpt" and cpt_text_stats(dataset_dir) is None:
+    if body.training_mode == "cpt" and all(cpt_text_stats(d) is None for d in dataset_dirs):
         raise HTTPException(400, "CPT needs a readable text dataset with at least one non-empty text row.")
     if body.compute_target not in {"local", "ssh_cuda"}:
         raise HTTPException(400, "Choose local MLX or remote SSH GPU compute.")
@@ -1200,11 +1362,53 @@ def train(body: TrainRequest) -> dict[str, Any]:
     cpt_rows: list[dict[str, Any]] | None = None
     if body.training_mode == "cpt":
         try:
-            source_rows = [json.loads(line) for line in (dataset_dir / "train.jsonl").read_text(encoding="utf-8").splitlines() if line.strip()]
+            source_rows: list[dict[str, Any]] = []
+            for d in dataset_dirs:
+                source_rows += [json.loads(line) for line in (d / "train.jsonl").read_text(encoding="utf-8").splitlines() if line.strip()]
             cpt_rows = chunk_cpt_rows(source_rows, body.max_seq_length or 2048)
         except (ValueError, json.JSONDecodeError) as exc:
             raise HTTPException(400, "Could not prepare CPT text: " + str(exc)) from exc
-    if body.validation_fraction > 0:
+    if multi:
+        # Combined rows, in the order the datasets were given. A
+        # multi-dataset run always uses a run-specific data folder, never a
+        # shared dataset folder. Vision rows keep their own dataset folder
+        # so their images resolve correctly.
+        data_dir = run_dir / "data"
+        data_dir.mkdir(parents=True)
+        try:
+            if is_vision:
+                pairs: list[tuple[dict[str, Any], Path]] = []
+                for d in dataset_dirs:
+                    for line in (d / "train.jsonl").read_text(encoding="utf-8").splitlines():
+                        if line.strip():
+                            pairs.append((json.loads(line), d))
+                vision_state: dict[str, Any] = {"resolved": {}, "used_names": set()}
+                if body.validation_fraction > 0:
+                    train_pairs, valid_pairs = split_rows(pairs, body.validation_fraction, body.seed)
+                    prepare_vision_data_pairs(train_pairs, data_dir, "train.jsonl", vision_state)
+                    prepare_vision_data_pairs(valid_pairs, data_dir, "valid.jsonl", vision_state)
+                    train_examples, valid_examples = len(train_pairs), len(valid_pairs)
+                else:
+                    train_examples, _ = prepare_vision_data_pairs(pairs, data_dir, "train.jsonl", vision_state)
+            else:
+                combined_rows = cpt_rows if cpt_rows is not None else [json.loads(line) for d in dataset_dirs for line in (d / "train.jsonl").read_text(encoding="utf-8").splitlines() if line.strip()]
+                if body.validation_fraction > 0:
+                    train_rows, valid_rows = split_rows(combined_rows, body.validation_fraction, body.seed)
+                    with (data_dir / "train.jsonl").open("w", encoding="utf-8") as out:
+                        for row in train_rows:
+                            out.write(json.dumps(row, ensure_ascii=False) + "\n")
+                    with (data_dir / "valid.jsonl").open("w", encoding="utf-8") as out:
+                        for row in valid_rows:
+                            out.write(json.dumps(row, ensure_ascii=False) + "\n")
+                    train_examples, valid_examples = len(train_rows), len(valid_rows)
+                else:
+                    with (data_dir / "train.jsonl").open("w", encoding="utf-8") as out:
+                        for row in combined_rows:
+                            out.write(json.dumps(row, ensure_ascii=False) + "\n")
+                    train_examples = len(combined_rows)
+        except ValueError as exc:
+            raise HTTPException(400, str(exc)) from exc
+    elif body.validation_fraction > 0:
         try:
             rows = cpt_rows if cpt_rows is not None else [json.loads(line) for line in (dataset_dir / "train.jsonl").read_text(encoding="utf-8").splitlines() if line.strip()]
             train_rows, valid_rows = split_rows(rows, body.validation_fraction, body.seed)
@@ -1289,7 +1493,7 @@ def train(body: TrainRequest) -> dict[str, Any]:
             command += ["--resume-adapter-file", str(resume_file)]
     effective_num_layers = body.num_layers if body.num_layers is not None else (-1 if body.fine_tune_type == "full" else None)
     effective_grad_checkpoint = body.grad_checkpoint or (body.training_mode == "cpt" and body.fine_tune_type == "full")
-    meta = {"id": run_id, "model": body.model, "dataset_id": dataset_id, "iterations": body.iterations, "learning_rate": body.learning_rate, "batch_size": body.batch_size, "fine_tune_type": body.fine_tune_type, "training_mode": body.training_mode, "reasoning_training": body.reasoning_training, "think_rows": think["think_rows"], "think_blocks": think["think_blocks"], "vision_rows": vstats["vision_rows"], "image_refs": vstats["image_refs"], "max_seq_length": body.max_seq_length or (2048 if body.training_mode == "cpt" else None), "save_every": body.save_every, "steps_per_report": body.steps_per_report, "seed": body.seed, "num_layers": effective_num_layers, "grad_checkpoint": effective_grad_checkpoint, "validation_fraction": body.validation_fraction, "steps_per_eval": body.steps_per_eval, "train_examples": train_examples, "valid_examples": valid_examples, "adapter_path": str(adapter_dir), "compute_target": body.compute_target, "status": "queued", "created_at": now()}
+    meta = {"id": run_id, "model": body.model, "dataset_id": dataset_id, "dataset_ids": dataset_ids, "iterations": body.iterations, "learning_rate": body.learning_rate, "batch_size": body.batch_size, "fine_tune_type": body.fine_tune_type, "training_mode": body.training_mode, "reasoning_training": body.reasoning_training, "think_rows": think["think_rows"], "think_blocks": think["think_blocks"], "vision_rows": vstats["vision_rows"], "image_refs": vstats["image_refs"], "max_seq_length": body.max_seq_length or (2048 if body.training_mode == "cpt" else None), "save_every": body.save_every, "steps_per_report": body.steps_per_report, "seed": body.seed, "num_layers": effective_num_layers, "grad_checkpoint": effective_grad_checkpoint, "validation_fraction": body.validation_fraction, "steps_per_eval": body.steps_per_eval, "train_examples": train_examples, "valid_examples": valid_examples, "adapter_path": str(adapter_dir), "compute_target": body.compute_target, "status": "queued", "created_at": now()}
     (run_dir / "run.json").write_text(json.dumps(meta, indent=2), encoding="utf-8")
     with LOCK:
         JOBS[run_id] = {**meta, "kind": "training", "status": "queued", "progress": 0, "step": 0, "loss": None, "logs": []}
