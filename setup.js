@@ -25,8 +25,34 @@
     return el;
   };
   const style = h('style'); style.textContent = css; document.head.append(style);
+  const theme = h('style');
+  theme.textContent = `
+    #fs-overlay{background:rgba(25,29,26,.38);backdrop-filter:blur(9px);padding:16px;color:#202421}
+    #fs-card{width:min(760px,96vw);background:#fff;color:#202421;border:1px solid #e1e5df;border-radius:18px;padding:clamp(18px,3vw,30px);box-shadow:0 28px 90px rgba(22,27,23,.22);font:13px/1.5 -apple-system,BlinkMacSystemFont,"SF Pro Text",Inter,Segoe UI,sans-serif;letter-spacing:-.01em}
+    #fs-card h2{font-size:24px;letter-spacing:-.045em;color:#202421}
+    #fs-card h3{color:#858d86;margin-top:20px}
+    #fs-card p{color:#737b75}
+    .fs-rt{border-color:#e2e6e0;background:#fff;border-radius:11px;transition:background .16s,border-color .16s}
+    .fs-rt:not(.off):hover{border-color:#bdc6bd;background:#fafbf9}
+    .fs-rt input{accent-color:#c85e3e;margin-top:4px}
+    .fs-rt small{color:#778079}
+    .fs-tag{background:#f9ebe6;color:#a94f35}
+    #fs-card label{color:#666f68}
+    #fs-card input[type=text],#fs-card input[type=email],#fs-card select{background:#fcfcfb;border-color:#dfe4dc;color:#202421;min-height:38px}
+    .fs-btn{background:#202421;border-radius:8px;min-height:38px;font-weight:600}
+    .fs-btn.alt{background:#f4f5f2;color:#343b35;border:1px solid #e0e4de}
+    .fs-btn:not(.alt):hover{background:#353b36}
+    #fs-err{color:#b04739}
+    .fs-warn{border-color:#f0dfca;background:#fff9f1;color:#353a35}
+    .fs-warn code{background:#f2f4f0;color:#343a35}
+    #fs-log{background:#f4f5f2;color:#59615a}
+    .fs-av{background-color:#e9ece7;color:#4c5e50;border:1px solid #dfe4dc}
+    #fs-open{right:16px;bottom:16px;opacity:1;box-shadow:0 5px 18px rgba(25,30,25,.12);border:1px solid #dce2da}
+    @media(max-width:560px){#fs-card{padding:16px}.fs-sys{grid-template-columns:1fr}.fs-row{flex-wrap:wrap}.fs-row button{flex:1}.fs-pic{flex-wrap:wrap}}
+  `;
+  document.head.append(theme);
   const IDS = ['fs-endpoint', 'fs-model', 'fs-name', 'fs-email', 'fs-hf', 'fs-ssh'];
-  let state = null, overlay = null, busy = false, draft = {}, engineChoice = 'auto', autoOn = true;
+  let state = null, overlay = null, busy = false, draft = {}, engineChoice = 'auto', autoOn = false;
 
   async function api(method, body, path = '/api/setup') {
     const res = await fetch(path, { method, headers: { 'Content-Type': 'application/json' }, body: body ? JSON.stringify(body) : undefined });
@@ -87,8 +113,12 @@
     } catch (e) { err.textContent = 'Could not use that picture: ' + e.message; }
   }
   async function removePhoto() {
-    await fetch('/api/profile/avatar', { method: 'DELETE' });
-    localStorage.setItem('forge.avatarV', String(Date.now())); refreshAvatars();
+    const err = document.getElementById('fs-err');
+    try {
+      const res = await fetch('/api/profile/avatar', { method: 'DELETE' });
+      if (!res.ok) throw new Error((await res.json().catch(() => ({}))).detail || 'Could not remove the picture.');
+      localStorage.setItem('forge.avatarV', String(Date.now())); refreshAvatars();
+    } catch (e) { if (err) err.textContent = e.message; }
   }
 
   function renderInstall() {
@@ -105,11 +135,11 @@
       renderInstall();
     });
     const chk = h('input', { type: 'checkbox', id: 'fs-auto' });
-    chk.checked = pl.auto && autoOn; chk.disabled = !pl.auto;
+    chk.checked = Boolean(pl.auto && autoOn); chk.disabled = !pl.auto;
     chk.addEventListener('change', () => { autoOn = chk.checked; });
     box.replaceChildren(h('div', { class: 'fs-warn' },
-      h('b', {}, 'No inference engine found'),
-      h('p', {}, pl.auto ? 'Forge can install ' + pl.label + ' for you when you finish setup:' : pl.label + ' cannot be installed automatically on this machine. Run:'),
+      h('b', {}, 'Optional local runtime install'),
+      h('p', {}, pl.auto ? 'Install ' + pl.label + ' locally during setup. Leave this unchecked to connect to a remote endpoint instead:' : pl.label + ' cannot be installed automatically on this machine. You can still connect a remote endpoint or use a detected runtime. Manual installation:'),
       h('code', {}, pl.auto ? pl.command_text : pl.manual),
       pl.note ? h('p', { style: 'font-size:12px' }, pl.note) : '',
       h('label', {}, 'Engine'), sel,
@@ -142,7 +172,7 @@
   function render() {
     const { detected: d, profile: p } = state;
     const s = d.system, acc = d.accounts;
-    const chosen = (p && p.runtime_choice) || d.recommended;
+    const chosen = (p && p.runtime_choice) || d.recommended || 'cloud_endpoint';
     const radios = d.runtimes.map(r => {
       const input = h('input', { type: 'radio', name: 'fs-rt', value: r.id });
       if (!r.available) input.disabled = true;
@@ -208,10 +238,11 @@
     const err = document.getElementById('fs-err');
     err.textContent = '';
     let rt = picked();
-    if (!rt && state.plan && state.plan.auto && document.getElementById('fs-auto').checked) {
+    const installToggle = document.getElementById('fs-auto');
+    if (state.plan && state.plan.auto && installToggle && installToggle.checked) {
       try { await runInstall(); state = Object.assign(state, await fetchState()); render(); rt = picked(); }
       catch (e) { document.getElementById('fs-err').textContent = e.message; return; }
-      if (!rt) { document.getElementById('fs-err').textContent = 'Installed, but no running engine was detected yet. Start it (llama.cpp needs a model: llama-server -m <model.gguf>) and press Re-detect.'; return; }
+      if (!rt || rt.id === 'cloud_endpoint') { document.getElementById('fs-err').textContent = 'Installation finished, but no local runtime was detected. Start the engine if needed, then press Re-detect, or configure a remote endpoint.'; return; }
     }
     if (!rt) { err.textContent = 'Choose an available runtime, or let Forge install one.'; return; }
     try {
@@ -246,6 +277,7 @@
       window.forgeProfile = s.profile;
       if (s.profile) localStorage.setItem('forge.setup', JSON.stringify(s.profile)); else localStorage.removeItem('forge.setup');
       applySidebar(s.profile);
+      if (s.profile) window.dispatchEvent(new CustomEvent('forge:setup', { detail: s.profile }));
       if (!s.completed) open();
     } catch (_) { /* server unreachable; leave the UI alone */ }
   }
