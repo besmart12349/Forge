@@ -14,6 +14,10 @@ class RecommendTests(unittest.TestCase):
         got = sp.recommend([rt("mlx", "mlx", 100, False), rt("ollama", "ollama", 70), rt("llamacpp", "openai_compatible", 65)])
         self.assertEqual(got["id"], "ollama")
 
+    def test_cloud_endpoint_is_selectable_but_not_auto_recommended(self):
+        cloud = {**rt("cloud_endpoint", "openai_compatible", 10, True), "requires_configuration": True}
+        self.assertIsNone(sp.recommend([cloud]))
+
     def test_none_available(self):
         self.assertIsNone(sp.recommend([rt("mlx", "mlx", 100, False)]))
 
@@ -56,7 +60,7 @@ class DetectTests(unittest.TestCase):
     def test_detect_all_shape(self):
         d = sp.detect_all()
         self.assertEqual({"system", "runtimes", "recommended", "accounts", "detected_at"}, set(d))
-        self.assertEqual([r["id"] for r in d["runtimes"]], ["mlx", "transformers", "ollama", "llamacpp", "lmstudio"])
+        self.assertEqual([r["id"] for r in d["runtimes"]], ["mlx", "transformers", "ollama", "llamacpp", "lmstudio", "cloud_endpoint"])
         self.assertTrue(all(r["runtime"] in sp.RUNTIMES for r in d["runtimes"]))
 
 
