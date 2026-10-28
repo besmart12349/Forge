@@ -7,9 +7,9 @@
   "scripts": {
     "start": "node static-server.mjs",
     "dev": "node static-server.mjs",
-    "check": "node --check static-server.mjs",
+    "check": "node --check static-server.mjs && node --check setup.js",
     "setup:python": "python3 -m pip install -r requirements.txt",
-    "forge": "python3 -m uvicorn server:app --host 127.0.0.1 --port 8765"
+    "forge": "python3 -m uvicorn forge_app:app --host 127.0.0.1 --port 8765"
   },
   "engines": {
     "node": ">=18"

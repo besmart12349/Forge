@@ -22,7 +22,7 @@ Requires Node.js 18+. Run `npm install` then `npm start`, and open `http://127.0
 
 You can also open `index.html` directly in a browser. The page and Foundation mark can be viewed from disk, but browser security and the missing backend mean live Forge actions will not work in direct-file mode.
 
-### Option 2: Full Forge application
+### Option 3: macOS launcher
 
 
 On an Apple silicon Mac with Python 3.11 or later, double-click `run_forge.command`. The first start creates a local Python environment and installs the app dependencies. Forge opens at `http://127.0.0.1:8765`.
@@ -123,7 +123,13 @@ New controls are passed through to the remote CUDA worker where they apply (save
 
 ## Notifications
 
-Forge now keeps a notification history in the title bar (🔔). It records, and toasts, when a training, evaluation or export job starts, finishes, fails or is canceled, and when a model appears in the local cache — which is how a first-use model download finishing is detected, since Forge downloads weights on first use rather than through a separate download step. The model list refreshes every 15 seconds, so downloads are noticed without reloading the page. **Enable browser alerts** in the panel to also get a system notification when a job finishes while the tab is in the background. Notifications persist in the browser (up to 50) until cleared.
+Forge keeps the 50 most recent notifications in the browser (🔔), with unread counts, clear history, and an accessible toast queue so a burst of status updates does not overwrite the previous message. Training, evaluation, export, and model-cache changes are recorded; the model list refreshes every 15 seconds to detect first-use downloads. **Enable browser alerts** to receive a system notification for events while the tab is in the background. Browser storage is treated as optional: malformed, unavailable, or full storage will not break the rest of the app.
+
+## First-run setup and profile
+
+The full Forge launcher now starts `forge_app.py`, which adds a guided three-step setup flow to the existing local API: detect hardware and choose a runtime, configure the default endpoint/model, then create your local profile. You can reopen **Profile & setup** from the floating control or select your sidebar profile to edit the display name, optional photo, email, Hugging Face username, endpoint/model defaults, and remote GPU SSH host. The wizard marks the detected runtime, shows system hardware/storage details, and validates the endpoint before saving. It can install a supported local runtime, but **automatic installation is unchecked by default** and must be explicitly selected.
+
+If no local runtime is detected, you can select **OpenAI-compatible endpoint** and configure a remote inference URL. The profile contains configuration metadata only; it does not persist API keys or access tokens. Configure keys in Run settings for the current browser session. Your local profile is saved in `forge-data/profile.json`, and profile images are stored in `forge-data/avatar.bin`. Keep Forge bound to localhost; a local profile is not an authentication system and does not make this build safe for public multi-user hosting.
 
 ## Bug fixes in this change
 
@@ -136,14 +142,22 @@ Forge now keeps a notification history in the title bar (🔔). It records, and 
 
 ```
 server.py          FastAPI server: datasets, training, jobs, chat, evaluation, export
+forge_app.py       Setup-enabled application entry point; injects the first-run wizard
+setup.js           First-run wizard UI, profile editing, avatar upload, runtime install flow
+setup_profile.py   System/runtime detection and local profile persistence
+setup_api.py       FastAPI endpoints for setup/profile settings
+setup_install.py   Explicit opt-in local runtime installer
+setup_avatar.py    Local profile image storage and validation
 benchmark_eval.py  Public benchmark scorer (ARC, HellaSwag, GSM8K, MMLU, GPQA, SWE-bench runner)
 engines.py          Inference engines: MLX, Transformers, Ollama, OpenAI-compatible
 local_chat.py       One-shot local chat worker (MLX or Transformers) in its own process
 remote_train.py    CUDA LoRA worker copied to remote SSH GPU hosts
-index.html         The Forge interface (served by server.py or opened for static viewing)\npackage.json       npm scripts for the static UI preview\nstatic-server.mjs  Zero-dependency Node.js static file server
+index.html         The Forge interface
+package.json       npm scripts for Forge and static UI preview
+static-server.mjs  Zero-dependency Node.js static file server
 assets/            Static files (Foundation mark)
 examples/          Sample training data in the chat format
-tests/             Tests that run offline: scorer, validation, and cloud/Ollama engines against mock servers
+tests/             Offline scorer, validation, engine, setup, and profile tests
 run_forge.command  macOS launcher
 requirements.txt   Python dependencies
 ```
