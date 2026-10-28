@@ -50,9 +50,42 @@
     #fs-open{right:16px;bottom:16px;opacity:1;box-shadow:0 5px 18px rgba(25,30,25,.12);border:1px solid #dce2da}
     @media(max-width:560px){#fs-card{padding:16px}.fs-sys{grid-template-columns:1fr}.fs-row{flex-wrap:wrap}.fs-row button{flex:1}.fs-pic{flex-wrap:wrap}}
   `;
+  theme.textContent += `
+    #fs-card .fs-intro{font-size:13px;line-height:1.55;color:#727b73;max-width:58ch;margin:6px 0 0}
+    .fs-steps{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:8px;margin:23px 0 20px}
+    .fs-step{display:flex;gap:9px;align-items:center;border:1px solid #e6e9e3;background:#fafbf9;border-radius:10px;padding:10px 11px;min-width:0}
+    .fs-step.active{border-color:#aeb9ae;background:#f2f5f0}
+    .fs-step.done .fs-step-number{background:#e3eee5;color:#3d7150}
+    .fs-step-number{width:26px;height:26px;border-radius:50%;background:#ecefea;color:#687269;display:grid;place-items:center;font-size:11px;font-weight:700;flex:none}
+    .fs-step.active .fs-step-number{background:#222923;color:#fff}
+    .fs-step-copy{min-width:0}
+    .fs-step-copy b{display:block;font-size:11px;color:#2c332d}
+    .fs-step-copy small{display:block;font-size:10px;color:#858d85;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+    .fs-panel{min-height:260px}
+    .fs-panel[hidden]{display:none}
+    .fs-panel h3:first-child{margin-top:0}
+    .fs-system-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px;margin-top:12px}
+    .fs-system-item{background:#f7f8f5;border:1px solid #ebeee8;border-radius:9px;padding:10px 11px;min-width:0}
+    .fs-system-item small{display:block;color:#929a92;font-size:10px;margin-bottom:3px}
+    .fs-system-item b{display:block;color:#374037;font-size:12px;font-weight:600;overflow-wrap:anywhere}
+    .fs-detected-note{display:flex;align-items:flex-start;gap:9px;background:#eff5ef;border:1px solid #dce9dc;color:#426347;border-radius:10px;padding:11px 12px;font-size:12px;margin:12px 0}
+    .fs-detected-note span{display:block;color:#66776a;font-size:11px;margin-top:2px}
+    .fs-profile-card{display:flex;align-items:center;gap:13px;background:#f8f9f6;border:1px solid #e8ebe5;padding:13px;border-radius:12px;margin-bottom:18px}
+    .fs-profile-card .fs-av{width:58px;height:58px}
+    .fs-profile-overview{flex:1;min-width:0}
+    .fs-profile-overview b{display:block;color:#2d342d;font-size:14px;overflow-wrap:anywhere}
+    .fs-profile-overview small{display:block;margin-top:3px;color:#858d85;font-size:11px}
+    .fs-profile-status{font-size:10px;color:#5f7863;background:#e7f1e7;border-radius:99px;padding:5px 8px;white-space:nowrap}
+    .fs-footer{display:flex;align-items:center;gap:8px;border-top:1px solid #edf0ea;margin-top:20px;padding-top:15px}
+    .fs-footer .fs-spacer{flex:1}
+    .fs-step-help{color:#8b938b;font-size:10px;margin-right:auto}
+    #fs-back[hidden],#fs-next[hidden],#fs-finish[hidden]{display:none}
+    .fs-field-note{margin-top:5px;color:#8b938b;font-size:10px;line-height:1.45}
+    @media(max-width:600px){.fs-steps{gap:5px}.fs-step{padding:8px 5px;gap:6px;justify-content:center}.fs-step-copy small{display:none}.fs-step-number{width:23px;height:23px}.fs-system-grid{grid-template-columns:1fr}.fs-panel{min-height:220px}.fs-profile-status{display:none}.fs-footer{flex-wrap:wrap}.fs-step-help{width:100%;order:3}}
+  `;
   document.head.append(theme);
   const IDS = ['fs-endpoint', 'fs-model', 'fs-name', 'fs-email', 'fs-hf', 'fs-ssh'];
-  let state = null, overlay = null, busy = false, draft = {}, engineChoice = 'auto', autoOn = false;
+  let state = null, overlay = null, busy = false, draft = {}, engineChoice = 'auto', autoOn = false, currentStep = 0;
 
   async function api(method, body, path = '/api/setup') {
     const res = await fetch(path, { method, headers: { 'Content-Type': 'application/json' }, body: body ? JSON.stringify(body) : undefined });
@@ -89,8 +122,8 @@
     const person = box.querySelector('.person');
     if (person) person.replaceChildren(name || 'Set up profile', h('br'), h('small', {}, name ? 'Local workspace' : 'Click to add your name'));
     paintAvatar(box.querySelector('.avatar'), name || '+');
-    box.style.cursor = 'pointer'; box.title = 'Edit profile';
-    if (!box.dataset.fs) { box.dataset.fs = '1'; box.addEventListener('click', open); }
+    box.style.cursor = 'pointer'; box.title = 'Edit profile'; box.setAttribute('role', 'button'); box.setAttribute('tabindex', '0'); box.setAttribute('aria-label', 'Edit local Forge profile');
+    if (!box.dataset.fs) { box.dataset.fs = '1'; box.addEventListener('click', open); box.addEventListener('keydown', event => { if (event.key === 'Enter' || event.key === ' ') { event.preventDefault(); open(); } }); }
   }
 
   function refreshAvatars() {
@@ -171,52 +204,174 @@
 
   function render() {
     const { detected: d, profile: p } = state;
-    const s = d.system, acc = d.accounts;
+    const system = d.system, accounts = d.accounts;
     const chosen = (p && p.runtime_choice) || d.recommended || 'cloud_endpoint';
     const radios = d.runtimes.map(r => {
       const input = h('input', { type: 'radio', name: 'fs-rt', value: r.id });
       if (!r.available) input.disabled = true;
       if (r.id === chosen && r.available) input.checked = true;
       const models = r.models.length ? ' · ' + r.models.length + ' model(s)' : '';
-      const title = h('b', {}, r.label, r.id === d.recommended ? h('span', { class: 'fs-tag' }, 'Best') : '');
+      const title = h('b', {}, r.label, r.id === d.recommended ? h('span', { class: 'fs-tag' }, 'Recommended') : '');
       input.addEventListener('change', syncEndpoint);
       return h('label', { class: 'fs-rt' + (r.available ? '' : ' off') }, input, h('div', {}, title, h('small', {}, r.detail + models)));
     });
-    const f = (id, label, dflt, type = 'text') => [h('label', { for: id }, label), h('input', { id, type, value: dv(id, dflt) || '' })];
-    const sysRows = [['OS', s.os + ' ' + s.os_version], ['Chip', s.chip || s.machine], ['Memory', s.ram_gb ? s.ram_gb + ' GB' : 'Unknown'], ['Free disk', s.disk_free_gb + ' GB'],
-      ['Python', s.python], ['GPU', s.gpus.length ? s.gpus.map(g => g.name).join(', ') : (s.apple_silicon ? 'Apple GPU (Metal)' : 'None detected')]]
-      .map(([k, v]) => h('div', {}, h('span', { style: 'color:#9aa4b2' }, k + ': '), v));
+    const field = (id, label, dflt, type = 'text', autocomplete = 'off') => [
+      h('label', { for: id }, label),
+      h('input', { id, type, value: dv(id, dflt) || '', autocomplete })
+    ];
+    const sysRows = [
+      ['Operating system', system.os + ' ' + system.os_version],
+      ['Processor', system.chip || system.machine],
+      ['Memory', system.ram_gb ? system.ram_gb + ' GB RAM' : 'Not detected'],
+      ['Free storage', system.disk_free_gb + ' GB'],
+      ['Python', system.python],
+      ['GPU', system.gpus.length ? system.gpus.map(g => g.name).join(', ') : (system.apple_silicon ? 'Apple GPU · Metal' : 'No dedicated GPU detected')]
+    ];
+    const sysGrid = h('div', { class: 'fs-system-grid' }, sysRows.map(([label, value]) =>
+      h('div', { class: 'fs-system-item' }, h('small', {}, label), h('b', {}, String(value || 'Not detected')))
+    ));
     const notes = [];
-    if (acc.huggingface_token_found) notes.push('Hugging Face token found on this machine (not stored by Forge).');
-    if (acc.ssh_key_found) notes.push('SSH key found for remote GPU training.');
-    const name = dv('fs-name', (p && p.display_name) || acc.git_name || acc.os_user);
-    const av = h('div', { class: 'fs-av', id: 'fs-av' });
+    if (accounts.huggingface_token_found) notes.push('A Hugging Face token is available on this machine; Forge does not copy it into your profile.');
+    if (accounts.ssh_key_found) notes.push('An SSH key is available for remote GPU training.');
+    const detectedNote = d.recommended
+      ? h('div', { class: 'fs-detected-note' }, h('span', {}, '✓'), h('div', {}, h('b', {}, 'A runtime is ready'), h('span', {}, 'Forge found a working option. You can accept the recommendation or choose another detected runtime.')))
+      : h('div', { class: 'fs-detected-note' }, h('span', {}, 'i'), h('div', {}, h('b', {}, 'No runtime was detected yet'), h('span', {}, 'Connect an existing OpenAI-compatible endpoint, or optionally install a supported local runtime in the next step.')));
+    const name = dv('fs-name', (p && p.display_name) || accounts.git_name || accounts.os_user);
+    const avatar = h('div', { class: 'fs-av', id: 'fs-av' });
     const file = h('input', { type: 'file', id: 'fs-file', accept: 'image/png,image/jpeg,image/webp', style: 'display:none' });
     file.addEventListener('change', () => { if (file.files[0]) uploadPhoto(file.files[0]); file.value = ''; });
-    const card = h('div', { id: 'fs-card' },
-      h('h2', {}, p ? 'Forge setup' : 'Welcome to Forge'),
-      h('p', {}, 'Forge detected your system and picked the best runtime. Review it, then save. Settings persist across restarts.'),
-      h('h3', {}, 'System'), h('div', { class: 'fs-sys' }, sysRows),
-      h('h3', {}, 'Runtime'), radios,
+    const avatarActions = h('div', { class: 'fs-pic' },
+      avatar,
+      h('div', {}, h('button', { class: 'fs-btn alt', type: 'button', onclick: () => file.click() }, 'Change photo'),
+        h('button', { class: 'fs-btn alt', type: 'button', onclick: removePhoto, style: 'margin-left:6px' }, 'Remove photo'),
+        h('div', { class: 'fs-field-note' }, 'PNG, JPEG, or WebP · maximum 1.5 MB')));
+    const steps = h('div', { class: 'fs-steps', role: 'list', 'aria-label': 'Setup steps' },
+      [
+        ['Runtime', 'Choose an engine'],
+        ['Connection', 'Model defaults'],
+        ['Profile', 'Personalize Forge']
+      ].map(([label, detail], i) => h('div', { class: 'fs-step', 'data-step': String(i), role: 'listitem' },
+        h('span', { class: 'fs-step-number', 'data-step-number': String(i) }, String(i + 1)),
+        h('span', { class: 'fs-step-copy' }, h('b', {}, label), h('small', {}, detail))
+      )));
+    const runtimePanel = h('section', { class: 'fs-panel', 'data-panel': '0' },
+      h('h3', {}, 'Welcome to Forge'),
+      h('p', { class: 'fs-intro' }, 'Forge checks your machine first, then helps you choose where models should run. Your profile and settings stay on this computer.'),
+      sysGrid,
+      detectedNote,
+      h('h3', {}, 'Choose your inference runtime'),
+      h('p', { class: 'fs-intro' }, 'The runtime is the engine that loads a model and generates responses.'),
+      ...radios
+    );
+    const connectionPanel = h('section', { class: 'fs-panel', 'data-panel': '1' },
+      h('h3', {}, 'Connection and model defaults'),
+      h('p', { class: 'fs-intro' }, 'Set a default model and connection. You can change runtime and inference settings later in Forge.'),
       h('div', { id: 'fs-install' }),
-      f('fs-endpoint', 'Endpoint (OpenAI-compatible and Ollama)', (p && p.endpoint) || ''),
-      f('fs-model', 'Default model (optional)', (p && p.model) || ''),
-      h('h3', {}, 'Profile'),
-      h('div', { class: 'fs-pic' }, av, h('button', { class: 'fs-btn alt', onclick: () => file.click() }, 'Upload photo'), h('button', { class: 'fs-btn alt', onclick: removePhoto }, 'Remove'), file),
-      f('fs-name', 'Display name', (p && p.display_name) || acc.git_name || acc.os_user),
-      f('fs-email', 'Email (optional)', (p && p.email) || acc.git_email, 'email'),
-      f('fs-hf', 'Hugging Face username (optional)', (p && p.hf_username) || ''),
-      f('fs-ssh', 'Remote GPU SSH host (optional)', (p && p.ssh_host) || ''),
-      notes.length ? h('p', { style: 'margin-top:8px;font-size:12px' }, notes.join(' ')) : '',
-      h('div', { id: 'fs-err' }),
-      h('div', { class: 'fs-row' },
-        p ? h('button', { class: 'fs-btn alt', onclick: close }, 'Cancel') : '',
-        h('button', { class: 'fs-btn alt', onclick: redetect }, 'Re-detect'),
-        h('button', { class: 'fs-btn', onclick: save }, p ? 'Save' : 'Finish setup')));
+      ...field('fs-endpoint', 'Endpoint URL', (p && p.endpoint) || '', 'text', 'url'),
+      h('div', { class: 'fs-field-note' }, 'Used for OpenAI-compatible or Ollama-compatible endpoints. A local endpoint may already be filled in for you. API keys are configured separately in Run settings.'),
+      ...field('fs-model', 'Default model ID or path (optional)', (p && p.model) || ''),
+      ...field('fs-ssh', 'Remote GPU SSH host (optional)', (p && p.ssh_host) || '')
+    );
+    const existingName = (p && p.display_name) || accounts.git_name || accounts.os_user || '';
+    const profilePanel = h('section', { class: 'fs-panel', 'data-panel': '2' },
+      h('h3', {}, p ? 'Your local profile' : 'Create your local profile'),
+      h('p', { class: 'fs-intro' }, 'Choose how Forge identifies this workspace. These details personalize the app; they do not create an online account or secure the workspace from other users of this computer.'),
+      h('div', { class: 'fs-profile-card' }, avatar.cloneNode(false),
+        h('div', { class: 'fs-profile-overview' }, h('b', { id: 'fs-preview-name' }, name || 'Your name'), h('small', { id: 'fs-preview-email' }, dv('fs-email', (p && p.email) || accounts.git_email) || 'No email added')),
+        h('span', { class: 'fs-profile-status' }, p ? 'Saved profile' : 'New profile')),
+      avatarActions,
+      ...field('fs-name', 'Display name', existingName, 'text', 'name'),
+      ...field('fs-email', 'Email (optional)', (p && p.email) || accounts.git_email, 'email', 'email'),
+      ...field('fs-hf', 'Hugging Face username (optional)', (p && p.hf_username) || ''),
+      notes.length ? h('p', { style: 'margin-top:12px;font-size:11px' }, notes.join(' ')) : '',
+      h('div', { class: 'fs-field-note' }, 'Profile data is saved locally. API keys and access tokens are not stored in the profile.')
+    );
+    const error = h('div', { id: 'fs-err', role: 'alert', 'aria-live': 'polite' });
+    const footer = h('div', { class: 'fs-footer' },
+      h('span', { id: 'fs-step-help', class: 'fs-step-help' }, 'Step 1 of 3'),
+      h('span', { class: 'fs-spacer' }),
+      h('button', { id: 'fs-cancel', class: 'fs-btn alt', type: 'button', onclick: close }, 'Cancel'),
+      h('button', { id: 'fs-back', class: 'fs-btn alt', type: 'button', onclick: previousStep }, 'Back'),
+      h('button', { id: 'fs-next', class: 'fs-btn', type: 'button', onclick: nextStep }, 'Continue →'),
+      h('button', { id: 'fs-finish', class: 'fs-btn', type: 'button', onclick: save }, p ? 'Save profile' : 'Finish setup')
+    );
+    const card = h('div', { id: 'fs-card' },
+      h('div', { style: 'display:flex;align-items:center;gap:12px' },
+        h('div', { style: 'width:38px;height:38px;background:#f0f2ed;border:1px solid #e3e7df;border-radius:11px;display:grid;place-items:center;font-size:19px;color:#4c5d4d' }, 'F'),
+        h('div', {}, h('h2', {}, p ? 'Profile & setup' : 'Set up Forge'), h('p', { class: 'fs-intro' }, p ? 'Update your defaults or profile details. Existing datasets and jobs are left untouched.' : 'A short guided setup to get your model workspace ready.'))
+      ),
+      steps,
+      runtimePanel,
+      connectionPanel,
+      profilePanel,
+      error,
+      footer
+    );
     overlay.replaceChildren(card);
-    paintAvatar(av, name);
+    const preview = document.getElementById('fs-preview-name');
+    const previewEmail = document.getElementById('fs-preview-email');
+    const profileName = document.getElementById('fs-name');
+    const profileEmail = document.getElementById('fs-email');
+    if (profileName) profileName.addEventListener('input', () => { if (preview) preview.textContent = profileName.value.trim() || 'Your name'; });
+    if (profileEmail) profileEmail.addEventListener('input', () => { if (previewEmail) previewEmail.textContent = profileEmail.value.trim() || 'No email added'; });
+    paintAvatar(avatar, name);
     renderInstall();
     syncEndpoint();
+    showStep(currentStep);
+    const firstRadio = overlay.querySelector('input[name="fs-rt"]:checked');
+    if (firstRadio) firstRadio.focus({ preventScroll: true });
+  }
+
+  function showStep(step) {
+    currentStep = Math.max(0, Math.min(2, Number(step) || 0));
+    if (!overlay) return;
+    overlay.querySelectorAll('[data-panel]').forEach(panel => { panel.hidden = Number(panel.dataset.panel) !== currentStep; });
+    overlay.querySelectorAll('.fs-step').forEach((item, i) => {
+      item.classList.toggle('active', i === currentStep);
+      item.classList.toggle('done', i < currentStep);
+      item.setAttribute('aria-current', i === currentStep ? 'step' : 'false');
+      const number = item.querySelector('[data-step-number]');
+      if (number) number.textContent = i < currentStep ? '✓' : String(i + 1);
+    });
+    const back = document.getElementById('fs-back'), next = document.getElementById('fs-next'), finish = document.getElementById('fs-finish');
+    if (back) back.hidden = currentStep === 0;
+    if (next) next.hidden = currentStep === 2;
+    if (finish) finish.hidden = currentStep !== 2;
+    const help = document.getElementById('fs-step-help');
+    if (help) help.textContent = 'Step ' + (currentStep + 1) + ' of 3';
+    if (currentStep === 2) {
+      const name = document.getElementById('fs-name');
+      if (name) name.focus({ preventScroll: true });
+    }
+  }
+
+  function nextStep() {
+    if (busy) return;
+    capture();
+    const error = document.getElementById('fs-err');
+    if (error) error.textContent = '';
+    if (currentStep === 0 && !picked()) {
+      if (error) error.textContent = 'Choose a detected runtime, or continue with the remote endpoint option.';
+      return;
+    }
+    if (currentStep === 1) {
+      const rt = picked();
+      if (rt && rt.runtime === 'openai_compatible' && !val('fs-endpoint').trim()) {
+        if (error) error.textContent = 'Enter the endpoint URL for this runtime, or go back and choose a detected local runtime.';
+        const endpoint = document.getElementById('fs-endpoint');
+        if (endpoint) endpoint.focus();
+        return;
+      }
+    }
+    showStep(currentStep + 1);
+  }
+
+  function previousStep() {
+    if (busy) return;
+    capture();
+    const error = document.getElementById('fs-err');
+    if (error) error.textContent = '';
+    showStep(currentStep - 1);
   }
 
   function syncEndpoint() {
@@ -249,7 +404,7 @@
       const out = await api('POST', { display_name: val('fs-name'), email: val('fs-email'), hf_username: val('fs-hf'), runtime: rt.runtime, runtime_choice: rt.id,
         endpoint: val('fs-endpoint') || null, model: val('fs-model'), ssh_host: val('fs-ssh') });
       state.profile = out.profile; state.completed = true;
-      localStorage.setItem('forge.setup', JSON.stringify(out.profile));
+      try { localStorage.setItem('forge.setup', JSON.stringify(out.profile)); } catch (_) { /* Server-side profile remains authoritative if browser storage is unavailable. */ }
       window.forgeProfile = out.profile;
       applySidebar(out.profile);
       window.dispatchEvent(new CustomEvent('forge:setup', { detail: out.profile }));
@@ -261,6 +416,7 @@
 
   async function open() {
     if (overlay) return;
+    currentStep = state && state.profile ? 2 : 0;
     overlay = h('div', { id: 'fs-overlay' }, h('div', { id: 'fs-card' }, 'Detecting your system…'));
     document.body.append(overlay);
     try { state = await fetchState(); render(); }
@@ -271,7 +427,7 @@
     let cached = null;
     try { cached = JSON.parse(localStorage.getItem('forge.setup') || 'null'); } catch (_) { /* ignore */ }
     applySidebar(cached);
-    document.body.append(h('button', { id: 'fs-open', class: 'fs-btn alt', onclick: open }, 'Setup'));
+    document.body.append(h('button', { id: 'fs-open', class: 'fs-btn alt', type: 'button', 'aria-label': 'Open profile and setup settings', onclick: open }, 'Profile & setup'));
     try {
       const s = await api('GET');
       window.forgeProfile = s.profile;
