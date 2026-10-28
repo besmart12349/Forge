@@ -264,6 +264,78 @@ class VisionTests(unittest.TestCase):
         self.assertEqual(msgs[0]["content"][1]["type"], "image_url")
 
 
+class BugCheckTests(unittest.TestCase):
+    """Regression tests for the Oct 28 bug check."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.server = load("server")
+
+    def test_vision_basename_collision(self):
+        import tempfile
+        with tempfile.TemporaryDirectory() as td:
+            base = Path(td)
+            dataset = base / "dataset"
+            (dataset / "images" / "a").mkdir(parents=True)
+            (dataset / "images" / "b").mkdir(parents=True)
+            (dataset / "images" / "a" / "cat.jpg").write_bytes(b"first")
+            (dataset / "images" / "b" / "cat.jpg").write_bytes(b"second")
+            out = base / "run" / "data"
+            rows = [{"messages": [{"role": "user", "content": "q"}], "images": ["images/a/cat.jpg", "images/b/cat.jpg"]}]
+            self.server.prepare_vision_data(rows, dataset, out, "train.jsonl")
+            self.assertEqual((out / "images" / "cat.jpg").read_bytes(), b"first")
+            self.assertEqual((out / "images" / "cat-1.jpg").read_bytes(), b"second")
+            written = [json.loads(line) for line in (out / "train.jsonl").read_text().splitlines()]
+            self.assertEqual(written[0]["images"], ["images/cat.jpg", "images/cat-1.jpg"])
+
+    def test_normalize_keeps_duplicate_image_refs(self):
+        row = {"messages": [{"role": "user", "content": [{"type": "text", "text": "compare"}, {"type": "image", "image": "images/a.jpg"}, {"type": "image", "image": "images/a.jpg"}]}]}
+        self.assertEqual(self.server.normalize_vision_row(row)["images"], ["images/a.jpg", "images/a.jpg"])
+
+    def test_zip_symlink_and_bloat_rejected(self):
+        import io
+        import zipfile
+        from fastapi.testclient import TestClient
+        client = TestClient(self.server.app)
+        buf = io.BytesIO()
+        with zipfile.ZipFile(buf, "w") as z:
+            info = zipfile.ZipInfo("train.jsonl")
+            z.writestr(info, '{"messages": [{"role": "user", "content": "q"}, {"role": "assistant", "content": "a"}]}')
+            link = zipfile.ZipInfo("images/evil.png")
+            link.external_attr = (0o120777 << 16)
+            z.writestr(link, "images/cat.jpg")
+        resp = client.post("/api/datasets", files={"file": ("evil.zip", buf.getvalue(), "application/zip")})
+        self.assertEqual(resp.status_code, 422)
+        buf = io.BytesIO()
+        with zipfile.ZipFile(buf, "w", compression=zipfile.ZIP_DEFLATED) as z:
+            z.writestr("train.jsonl", '{"messages": [{"role": "user", "content": "q"}, {"role": "assistant", "content": "a"}]}')
+            z.writestr("images/big.jpg", b"\x00" * (101 * 1024 * 1024))
+        resp = client.post("/api/datasets", files={"file": ("big.zip", buf.getvalue(), "application/zip")})
+        self.assertEqual(resp.status_code, 422)
+
+    def test_vision_local_unsupported_options_rejected(self):
+        import io
+        import zipfile
+        import base64
+        from fastapi.testclient import TestClient
+        client = TestClient(self.server.app)
+        png = base64.b64decode("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==")
+        buf = io.BytesIO()
+        with zipfile.ZipFile(buf, "w") as z:
+            z.writestr("train.jsonl", '{"messages": [{"role": "user", "content": [{"type": "text", "text": "q"}, {"type": "image", "image": "images/dot.png"}]}, {"role": "assistant", "content": "a"}]}')
+            z.writestr("images/dot.png", png)
+        resp = client.post("/api/datasets", files={"file": ("vision.zip", buf.getvalue(), "application/zip")})
+        self.assertEqual(resp.status_code, 200)
+        ds = resp.json()["id"]
+        try:
+            resp = client.post("/api/train", json={"model": "mlx-community/Qwen2-VL-2B-Instruct-4bit", "dataset_id": ds, "save_every": 10})
+            self.assertEqual(resp.status_code, 400)
+            self.assertIn("save every", resp.text)
+        finally:
+            import shutil
+            shutil.rmtree(Path(self.server.DATASETS) / ds, ignore_errors=True)
+
+
 class EngineStreamTests(unittest.TestCase):
     """SSE / NDJSON delta parsing used by streaming chat (no network)."""
 

@@ -460,7 +460,9 @@ def transformers_generate_stream(model_id: str, adapter_path: str | None, messag
     thread = threading.Thread(target=lambda: model.generate(**inputs, **kwargs), daemon=True)
     thread.start()
     for chunk in streamer:
-        cleaned = chunk.replace("<|im_end|>", "").replace("<|endoftext|>", "")
+        cleaned = chunk
+        for marker in ("<|im_end|>", "<|endoftext|>", "<|end_of_turn|>", "<|eot_id|>", "</s>"):
+            cleaned = cleaned.replace(marker, "")
         if cleaned:
             yield cleaned
     thread.join()
