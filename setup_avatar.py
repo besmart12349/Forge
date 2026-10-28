@@ -50,10 +50,14 @@ def get_avatar() -> Response:
 
 @router.post("/api/profile/avatar")
 async def set_avatar(request: Request) -> dict[str, bool]:
+    # Enforce the limit on actual bytes, even if the client omits Content-Length.
     if int(request.headers.get("content-length") or 0) > MAX_BYTES:
         raise HTTPException(413, "Picture must be under 1.5 MB.")
+    data = await request.body()
+    if len(data) > MAX_BYTES:
+        raise HTTPException(413, "Picture must be under 1.5 MB.")
     try:
-        save_avatar(await request.body())
+        save_avatar(data)
     except ValueError as exc:
         raise HTTPException(422, str(exc)) from exc
     return {"ok": True}
