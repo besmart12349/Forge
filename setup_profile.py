@@ -105,12 +105,15 @@ def detect_runtimes(system: dict[str, Any]) -> list[dict[str, Any]]:
          "detail": "llama-server answering at " + LLAMACPP_URL + "." if llama_data is not None else ("llama.cpp is installed but no server is running. Start one with: llama-server -m <model.gguf>" if (shutil.which("llama-server") or shutil.which("llama-cli")) else "No llama.cpp server found on port 8080.")},
         {"id": "lmstudio", "runtime": "openai_compatible", "label": "LM Studio server", "available": lms_data is not None, "score": 60, "endpoint": LMSTUDIO_URL, "models": ids(lms_data, "data", "id"),
          "detail": "Server running at " + LMSTUDIO_URL + "." if lms_data is not None else "No LM Studio server found on port 1234."},
+        {"id": "cloud_endpoint", "runtime": "openai_compatible", "label": "OpenAI-compatible endpoint", "available": True, "score": 10, "endpoint": None, "models": [],
+         "requires_configuration": True, "detail": "Use a remote API or server such as OpenAI, vLLM, or a hosted inference endpoint. API keys are configured separately in Run settings."},
     ]
     return out
 
 
 def recommend(runtimes: list[dict[str, Any]]) -> dict[str, Any] | None:
-    ready = [r for r in runtimes if r["available"]]
+    # An endpoint that still needs a URL/key is a valid manual choice, not an auto-detected runtime.
+    ready = [r for r in runtimes if r["available"] and not r.get("requires_configuration")]
     return max(ready, key=lambda r: r["score"]) if ready else None
 
 
