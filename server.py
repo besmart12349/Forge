@@ -24,7 +24,6 @@ JOBS: dict[str, dict[str, Any]] = {}
 PROCESSES: dict[str, subprocess.Popen[str]] = {}
 PROCESS_SAMPLERS: dict[int, psutil.Process] = {}
 METRIC_HISTORY: deque[dict[str, Any]] = deque(maxlen=90)
-MAX_UPLOAD = 100 * 1024 * 1024
 DEFAULT_MODEL = "mlx-community/Qwen2.5-1.5B-Instruct-4bit"
 _STATUS = {"time": 0.0, "value": None}
 
@@ -962,22 +961,18 @@ async def upload_dataset(file: UploadFile = File(...)) -> dict[str, Any]:
     ext = Path(filename).suffix.lower()
     if ext not in {".jsonl", ".json", ".csv", ".txt", ".zip"}:
         raise HTTPException(415, "Upload JSONL, JSON, CSV, TXT, or a ZIP bundle (train.jsonl + images/).")
-    raw = await file.read(MAX_UPLOAD + 1)
-    if len(raw) > MAX_UPLOAD:
-        raise HTTPException(413, "Dataset exceeds the 100 MB upload limit.")
+    raw = await file.read()
     extra_files: list[tuple[str, bytes]] = []
     if ext == ".zip":
         # Vision dataset bundle: a ZIP with train.jsonl plus its images.
         # Zip-slip protection: no absolute paths, no parent traversal, no symlinks.
         try:
             with zipfile.ZipFile(io.BytesIO(raw)) as archive:
-                # ZipInfo has no is_symlink method, so the old check never
-                # ran. Symlinks live in the unix file-type bits of
-                # external_attr; a bundle that extracts one could point
-                # outside the dataset folder. Also cap uncompressed size:
-                # a small ZIP can expand far past the 100 MB upload limit.
-                if sum(info.file_size for info in archive.infolist()) > MAX_UPLOAD:
-                    raise ValueError("ZIP bundle expands past the 100 MB upload limit.")
+                # ZipInfo has no is_symlink method, so inspect Unix file-type
+                # bits in external_attr to reject symlinks that could point
+                # outside the dataset folder. Dataset uploads have no fixed
+                # compressed or uncompressed size cap; available disk and
+                # memory still constrain the largest practical bundle.
                 if any((info.external_attr >> 16) & 0o170000 == 0o120000 for info in archive.infolist()):
                     raise ValueError("ZIP bundles must not contain symlinks.")
                 names = [info.filename for info in archive.infolist() if not info.is_dir()]
