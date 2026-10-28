@@ -70,11 +70,11 @@ CPT teaches a base model a new domain, vocabulary, or code style from raw text, 
 - **Compute:** local Apple MLX only. Remote CUDA training stays SFT LoRA only.
 - **Loss:** on the full text sequence, with no chat template and no prompt masking. Default max sequence length is 2048 for CPT (configurable up to 16384).
 - **Method and learning rate:** LoRA, DoRA, or full fine-tuning. For full CPT, Forge requires a learning rate of at most 0.00005 — higher rates are the fastest way to catastrophically forget the base model. Full CPT also enables `--grad-checkpoint` automatically, trading compute for memory on a 24 GB Mac. Mix in general-domain text if you can, to reduce forgetting.
-- **Dataset quality guard:** CPT text rows must average at least 100 characters. Shorter rows are rejected with guidance to upload JSONL with one long document per row — a line-split TXT file trains on fragments, not documents.
+- **Text preparation:** TXT uploads are treated as a raw-text corpus rather than one example per physical line. Before training, Forge chunks long `text` rows into smaller examples in a run-specific folder, leaving the uploaded dataset unchanged. The chunk size is character-based and approximate because tokenizers differ; MLX-LM still applies the selected token context length.
 - **Loss:** Forge deliberately does *not* pass `--mask-prompt` for CPT. That flag restricts loss to a response, which CPT text rows do not have; passing it would train on almost nothing.
 - **Workflow after CPT:** run SFT on instruction data, then evaluate, then export. A CPT adapter alone is not expected to chat well.
 
-CPT training itself runs through `mlx_lm lora` with `--max-seq-length`, so it needs an Apple silicon Mac with MLX installed, like all local Forge training. It has not been run on real MLX hardware in this change — verify on a Mac before relying on it.
+CPT training itself runs through `mlx_lm lora` with `--max-seq-length`, so it needs an Apple silicon Mac with MLX installed, like all local Forge training. Full fine-tuning now explicitly targets all layers by default (MLX-LM otherwise defaults to the last 16), and the run record reports automatically enabled gradient checkpointing. Validate a run on Apple silicon before relying on hardware-specific performance or memory behaviour.
 
 
 ## Reasoning models: <think> training and visible thinking

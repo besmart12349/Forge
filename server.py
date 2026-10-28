@@ -207,6 +207,9 @@ def validate_rows(rows: list[dict[str, Any]]) -> tuple[str, list[str]]:
                                  "Every <think> needs its </think>.")
         return "completion", ["prompt", "completion"]
     if "text" in first and all(isinstance(row.get("text"), str) for row in rows):
+        for i, row in enumerate(rows, 1):
+            if not row["text"].strip():
+                raise ValueError("Example " + str(i) + ": text must not be empty.")
         return "text", ["text"]
     raise ValueError("Expected JSONL with messages, prompt + completion, or text fields.")
 
@@ -414,13 +417,47 @@ def cpt_text_stats(dataset_dir: Path) -> tuple[int, float] | None:
                 continue
             row = json.loads(line)
             text = row.get("text")
-            if isinstance(text, str):
-                lengths.append(len(text))
+            if isinstance(text, str) and text.strip():
+                lengths.append(len(text.strip()))
     except Exception:
         return None
     if not lengths:
         return None
     return len(lengths), sum(lengths) / len(lengths)
+
+
+def chunk_cpt_rows(rows: list[dict[str, Any]], max_seq_length: int) -> list[dict[str, Any]]:
+    """Split raw-text documents into manageable examples before MLX tokenizes them.
+
+    mlx-lm treats each JSONL line as one example and truncates examples to the
+    configured sequence length. Chunking here avoids silently training only on
+    the beginning of a long document. The character target is an approximation
+    because token-to-character ratios vary across tokenizers and languages.
+    """
+    max_chars = max(256, min(int(max_seq_length) * 2, 32768))
+    chunks: list[dict[str, Any]] = []
+    for row_index, row in enumerate(rows, 1):
+        value = row.get("text")
+        if not isinstance(value, str) or not value.strip():
+            raise ValueError(f"CPT example {row_index}: text must not be empty.")
+        remaining = value.strip()
+        while len(remaining) > max_chars:
+            # Prefer a whitespace boundary near the end of the window. If the
+            # source is a long unbroken string, fall back to a hard boundary.
+            cut = max(remaining.rfind(" ", 0, max_chars + 1),
+                      remaining.rfind("\n", 0, max_chars + 1),
+                      remaining.rfind("\t", 0, max_chars + 1))
+            if cut < max_chars // 2:
+                cut = max_chars
+            part = remaining[:cut].strip()
+            if part:
+                chunks.append({**row, "text": part})
+            remaining = remaining[cut:].strip()
+        if remaining:
+            chunks.append({**row, "text": remaining})
+    if not chunks:
+        raise ValueError("CPT dataset contains no non-empty text.")
+    return chunks
 
 
 def split_rows(rows: list[dict[str, Any]], fraction: float, seed: int | None) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
@@ -1048,7 +1085,10 @@ async def upload_dataset(file: UploadFile = File(...)) -> dict[str, Any]:
             else:
                 raise ValueError("CSV needs prompt/response columns, or a text column.")
         else:
-            rows = [{"text": line.strip()} for line in text.splitlines() if line.strip()]
+            # A TXT file is a raw-text corpus, not one training example per
+            # physical line. Keep it as one document; CPT preparation chunks it
+            # later, so wrapped paragraphs are not learned as tiny fragments.
+            rows = [{"text": text.strip()}] if text.strip() else []
         if not isinstance(rows, list) or any(not isinstance(row, dict) for row in rows):
             raise ValueError("Dataset must contain JSON objects.")
         kind, fields = validate_rows(rows)
@@ -1112,13 +1152,8 @@ def train(body: TrainRequest) -> dict[str, Any]:
             unsupported.append("gradient checkpointing")
         if unsupported:
             raise HTTPException(400, "Vision training on MLX does not support " + ", ".join(unsupported) + " in Forge yet; unset them or train on remote CUDA.")
-    if body.training_mode == "cpt":
-        stats = cpt_text_stats(dataset_dir)
-        if stats is not None and stats[1] < 100:
-            raise HTTPException(400,
-                f"CPT text rows average only {stats[1]:.0f} characters. "
-                "CPT needs long documents, not line fragments: upload JSONL with "
-                "one document per text row, not a line-split TXT file.")
+    if body.training_mode == "cpt" and cpt_text_stats(dataset_dir) is None:
+        raise HTTPException(400, "CPT needs a readable text dataset with at least one non-empty text row.")
     if body.compute_target not in {"local", "ssh_cuda"}:
         raise HTTPException(400, "Choose local MLX or remote SSH GPU compute.")
     if body.compute_target == "local":
@@ -1162,9 +1197,16 @@ def train(body: TrainRequest) -> dict[str, Any]:
     # later run on that dataset).
     data_dir = dataset_dir
     train_examples = valid_examples = None
+    cpt_rows: list[dict[str, Any]] | None = None
+    if body.training_mode == "cpt":
+        try:
+            source_rows = [json.loads(line) for line in (dataset_dir / "train.jsonl").read_text(encoding="utf-8").splitlines() if line.strip()]
+            cpt_rows = chunk_cpt_rows(source_rows, body.max_seq_length or 2048)
+        except (ValueError, json.JSONDecodeError) as exc:
+            raise HTTPException(400, "Could not prepare CPT text: " + str(exc)) from exc
     if body.validation_fraction > 0:
         try:
-            rows = [json.loads(line) for line in (dataset_dir / "train.jsonl").read_text(encoding="utf-8").splitlines() if line.strip()]
+            rows = cpt_rows if cpt_rows is not None else [json.loads(line) for line in (dataset_dir / "train.jsonl").read_text(encoding="utf-8").splitlines() if line.strip()]
             train_rows, valid_rows = split_rows(rows, body.validation_fraction, body.seed)
         except ValueError as exc:
             raise HTTPException(400, str(exc)) from exc
@@ -1184,6 +1226,15 @@ def train(body: TrainRequest) -> dict[str, Any]:
                 for row in valid_rows:
                     out.write(json.dumps(row, ensure_ascii=False) + "\n")
         train_examples, valid_examples = len(train_rows), len(valid_rows)
+    elif cpt_rows is not None:
+        # CPT always uses a private run-specific dataset folder so chunking
+        # never mutates the uploaded dataset shared by other runs.
+        data_dir = run_dir / "data"
+        data_dir.mkdir(parents=True)
+        with (data_dir / "train.jsonl").open("w", encoding="utf-8") as out:
+            for row in cpt_rows:
+                out.write(json.dumps(row, ensure_ascii=False) + "\n")
+        train_examples = len(cpt_rows)
     elif is_vision:
         # Vision runs always use a run-specific data folder: rows are
         # normalized to messages + images, and images are copied in, so
@@ -1212,6 +1263,11 @@ def train(body: TrainRequest) -> dict[str, Any]:
             command += ["--seed", str(body.seed)]
         if body.num_layers is not None:
             command += ["--num-layers", str(body.num_layers)]
+        elif body.fine_tune_type == "full":
+            # MLX-LM defaults to training only the last 16 layers. Full
+            # fine-tuning should mean all layers unless the user opts into a
+            # narrower layer count explicitly.
+            command += ["--num-layers", "-1"]
         if body.validation_fraction > 0:
             command += ["--steps-per-eval", str(body.steps_per_eval or 200), "--val-batches", "25"]
     if body.training_mode == "cpt":
@@ -1231,7 +1287,9 @@ def train(body: TrainRequest) -> dict[str, Any]:
             command += ["--grad-checkpoint"]
         if body.resume_run_id and body.compute_target == "local":
             command += ["--resume-adapter-file", str(resume_file)]
-    meta = {"id": run_id, "model": body.model, "dataset_id": dataset_id, "iterations": body.iterations, "learning_rate": body.learning_rate, "batch_size": body.batch_size, "fine_tune_type": body.fine_tune_type, "training_mode": body.training_mode, "reasoning_training": body.reasoning_training, "think_rows": think["think_rows"], "think_blocks": think["think_blocks"], "vision_rows": vstats["vision_rows"], "image_refs": vstats["image_refs"], "max_seq_length": body.max_seq_length or (2048 if body.training_mode == "cpt" else None), "save_every": body.save_every, "steps_per_report": body.steps_per_report, "seed": body.seed, "num_layers": body.num_layers, "grad_checkpoint": body.grad_checkpoint, "validation_fraction": body.validation_fraction, "steps_per_eval": body.steps_per_eval, "train_examples": train_examples, "valid_examples": valid_examples, "adapter_path": str(adapter_dir), "compute_target": body.compute_target, "status": "queued", "created_at": now()}
+    effective_num_layers = body.num_layers if body.num_layers is not None else (-1 if body.fine_tune_type == "full" else None)
+    effective_grad_checkpoint = body.grad_checkpoint or (body.training_mode == "cpt" and body.fine_tune_type == "full")
+    meta = {"id": run_id, "model": body.model, "dataset_id": dataset_id, "iterations": body.iterations, "learning_rate": body.learning_rate, "batch_size": body.batch_size, "fine_tune_type": body.fine_tune_type, "training_mode": body.training_mode, "reasoning_training": body.reasoning_training, "think_rows": think["think_rows"], "think_blocks": think["think_blocks"], "vision_rows": vstats["vision_rows"], "image_refs": vstats["image_refs"], "max_seq_length": body.max_seq_length or (2048 if body.training_mode == "cpt" else None), "save_every": body.save_every, "steps_per_report": body.steps_per_report, "seed": body.seed, "num_layers": effective_num_layers, "grad_checkpoint": effective_grad_checkpoint, "validation_fraction": body.validation_fraction, "steps_per_eval": body.steps_per_eval, "train_examples": train_examples, "valid_examples": valid_examples, "adapter_path": str(adapter_dir), "compute_target": body.compute_target, "status": "queued", "created_at": now()}
     (run_dir / "run.json").write_text(json.dumps(meta, indent=2), encoding="utf-8")
     with LOCK:
         JOBS[run_id] = {**meta, "kind": "training", "status": "queued", "progress": 0, "step": 0, "loss": None, "logs": []}

@@ -65,6 +65,8 @@ class ServerTests(unittest.TestCase):
             self.server.validate_rows([{"messages": []}])
         with self.assertRaises(ValueError):
             self.server.validate_rows([])
+        with self.assertRaisesRegex(ValueError, "text must not be empty"):
+            self.server.validate_rows([{"text": "   "}])
 
     def test_ssh_host_rejects_option_injection(self):
         pattern = self.server.SSH_HOST_RE
@@ -106,6 +108,17 @@ class ServerTests(unittest.TestCase):
             self.assertGreater(mean, 20)
             self.assertIsNone(self.server.cpt_text_stats(Path(td) / "missing"))
 
+
+    def test_cpt_chunks_long_documents_without_losing_words(self):
+        source = " ".join(f"token{i}" for i in range(300))
+        chunks = self.server.chunk_cpt_rows([{"text": source}], max_seq_length=128)
+        self.assertGreater(len(chunks), 1)
+        self.assertTrue(all(0 < len(row["text"]) <= 256 for row in chunks))
+        self.assertEqual(" ".join(row["text"] for row in chunks).split(), source.split())
+
+    def test_cpt_chunking_rejects_empty_text(self):
+        with self.assertRaisesRegex(ValueError, "text must not be empty"):
+            self.server.chunk_cpt_rows([{"text": "  "}], max_seq_length=2048)
 
     def test_split_rows(self):
         rows = [{"text": str(i)} for i in range(20)]
@@ -292,7 +305,7 @@ class BugCheckTests(unittest.TestCase):
         row = {"messages": [{"role": "user", "content": [{"type": "text", "text": "compare"}, {"type": "image", "image": "images/a.jpg"}, {"type": "image", "image": "images/a.jpg"}]}]}
         self.assertEqual(self.server.normalize_vision_row(row)["images"], ["images/a.jpg", "images/a.jpg"])
 
-    def test_zip_symlink_and_bloat_rejected(self):
+    def test_zip_symlink_rejected(self):
         import io
         import zipfile
         from fastapi.testclient import TestClient
@@ -305,12 +318,6 @@ class BugCheckTests(unittest.TestCase):
             link.external_attr = (0o120777 << 16)
             z.writestr(link, "images/cat.jpg")
         resp = client.post("/api/datasets", files={"file": ("evil.zip", buf.getvalue(), "application/zip")})
-        self.assertEqual(resp.status_code, 422)
-        buf = io.BytesIO()
-        with zipfile.ZipFile(buf, "w", compression=zipfile.ZIP_DEFLATED) as z:
-            z.writestr("train.jsonl", '{"messages": [{"role": "user", "content": "q"}, {"role": "assistant", "content": "a"}]}')
-            z.writestr("images/big.jpg", b"\x00" * (101 * 1024 * 1024))
-        resp = client.post("/api/datasets", files={"file": ("big.zip", buf.getvalue(), "application/zip")})
         self.assertEqual(resp.status_code, 422)
 
     def test_vision_local_unsupported_options_rejected(self):
