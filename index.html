@@ -461,6 +461,8 @@ function applyRemoteSettings(){$("remoteKind").value=sessionStorage.getItem("for
  if(["mlx","transformers","ollama","openai_compatible"].includes(runtime))$("chatRuntime").value=runtime;
  if(model){$("baseModel").value=model;$("trainModel").value=model;$("chatModel").value=model;$("exportModel").value=model;$("remoteModel").value=model;}
  if(endpoint)$("remoteEndpoint").value=endpoint;
+ const sshHost=String(profile.ssh_host||"").trim();
+ if(sshHost&&$("sshHost"))$("sshHost").value=sshHost;
  if(REMOTE.has(runtime)){
   $("remoteKind").value=runtime;
   try{sessionStorage.setItem("forge.kind",runtime);if(endpoint)sessionStorage.setItem("forge.endpoint",endpoint);if(model)sessionStorage.setItem("forge.model",model)}catch{/* Keep the current session functional when storage is unavailable. */}
