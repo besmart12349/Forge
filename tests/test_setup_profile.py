@@ -45,6 +45,10 @@ class ProfileTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 sp.save_profile(bad, None, self.path)
 
+    def test_legacy_openai_compatible_profile_defaults_choice(self):
+        saved = sp.save_profile({"runtime": "openai_compatible", "endpoint": "https://api.example.com/v1"}, None, self.path)
+        self.assertEqual(saved["runtime_choice"], "openai_compatible")
+
     def test_runtime_choice_roundtrip(self):
         saved = sp.save_profile({"runtime": "openai_compatible", "runtime_choice": "cloud_endpoint",
                                  "endpoint": "https://inference.example.com/v1", "model": "demo-model"}, None, self.path)
