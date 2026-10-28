@@ -400,6 +400,23 @@ class MultiDatasetTests(unittest.TestCase):
             self.assertEqual((out / "images" / "cat.jpg").read_bytes(), b"one")
             self.assertEqual((out / "images" / "cat-1.jpg").read_bytes(), b"two")
 
+    def test_unicode_line_separator_row_uploads_and_trains(self):
+        # Regression test for the MasterCode/giant upload failure: rows with
+        # a literal U+2028 inside a string are valid JSON, but the old
+        # upload and train paths used str.splitlines(), which splits on
+        # U+2028 and shredded the row into an unterminated string.
+        from fastapi.testclient import TestClient
+        client = TestClient(self.server.app)
+        row = json.dumps({"messages": [{"role": "user", "content": "q"}, {"role": "assistant", "content": "line one line two"}]}, ensure_ascii=False)
+        self.assertIn(" ", row)
+        did = self._upload(client, "sep.jsonl", (row + "\n").encode("utf-8"))
+        try:
+            resp = client.post("/api/train", json={"model": "mlx-community/Qwen2.5-1.5B-Instruct-4bit", "dataset_id": did})
+            self.assertEqual(resp.status_code, 503, resp.text)
+        finally:
+            import shutil
+            shutil.rmtree(Path(self.server.DATASETS) / did, ignore_errors=True)
+
     def test_streaming_upload_bad_row_rolls_back(self):
         from fastapi.testclient import TestClient
         client = TestClient(self.server.app)

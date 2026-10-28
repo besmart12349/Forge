@@ -249,7 +249,7 @@ def dataset_format_for(dataset_dir: Path) -> str | None:
     train_file = dataset_dir / "train.jsonl"
     if train_file.exists():
         try:
-            rows = [json.loads(line) for line in train_file.read_text(encoding="utf-8").splitlines() if line.strip()]
+            rows = [json.loads(line) for line in train_file.read_text(encoding="utf-8").split("\n") if line.strip()]
             return validate_rows(rows)[0]
         except Exception:
             return None
@@ -262,7 +262,7 @@ def think_stats_for(dataset_dir: Path) -> dict[str, int]:
     if not train_file.exists():
         return {"think_rows": 0, "think_blocks": 0, "unclosed_think": 0}
     try:
-        rows = [json.loads(line) for line in train_file.read_text(encoding="utf-8").splitlines() if line.strip()]
+        rows = [json.loads(line) for line in train_file.read_text(encoding="utf-8").split("\n") if line.strip()]
     except Exception:
         return {"think_rows": 0, "think_blocks": 0, "unclosed_think": 0}
     return think_stats(rows)
@@ -274,7 +274,7 @@ def vision_stats_for(dataset_dir: Path) -> dict[str, int]:
     if not train_file.exists():
         return {"vision_rows": 0, "image_refs": 0, "url_images": 0, "local_images": 0}
     try:
-        rows = [json.loads(line) for line in train_file.read_text(encoding="utf-8").splitlines() if line.strip()]
+        rows = [json.loads(line) for line in train_file.read_text(encoding="utf-8").split("\n") if line.strip()]
     except Exception:
         return {"vision_rows": 0, "image_refs": 0, "url_images": 0, "local_images": 0}
     return vision_stats(rows)
@@ -491,7 +491,7 @@ def cpt_text_stats(dataset_dir: Path) -> tuple[int, float] | None:
         return None
     lengths = []
     try:
-        for line in train_file.read_text(encoding="utf-8").splitlines():
+        for line in train_file.read_text(encoding="utf-8").split("\n"):
             if not line.strip():
                 continue
             row = json.loads(line)
@@ -1364,7 +1364,7 @@ def train(body: TrainRequest) -> dict[str, Any]:
         try:
             source_rows: list[dict[str, Any]] = []
             for d in dataset_dirs:
-                source_rows += [json.loads(line) for line in (d / "train.jsonl").read_text(encoding="utf-8").splitlines() if line.strip()]
+                source_rows += [json.loads(line) for line in (d / "train.jsonl").read_text(encoding="utf-8").split("\n") if line.strip()]
             cpt_rows = chunk_cpt_rows(source_rows, body.max_seq_length or 2048)
         except (ValueError, json.JSONDecodeError) as exc:
             raise HTTPException(400, "Could not prepare CPT text: " + str(exc)) from exc
@@ -1379,7 +1379,7 @@ def train(body: TrainRequest) -> dict[str, Any]:
             if is_vision:
                 pairs: list[tuple[dict[str, Any], Path]] = []
                 for d in dataset_dirs:
-                    for line in (d / "train.jsonl").read_text(encoding="utf-8").splitlines():
+                    for line in (d / "train.jsonl").read_text(encoding="utf-8").split("\n"):
                         if line.strip():
                             pairs.append((json.loads(line), d))
                 vision_state: dict[str, Any] = {"resolved": {}, "used_names": set()}
@@ -1391,7 +1391,7 @@ def train(body: TrainRequest) -> dict[str, Any]:
                 else:
                     train_examples, _ = prepare_vision_data_pairs(pairs, data_dir, "train.jsonl", vision_state)
             else:
-                combined_rows = cpt_rows if cpt_rows is not None else [json.loads(line) for d in dataset_dirs for line in (d / "train.jsonl").read_text(encoding="utf-8").splitlines() if line.strip()]
+                combined_rows = cpt_rows if cpt_rows is not None else [json.loads(line) for d in dataset_dirs for line in (d / "train.jsonl").read_text(encoding="utf-8").split("\n") if line.strip()]
                 if body.validation_fraction > 0:
                     train_rows, valid_rows = split_rows(combined_rows, body.validation_fraction, body.seed)
                     with (data_dir / "train.jsonl").open("w", encoding="utf-8") as out:
@@ -1410,7 +1410,7 @@ def train(body: TrainRequest) -> dict[str, Any]:
             raise HTTPException(400, str(exc)) from exc
     elif body.validation_fraction > 0:
         try:
-            rows = cpt_rows if cpt_rows is not None else [json.loads(line) for line in (dataset_dir / "train.jsonl").read_text(encoding="utf-8").splitlines() if line.strip()]
+            rows = cpt_rows if cpt_rows is not None else [json.loads(line) for line in (dataset_dir / "train.jsonl").read_text(encoding="utf-8").split("\n") if line.strip()]
             train_rows, valid_rows = split_rows(rows, body.validation_fraction, body.seed)
         except ValueError as exc:
             raise HTTPException(400, str(exc)) from exc
@@ -1444,7 +1444,7 @@ def train(body: TrainRequest) -> dict[str, Any]:
         # normalized to messages + images, and images are copied in, so
         # the shared dataset folder is never rewritten.
         try:
-            all_rows = [json.loads(line) for line in (dataset_dir / "train.jsonl").read_text(encoding="utf-8").splitlines() if line.strip()]
+            all_rows = [json.loads(line) for line in (dataset_dir / "train.jsonl").read_text(encoding="utf-8").split("\n") if line.strip()]
             data_dir = run_dir / "data"
             train_examples, _ = prepare_vision_data(all_rows, dataset_dir, data_dir, "train.jsonl")
         except ValueError as exc:

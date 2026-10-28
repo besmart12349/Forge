@@ -24,7 +24,7 @@ p.add_argument("--vision", action="store_true", help="Vision-language training: 
 a = p.parse_args()
 if not torch.cuda.is_available():
     raise SystemExit("No CUDA GPU is visible on this remote worker.")
-rows = [json.loads(line) for line in pathlib.Path(a.data).read_text(encoding="utf-8").splitlines() if line.strip()]
+rows = [json.loads(line) for line in pathlib.Path(a.data).read_text(encoding="utf-8").split("\n") if line.strip()]
 if a.vision:
     # Vision-language training (Qwen2-VL / Qwen2.5-VL style via Transformers).
     # Rows are Forge-normalized: messages (text only) plus an images list of
