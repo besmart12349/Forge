@@ -33,7 +33,7 @@ if ! .venv/bin/python -c 'import fastapi, uvicorn, multipart, psutil, datasets, 
   .venv/bin/python -m pip install -r requirements.txt || fail "Dependency installation failed. See the messages above."
 fi
 
-.venv/bin/python -m uvicorn server:app --app-dir . --host 127.0.0.1 --port 8765 &
+.venv/bin/python -m uvicorn forge_app:app --app-dir . --host 127.0.0.1 --port 8765 &
 server_pid=$!
 trap 'kill "$server_pid" 2>/dev/null' EXIT INT TERM
 
