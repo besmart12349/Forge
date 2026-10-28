@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Forge local web harness. Model files and jobs stay on this machine."""
 from __future__ import annotations
-import csv, importlib.util, json, os, platform, re, shlex, shutil, signal, subprocess, sys, threading, time, uuid, urllib.error, urllib.parse, urllib.request, io, zipfile, tempfile
+import csv, importlib.util, json, os, platform, re, select, shlex, shutil, signal, subprocess, sys, tarfile, tempfile, threading, time, uuid, urllib.error, urllib.parse, urllib.request, io, zipfile
 from collections import deque
 from pathlib import Path
 from typing import Any
@@ -286,7 +286,16 @@ def normalize_vision_row(row: dict[str, Any]) -> dict[str, Any]:
     in user turns become the row's images, and user content becomes its
     text blocks joined. Non-vision rows pass through unchanged.
     """
-    refs = row_images(row)
+    # Order matters, duplicates included: if a row references the same
+    # image twice, the trainer's image list must still have two entries,
+    # or its image placeholders no longer line up with the messages.
+    refs: list[str] = []
+    if isinstance(row.get("images"), list):
+        refs.extend(ref for ref in row["images"] if isinstance(ref, str))
+    if isinstance(row.get("messages"), list):
+        for message in row["messages"]:
+            if isinstance(message, dict):
+                refs.extend(message_images(message))
     if not refs:
         return row
     messages = []
@@ -312,7 +321,23 @@ def prepare_vision_data(rows: list[dict[str, Any]], dataset_dir: Path, out_dir: 
     images_dir = out_dir / "images"
     images_dir.mkdir(parents=True, exist_ok=True)
     resolved: dict[str, str] = {}
+    used_names: set[str] = set()
     images_count = 0
+
+    def unique_name(name: str) -> str:
+        # Two different folders can hold the same basename (images/a/cat.jpg
+        # and images/b/cat.jpg). Flattening to basename alone would make the
+        # second overwrite the first and train on the wrong image.
+        if name not in used_names:
+            used_names.add(name)
+            return name
+        stem, suffix = Path(name).stem, Path(name).suffix
+        n = 1
+        while f"{stem}-{n}{suffix}" in used_names:
+            n += 1
+        unique = f"{stem}-{n}{suffix}"
+        used_names.add(unique)
+        return unique
     out_rows: list[dict[str, Any]] = []
     for row in rows:
         normalized = normalize_vision_row(row)
@@ -325,7 +350,7 @@ def prepare_vision_data(rows: list[dict[str, Any]], dataset_dir: Path, out_dir: 
                 name = Path(urllib.parse.urlparse(ref).path).name or ("image-" + str(images_count))
                 if Path(name).suffix.lower() not in IMAGE_EXTS:
                     raise ValueError("Image URL has an unsupported extension: " + ref)
-                target = images_dir / name
+                target = images_dir / unique_name(name)
                 try:
                     req = urllib.request.Request(ref, headers={"User-Agent": "Forge/1.0"})
                     with urllib.request.urlopen(req, timeout=30) as response:
@@ -345,7 +370,7 @@ def prepare_vision_data(rows: list[dict[str, Any]], dataset_dir: Path, out_dir: 
                     raise ValueError("Image path escapes the dataset folder: " + ref)
                 if not candidate.exists() or candidate.suffix.lower() not in IMAGE_EXTS:
                     raise ValueError("Image not found in the dataset folder, or unsupported type: " + ref)
-                target = images_dir / candidate.name
+                target = images_dir / unique_name(candidate.name)
                 if candidate != target:
                     shutil.copyfile(candidate, target)
             resolved[ref] = "images/" + target.name
@@ -606,7 +631,7 @@ def start_remote_job(job_id: str, body: Any, data_dir: Path, run_dir: Path, adap
             vision_images = data_dir / "images"
             if vision_images.exists():
                 # Vision data travels as a tarball so images land next to train.jsonl on the worker.
-                with __import__("tarfile").open(run_dir / "images.tar.gz", "w:gz") as tar:
+                with tarfile.open(run_dir / "images.tar.gz", "w:gz") as tar:
                     tar.add(vision_images, arcname="images")
                 code = run(["scp", *ssh_opts, str(run_dir / "images.tar.gz"), host + ":" + remote_job + "/"], "Uploading training images")
                 if code:
@@ -946,9 +971,16 @@ async def upload_dataset(file: UploadFile = File(...)) -> dict[str, Any]:
         # Zip-slip protection: no absolute paths, no parent traversal, no symlinks.
         try:
             with zipfile.ZipFile(io.BytesIO(raw)) as archive:
-                names = [info.filename for info in archive.infolist() if not info.is_dir()]
-                if any(info.is_symlink() if hasattr(info, "is_symlink") else False for info in archive.infolist()):
+                # ZipInfo has no is_symlink method, so the old check never
+                # ran. Symlinks live in the unix file-type bits of
+                # external_attr; a bundle that extracts one could point
+                # outside the dataset folder. Also cap uncompressed size:
+                # a small ZIP can expand far past the 100 MB upload limit.
+                if sum(info.file_size for info in archive.infolist()) > MAX_UPLOAD:
+                    raise ValueError("ZIP bundle expands past the 100 MB upload limit.")
+                if any((info.external_attr >> 16) & 0o170000 == 0o120000 for info in archive.infolist()):
                     raise ValueError("ZIP bundles must not contain symlinks.")
+                names = [info.filename for info in archive.infolist() if not info.is_dir()]
                 jsonl_names = sorted(name for name in names if name.lower().endswith(".jsonl"))
                 if not jsonl_names:
                     raise ValueError("ZIP bundle needs a .jsonl file (train.jsonl).")
@@ -1069,6 +1101,22 @@ def train(body: TrainRequest) -> dict[str, Any]:
         raise HTTPException(400, "Vision datasets need SFT, not CPT: CPT trains on raw text with no image turns.")
     if is_vision and body.compute_target == "local" and body.fine_tune_type != "lora":
         raise HTTPException(400, "Vision training on MLX uses LoRA in Forge.")
+    if is_vision and body.compute_target == "local":
+        # The mlx-vlm command Forge builds does not take these options, so
+        # accepting them would silently ignore a setting the user chose.
+        unsupported = []
+        if body.resume_run_id:
+            unsupported.append("resume from a checkpoint")
+        if body.save_every:
+            unsupported.append("save every N steps")
+        if body.seed is not None:
+            unsupported.append("seed")
+        if body.num_layers is not None:
+            unsupported.append("layer count")
+        if body.grad_checkpoint:
+            unsupported.append("gradient checkpointing")
+        if unsupported:
+            raise HTTPException(400, "Vision training on MLX does not support " + ", ".join(unsupported) + " in Forge yet; unset them or train on remote CUDA.")
     if body.training_mode == "cpt":
         stats = cpt_text_stats(dataset_dir)
         if stats is not None and stats[1] < 100:
@@ -1507,11 +1555,30 @@ def chat_stream(body: ChatRequest) -> StreamingResponse:
                 request_data = {"runtime": body.runtime, "model": body.model, "message": body.message, "system": body.system, "image": body.image, "adapter_path": str(adapter) if adapter else None, "max_tokens": body.max_tokens, "temperature": body.temperature, "top_p": body.top_p, "repetition_penalty": body.repetition_penalty}
                 # Read the helper's stdout line by line so tokens reach
                 # the browser as they are generated, not after the run ends.
-                proc = subprocess.Popen([sys.executable, str(ROOT / "local_chat_stream.py")], stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+                # stderr goes to a temp file, not a pipe: a pipe that is
+                # never drained blocks the helper once it fills (64 KB),
+                # which would hang the stream. stdout is read with a
+                # deadline, because a plain for-loop over stdout has no
+                # timeout at all and a hung helper would never reach wait.
+                err_file = tempfile.TemporaryFile(mode="w+")
+                proc = subprocess.Popen([sys.executable, str(ROOT / "local_chat_stream.py")], stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=err_file, text=True)
                 try:
                     proc.stdin.write(json.dumps(request_data))
                     proc.stdin.close()
-                    for line in proc.stdout:
+                    deadline = time.monotonic() + 900
+                    while True:
+                        remaining = deadline - time.monotonic()
+                        if remaining <= 0:
+                            proc.kill()
+                            raise HTTPException(504, "Inference timed out after 15 minutes.")
+                        ready, _, _ = select.select([proc.stdout], [], [], min(remaining, 5))
+                        if not ready:
+                            if proc.poll() is not None:
+                                break
+                            continue
+                        line = proc.stdout.readline()
+                        if not line:
+                            break
                         try:
                             chunk = json.loads(line)
                         except Exception:
@@ -1519,13 +1586,16 @@ def chat_stream(body: ChatRequest) -> StreamingResponse:
                         if chunk.get("delta"):
                             full += chunk["delta"]
                             yield "data: " + json.dumps({"delta": chunk["delta"]}, ensure_ascii=False) + "\n\n"
-                    proc.wait(timeout=900)
+                    proc.wait(timeout=30)
                 except subprocess.TimeoutExpired:
                     proc.kill()
                     raise HTTPException(504, "Inference timed out after 15 minutes.")
+                finally:
+                    err_file.seek(0)
+                    err_text = err_file.read()
+                    err_file.close()
                 if proc.returncode:
-                    err = proc.stderr.read() if proc.stderr else ""
-                    raise HTTPException(502, tail_error(err))
+                    raise HTTPException(502, tail_error(err_text))
         except HTTPException as exc:
             yield "data: " + json.dumps({"error": exc.detail}, ensure_ascii=False) + "\n\n"
             return
