@@ -166,6 +166,19 @@ def clean_profile(raw: dict[str, Any]) -> dict[str, Any]:
         endpoint = validate_endpoint(endpoint)
     elif runtime == "openai_compatible":
         raise ValueError("The OpenAI-compatible runtime needs an endpoint URL.")
+    runtime_choice = text("runtime_choice", 40) or runtime
+    choice_runtime = {
+        "mlx": "mlx",
+        "transformers": "transformers",
+        "ollama": "ollama",
+        "llamacpp": "openai_compatible",
+        "lmstudio": "openai_compatible",
+        "cloud_endpoint": "openai_compatible",
+    }
+    if runtime_choice not in choice_runtime:
+        raise ValueError("Choose a supported runtime option.")
+    if choice_runtime[runtime_choice] != runtime:
+        raise ValueError("The selected runtime option does not match the runtime configuration.")
     email = text("email", 200)
     if email and not re.fullmatch(r"[^@\s]+@[^@\s]+\.[^@\s]+", email):
         raise ValueError("Email address looks invalid.")
@@ -174,7 +187,7 @@ def clean_profile(raw: dict[str, Any]) -> dict[str, Any]:
         raise ValueError("SSH host looks invalid.")
     return {
         "display_name": text("display_name", 80), "email": email, "hf_username": text("hf_username", 80),
-        "runtime": runtime, "runtime_choice": text("runtime_choice", 40), "endpoint": endpoint or None,
+        "runtime": runtime, "runtime_choice": runtime_choice, "endpoint": endpoint or None,
         "model": text("model", 240), "ssh_host": ssh_host,
     }
 
