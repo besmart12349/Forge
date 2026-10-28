@@ -40,9 +40,24 @@ class ProfileTests(unittest.TestCase):
 
     def test_rejects_bad_input(self):
         for bad in ({"runtime": "bogus"}, {"runtime": "openai_compatible"}, {"runtime": "mlx", "email": "nope"},
-                    {"runtime": "openai_compatible", "endpoint": "ftp://x"}, {"runtime": "mlx", "ssh_host": "a b"}):
+                    {"runtime": "openai_compatible", "endpoint": "ftp://x"}, {"runtime": "mlx", "ssh_host": "a b"},
+                    {"runtime": "mlx", "runtime_choice": "cloud_endpoint"}, {"runtime": "ollama", "runtime_choice": "unknown"}):
             with self.assertRaises(ValueError):
                 sp.save_profile(bad, None, self.path)
+
+    def test_runtime_choice_roundtrip(self):
+        saved = sp.save_profile({"runtime": "openai_compatible", "runtime_choice": "cloud_endpoint",
+                                 "endpoint": "https://inference.example.com/v1", "model": "demo-model"}, None, self.path)
+        self.assertEqual(saved["runtime_choice"], "cloud_endpoint")
+        self.assertEqual(sp.load_profile(self.path)["endpoint"], "https://inference.example.com/v1")
+
+    def test_profile_persistence_excludes_api_keys_and_keeps_preferences(self):
+        sp.save_profile({"runtime": "mlx", "display_name": "Ada", "api_key": "secret-value",
+                         "hf_token": "token-value", "model": "mlx-community/model"}, None, self.path)
+        content = self.path.read_text()
+        self.assertNotIn("secret-value", content)
+        self.assertNotIn("token-value", content)
+        self.assertIn("mlx-community/model", content)
 
     def test_missing_or_corrupt_is_not_completed(self):
         self.assertIsNone(sp.load_profile(self.path))
