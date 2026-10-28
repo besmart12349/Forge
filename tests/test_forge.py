@@ -73,6 +73,38 @@ class ServerTests(unittest.TestCase):
         self.assertIsNone(re.fullmatch(pattern, "-oProxyCommand"))
         self.assertIsNone(re.fullmatch(pattern, "-J"))
 
+
+    def test_cpt_validation(self):
+        v = self.server.validate_training_mode
+        self.assertIsNone(v("sft", "chat", "local", "lora", 0.0001))
+        self.assertIsNone(v("cpt", "text", "local", "lora", 0.0001))
+        self.assertIsNone(v("cpt", "text", "local", "full", 0.00005))
+        self.assertIsNotNone(v("cpt", "chat", "local", "lora", 0.0001))
+        self.assertIsNotNone(v("cpt", "text", "ssh_cuda", "lora", 0.0001))
+        self.assertIsNotNone(v("cpt", "text", "local", "full", 0.0001))
+        self.assertIsNotNone(v("bogus", "text", "local", "lora", 0.0001))
+
+    def test_train_request_cpt_fields(self):
+        req = self.server.TrainRequest(model="mlx-community/Qwen2.5-1.5B-4bit",
+                                       dataset_id="abc123",
+                                       training_mode="cpt", max_seq_length=2048)
+        self.assertEqual(req.training_mode, "cpt")
+        self.assertEqual(req.max_seq_length, 2048)
+        default = self.server.TrainRequest(model="ml", dataset_id="abc123")
+        self.assertEqual(default.training_mode, "sft")
+        self.assertIsNone(default.max_seq_length)
+
+
+    def test_cpt_text_stats(self):
+        import tempfile
+        with tempfile.TemporaryDirectory() as td:
+            d = Path(td)
+            (d / "train.jsonl").write_text('{"text": "hello world, a longer document for pretraining"}\n{"text": "short"}\n')
+            count, mean = self.server.cpt_text_stats(d)
+            self.assertEqual(count, 2)
+            self.assertGreater(mean, 20)
+            self.assertIsNone(self.server.cpt_text_stats(Path(td) / "missing"))
+
     def test_now_includes_date(self):
         self.assertRegex(self.server.now(), r"\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}")
 

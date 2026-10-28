@@ -62,6 +62,70 @@ def validate_rows(rows: list[dict[str, Any]]) -> tuple[str, list[str]]:
         return "text", ["text"]
     raise ValueError("Expected JSONL with messages, prompt + completion, or text fields.")
 
+def validate_training_mode(training_mode: str, dataset_format: str | None,
+                             compute_target: str, fine_tune_type: str,
+                             learning_rate: float) -> str | None:
+    """Validate a Forge training mode. Returns an error string, or None if ok.
+
+    CPT (continued pretraining) is loss on raw text, not instruction tuning:
+    it teaches a base model a new domain, code style, or vocabulary before
+    SFT. It therefore requires a text dataset and local MLX in Forge, and a
+    full fine-tune at a high learning rate is rejected because it is the
+    fastest way to catastrophically forget the base model.
+    """
+    if training_mode not in {"sft", "cpt"}:
+        return "Choose SFT or CPT training mode."
+    if training_mode != "cpt":
+        return None
+    if dataset_format != "text":
+        return ("CPT requires a text dataset (JSONL with a text field, or TXT). "
+                "Chat and prompt/completion datasets are for SFT.")
+    if compute_target != "local":
+        return "CPT is local MLX only in Forge. Remote CUDA training is SFT LoRA only."
+    if fine_tune_type == "full" and learning_rate > 0.00005:
+        return ("CPT full fine-tuning needs a low learning rate (at most 0.00005) "
+                "to avoid catastrophic forgetting. Use a lower rate, or LoRA/DoRA.")
+    return None
+
+
+def dataset_format_for(dataset_dir: Path) -> str | None:
+    meta = dataset_dir / "dataset.json"
+    if meta.exists():
+        try:
+            return json.loads(meta.read_text(encoding="utf-8")).get("format")
+        except Exception:
+            return None
+    train_file = dataset_dir / "train.jsonl"
+    if train_file.exists():
+        try:
+            rows = [json.loads(line) for line in train_file.read_text(encoding="utf-8").splitlines() if line.strip()]
+            return validate_rows(rows)[0]
+        except Exception:
+            return None
+    return None
+
+
+def cpt_text_stats(dataset_dir: Path) -> tuple[int, float] | None:
+    """Return (row count, mean text length) for a text dataset, or None."""
+    train_file = dataset_dir / "train.jsonl"
+    if not train_file.exists():
+        return None
+    lengths = []
+    try:
+        for line in train_file.read_text(encoding="utf-8").splitlines():
+            if not line.strip():
+                continue
+            row = json.loads(line)
+            text = row.get("text")
+            if isinstance(text, str):
+                lengths.append(len(text))
+    except Exception:
+        return None
+    if not lengths:
+        return None
+    return len(lengths), sum(lengths) / len(lengths)
+
+
 def metal_status() -> tuple[bool, str]:
     if platform.system() != "Darwin" or platform.machine() != "arm64":
         return False, "Local MLX training requires Apple silicon macOS."
@@ -281,6 +345,8 @@ class TrainRequest(BaseModel):
     learning_rate: float = Field(default=0.0001, gt=0, le=1)
     batch_size: int = Field(default=2, ge=1, le=128)
     fine_tune_type: str = "lora"
+    training_mode: str = "sft"
+    max_seq_length: int | None = Field(default=None, ge=128, le=16384)
     resume_run_id: str | None = None
     compute_target: str = "local"
     ssh_host: str | None = None
@@ -588,6 +654,17 @@ def train(body: TrainRequest) -> dict[str, Any]:
         raise HTTPException(404, "Upload a valid training dataset first.")
     if body.fine_tune_type not in {"lora", "dora", "full"}:
         raise HTTPException(400, "Choose LoRA, DoRA, or full fine-tuning.")
+    cpt_error = validate_training_mode(body.training_mode, dataset_format_for(dataset_dir),
+                                        body.compute_target, body.fine_tune_type, body.learning_rate)
+    if cpt_error:
+        raise HTTPException(400, cpt_error)
+    if body.training_mode == "cpt":
+        stats = cpt_text_stats(dataset_dir)
+        if stats is not None and stats[1] < 100:
+            raise HTTPException(400,
+                f"CPT text rows average only {stats[1]:.0f} characters. "
+                "CPT needs long documents, not line fragments: upload JSONL with "
+                "one document per text row, not a line-split TXT file.")
     if body.compute_target not in {"local", "ssh_cuda"}:
         raise HTTPException(400, "Choose local MLX or remote SSH GPU compute.")
     if body.compute_target == "local":
@@ -624,9 +701,21 @@ def train(body: TrainRequest) -> dict[str, Any]:
     adapter_dir = run_dir / "adapters"
     run_dir.mkdir(parents=True)
     command = [sys.executable, "-m", "mlx_lm", "lora", "--model", body.model, "--train", "--data", str(dataset_dir), "--iters", str(body.iterations), "--learning-rate", str(body.learning_rate), "--batch-size", str(body.batch_size), "--fine-tune-type", body.fine_tune_type, "--adapter-path", str(adapter_dir), "--steps-per-report", "10"]
+    if body.training_mode == "cpt":
+        # Text rows are trained with loss on the full sequence (no chat
+        # template, no prompt masking). Do NOT pass --mask-prompt here: it
+        # would restrict loss to a "response" that CPT text rows do not have.
+        # A longer context is the CPT default.
+        command += ["--max-seq-length", str(body.max_seq_length or 2048)]
+        if body.fine_tune_type == "full":
+            # Full fine-tuning on a 24 GB Mac is the memory-critical case;
+            # gradient checkpointing trades compute for activation memory.
+            command += ["--grad-checkpoint"]
+    elif body.max_seq_length:
+        command += ["--max-seq-length", str(body.max_seq_length)]
     if body.resume_run_id and body.compute_target == "local":
         command += ["--resume-adapter-file", str(resume_file)]
-    meta = {"id": run_id, "model": body.model, "dataset_id": dataset_id, "iterations": body.iterations, "learning_rate": body.learning_rate, "batch_size": body.batch_size, "fine_tune_type": body.fine_tune_type, "adapter_path": str(adapter_dir), "compute_target": body.compute_target, "status": "queued", "created_at": now()}
+    meta = {"id": run_id, "model": body.model, "dataset_id": dataset_id, "iterations": body.iterations, "learning_rate": body.learning_rate, "batch_size": body.batch_size, "fine_tune_type": body.fine_tune_type, "training_mode": body.training_mode, "max_seq_length": body.max_seq_length or (2048 if body.training_mode == "cpt" else None), "adapter_path": str(adapter_dir), "compute_target": body.compute_target, "status": "queued", "created_at": now()}
     (run_dir / "run.json").write_text(json.dumps(meta, indent=2), encoding="utf-8")
     with LOCK:
         JOBS[run_id] = {**meta, "kind": "training", "status": "queued", "progress": 0, "step": 0, "loss": None, "logs": []}
