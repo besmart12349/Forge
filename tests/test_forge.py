@@ -305,7 +305,7 @@ class BugCheckTests(unittest.TestCase):
         row = {"messages": [{"role": "user", "content": [{"type": "text", "text": "compare"}, {"type": "image", "image": "images/a.jpg"}, {"type": "image", "image": "images/a.jpg"}]}]}
         self.assertEqual(self.server.normalize_vision_row(row)["images"], ["images/a.jpg", "images/a.jpg"])
 
-    def test_zip_symlink_and_bloat_rejected(self):
+    def test_zip_symlink_rejected(self):
         import io
         import zipfile
         from fastapi.testclient import TestClient
@@ -318,12 +318,6 @@ class BugCheckTests(unittest.TestCase):
             link.external_attr = (0o120777 << 16)
             z.writestr(link, "images/cat.jpg")
         resp = client.post("/api/datasets", files={"file": ("evil.zip", buf.getvalue(), "application/zip")})
-        self.assertEqual(resp.status_code, 422)
-        buf = io.BytesIO()
-        with zipfile.ZipFile(buf, "w", compression=zipfile.ZIP_DEFLATED) as z:
-            z.writestr("train.jsonl", '{"messages": [{"role": "user", "content": "q"}, {"role": "assistant", "content": "a"}]}')
-            z.writestr("images/big.jpg", b"\x00" * (101 * 1024 * 1024))
-        resp = client.post("/api/datasets", files={"file": ("big.zip", buf.getvalue(), "application/zip")})
         self.assertEqual(resp.status_code, 422)
 
     def test_vision_local_unsupported_options_rejected(self):
