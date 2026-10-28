@@ -3,6 +3,7 @@
 Run from the project root:  python3 -m unittest discover -s tests -v
 """
 import importlib.util
+import json
 import sys
 import unittest
 from pathlib import Path
@@ -187,6 +188,80 @@ class ServerTests(unittest.TestCase):
         self.assertFalse(default.reasoning_training)
         req = self.server.TrainRequest(model="ml", dataset_id="abc123", reasoning_training=True)
         self.assertTrue(req.reasoning_training)
+
+
+class VisionTests(unittest.TestCase):
+    """Vision dataset helpers, validation, and data preparation."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.server = load("server")
+        cls.engines = load("engines")
+
+    def test_message_blocks(self):
+        s = self.server
+        msg = {"role": "user", "content": [{"type": "text", "text": "What is this?"},
+                                             {"type": "image_url", "image_url": {"url": "images/cat.jpg"}}]}
+        self.assertEqual(s.message_text(msg), "What is this?")
+        self.assertEqual(s.message_images(msg), ["images/cat.jpg"])
+        self.assertEqual(s.row_images({"images": ["a.png"], "messages": [msg]}), ["a.png", "images/cat.jpg"])
+
+    def test_vision_stats(self):
+        rows = [
+            {"messages": [{"role": "user", "content": [{"type": "text", "text": "q"}, {"type": "image", "image": "images/a.jpg"}]}, {"role": "assistant", "content": "a cat"}]},
+            {"messages": [{"role": "user", "content": "plain"}, {"role": "assistant", "content": "ok"}]},
+        ]
+        stats = self.server.vision_stats(rows)
+        self.assertEqual(stats, {"vision_rows": 1, "image_refs": 1, "url_images": 0, "local_images": 1})
+
+    def test_vision_rows_validate(self):
+        kind, _ = self.server.validate_rows([{"messages": [
+            {"role": "user", "content": [{"type": "text", "text": "q"}, {"type": "image_url", "image_url": {"url": "https://example.com/cat.jpg"}}]},
+            {"role": "assistant", "content": "a cat"}]}])
+        self.assertEqual(kind, "chat")
+        with self.assertRaises(ValueError):
+            self.server.validate_rows([{"messages": [{"role": "user", "content": [{"type": "video", "url": "x.mp4"}]}]}])
+        with self.assertRaises(ValueError):
+            self.server.validate_rows([{"messages": [{"role": "assistant", "content": [{"type": "image", "image": "x.jpg"}]}]}])
+
+    def test_normalize_vision_row(self):
+        row = {"messages": [{"role": "user", "content": [{"type": "text", "text": "Describe"}, {"type": "image_url", "image_url": {"url": "images/cat.jpg"}}]},
+                            {"role": "assistant", "content": "A cat."}]}
+        out = self.server.normalize_vision_row(row)
+        self.assertEqual(out["messages"][0]["content"], "Describe")
+        self.assertEqual(out["images"], ["images/cat.jpg"])
+
+    def test_prepare_vision_data_local_and_rejections(self):
+        import tempfile
+        with tempfile.TemporaryDirectory() as td:
+            base = Path(td)
+            dataset = base / "dataset"
+            (dataset / "images").mkdir(parents=True)
+            (dataset / "images" / "cat.jpg").write_bytes(b"\xff\xd8\xff\xe0fake")
+            out = base / "run" / "data"
+            rows = [{"messages": [{"role": "user", "content": [{"type": "text", "text": "q"}, {"type": "image", "image": "images/cat.jpg"}]}, {"role": "assistant", "content": "a"}]}]
+            count, images = self.server.prepare_vision_data(rows, dataset, out, "train.jsonl")
+            self.assertEqual((count, images), (1, 1))
+            written = [json.loads(line) for line in (out / "train.jsonl").read_text().splitlines()]
+            self.assertEqual(written[0]["images"], ["images/cat.jpg"])
+            self.assertTrue((out / "images" / "cat.jpg").exists())
+            bad = [{"messages": [{"role": "user", "content": "q"}], "images": ["../escape.jpg"]}]
+            with self.assertRaises(ValueError):
+                self.server.prepare_vision_data(bad, dataset, out, "train.jsonl")
+            missing = [{"messages": [{"role": "user", "content": "q"}], "images": ["images/nope.jpg"]}]
+            with self.assertRaises(ValueError):
+                self.server.prepare_vision_data(missing, dataset, out, "train.jsonl")
+
+    def test_vision_chat_helpers(self):
+        e = self.engines
+        self.assertEqual(e.vision_user_content("hi", None), "hi")
+        self.assertEqual(e.vision_user_content("hi", "data:image/png;base64,AAA"),
+                         [{"type": "text", "text": "hi"}, {"type": "image_url", "image_url": {"url": "data:image/png;base64,AAA"}}])
+        self.assertEqual(e.ollama_image_b64("data:image/png;base64,AAA"), ["AAA"])
+        self.assertEqual(e.ollama_image_b64("https://example.com/cat.jpg"), [])
+        engine = e.OpenAICompatible("http://localhost:8000", "m")
+        msgs = engine._with_image([{"role": "user", "content": "hi"}], "data:image/png;base64,AAA")
+        self.assertEqual(msgs[0]["content"][1]["type"], "image_url")
 
 
 class EngineStreamTests(unittest.TestCase):

@@ -106,6 +106,28 @@ def ollama_stream_delta(line: str) -> str:
         return ""
 
 
+def vision_user_content(text: str, image: str | None) -> Any:
+    """User content for an OpenAI-style chat call, with an image block if given.
+
+    The image is a URL or a data URL (data:image/...;base64,...). Without
+    an image this returns the plain text, so text-only calls are unchanged.
+    """
+    if not image:
+        return text
+    return [{"type": "text", "text": text}, {"type": "image_url", "image_url": {"url": image}}]
+
+
+def ollama_image_b64(image: str | None) -> list[str]:
+    """Base64 payloads for Ollama's images field (data-URL prefix stripped)."""
+    if not image:
+        return []
+    if image.startswith("data:") and "," in image:
+        return [image.split(",", 1)[1]]
+    if image.startswith("http://") or image.startswith("https://"):
+        return []
+    return [image]
+
+
 class OpenAICompatible:
     name = "openai_compatible"
 
@@ -120,8 +142,8 @@ class OpenAICompatible:
         data = _request("GET", self.base + "/models", None, _auth(self.api_key), 15)
         return sorted(str(item["id"]) for item in data.get("data", []) if isinstance(item, dict) and "id" in item)
 
-    def generate(self, messages: list[dict[str, str]], *, max_tokens: int, temperature: float, top_p: float, repetition_penalty: float = 1.0) -> str:
-        payload: dict[str, Any] = {"model": self.model, "messages": messages, "max_tokens": max_tokens, "temperature": temperature, "top_p": top_p, "stream": False}
+    def generate(self, messages: list[dict[str, str]], *, max_tokens: int, temperature: float, top_p: float, repetition_penalty: float = 1.0, image: str | None = None) -> str:
+        payload: dict[str, Any] = {"model": self.model, "messages": self._with_image(messages, image), "max_tokens": max_tokens, "temperature": temperature, "top_p": top_p, "stream": False}
         if repetition_penalty != 1.0:
             payload["repetition_penalty"] = repetition_penalty
         data = _request("POST", self.base + "/chat/completions", payload, _auth(self.api_key), self.timeout)
@@ -130,9 +152,20 @@ class OpenAICompatible:
         except (KeyError, IndexError, TypeError) as exc:
             raise EngineError("The endpoint returned a response without a chat message.") from exc
 
-    def generate_stream(self, messages: list[dict[str, str]], *, max_tokens: int, temperature: float, top_p: float, repetition_penalty: float = 1.0):
+    @staticmethod
+    def _with_image(messages: list[dict[str, str]], image: str | None) -> list[dict[str, Any]]:
+        if not image:
+            return messages
+        copied = [dict(m) for m in messages]
+        for m in reversed(copied):
+            if m.get("role") == "user":
+                m["content"] = vision_user_content(str(m.get("content", "")), image)
+                break
+        return copied
+
+    def generate_stream(self, messages: list[dict[str, str]], *, max_tokens: int, temperature: float, top_p: float, repetition_penalty: float = 1.0, image: str | None = None):
         """Yield text deltas from the endpoint's native SSE stream."""
-        payload: dict[str, Any] = {"model": self.model, "messages": messages, "max_tokens": max_tokens, "temperature": temperature, "top_p": top_p, "stream": True}
+        payload: dict[str, Any] = {"model": self.model, "messages": self._with_image(messages, image), "max_tokens": max_tokens, "temperature": temperature, "top_p": top_p, "stream": True}
         if repetition_penalty != 1.0:
             payload["repetition_penalty"] = repetition_penalty
         req = urllib.request.Request(self.base + "/chat/completions", data=json.dumps(payload).encode("utf-8"),
@@ -164,10 +197,10 @@ class Ollama:
         data = _request("GET", self.base + "/api/tags", None, {}, 15)
         return sorted(str(item["name"]) for item in data.get("models", []) if isinstance(item, dict) and "name" in item)
 
-    def generate(self, messages: list[dict[str, str]], *, max_tokens: int, temperature: float, top_p: float, repetition_penalty: float = 1.0) -> str:
+    def generate(self, messages: list[dict[str, str]], *, max_tokens: int, temperature: float, top_p: float, repetition_penalty: float = 1.0, image: str | None = None) -> str:
         payload = {
             "model": self.model,
-            "messages": messages,
+            "messages": self._with_image(messages, image),
             "stream": False,
             "options": {"num_predict": max_tokens, "temperature": temperature, "top_p": top_p, "repeat_penalty": repetition_penalty},
         }
@@ -177,11 +210,25 @@ class Ollama:
         except (KeyError, TypeError) as exc:
             raise EngineError("Ollama returned a response without a chat message.") from exc
 
-    def generate_stream(self, messages: list[dict[str, str]], *, max_tokens: int, temperature: float, top_p: float, repetition_penalty: float = 1.0):
+    @staticmethod
+    def _with_image(messages: list[dict[str, str]], image: str | None) -> list[dict[str, Any]]:
+        if not image:
+            return messages
+        b64 = ollama_image_b64(image)
+        if not b64:
+            raise ValueError("Ollama needs an uploaded image file, not a URL, for vision chat.")
+        copied = [dict(m) for m in messages]
+        for m in reversed(copied):
+            if m.get("role") == "user":
+                m["images"] = b64
+                break
+        return copied
+
+    def generate_stream(self, messages: list[dict[str, str]], *, max_tokens: int, temperature: float, top_p: float, repetition_penalty: float = 1.0, image: str | None = None):
         """Yield text deltas from Ollama's newline-delimited JSON stream."""
         payload = {
             "model": self.model,
-            "messages": messages,
+            "messages": self._with_image(messages, image),
             "stream": True,
             "options": {"num_predict": max_tokens, "temperature": temperature, "top_p": top_p, "repeat_penalty": repetition_penalty},
         }
@@ -289,6 +336,102 @@ def transformers_generate(model_id: str, adapter_path: str | None, messages: lis
     with torch.no_grad():
         output = model.generate(**inputs, **kwargs)
     return tokenizer.decode(output[0][inputs["input_ids"].shape[1]:], skip_special_tokens=True)
+
+
+def load_image_pil(image: str):
+    """Open a chat image from a data URL, an http(s) URL, or a local path."""
+    import base64
+    import io as _io
+    from PIL import Image
+
+    if image.startswith("data:") and "," in image:
+        return Image.open(_io.BytesIO(base64.b64decode(image.split(",", 1)[1]))).convert("RGB")
+    if image.startswith("http://") or image.startswith("https://"):
+        with urllib.request.urlopen(image, timeout=30) as response:
+            return Image.open(_io.BytesIO(response.read(20 * 1024 * 1024 + 1))).convert("RGB")
+    return Image.open(image).convert("RGB")
+
+
+_VLOADED: dict[str, Any] = {"key": None, "model": None, "processor": None, "device": None}
+
+
+def load_vision_transformers(model_id: str, adapter_path: str | None = None):
+    """Load a Transformers vision-language model once, reusing it like the text loader."""
+    import os
+    import torch
+    from transformers import AutoModelForImageTextToText, AutoProcessor
+
+    key = model_id + "|" + (adapter_path or "")
+    with _LOAD_LOCK:
+        if _VLOADED["key"] == key:
+            return _VLOADED["model"], _VLOADED["processor"], _VLOADED["device"]
+        if torch.cuda.is_available():
+            device = "cuda"
+        elif getattr(torch.backends, "mps", None) and torch.backends.mps.is_available():
+            device = "mps"
+        else:
+            device = "cpu"
+        dtype = torch.float32 if device == "cpu" else torch.float16
+        processor = AutoProcessor.from_pretrained(model_id)
+        model = AutoModelForImageTextToText.from_pretrained(model_id, torch_dtype=dtype, device_map="auto" if device == "cuda" else None)
+        if device != "cuda":
+            model = model.to(device)
+        if adapter_path:
+            if not os.path.exists(os.path.join(adapter_path, "adapter_config.json")):
+                raise ValueError("This adapter was trained with MLX. Use the MLX engine, or train with the SSH CUDA target to get a PEFT adapter.")
+            from peft import PeftModel
+            model = PeftModel.from_pretrained(model, adapter_path).to(device)
+        model.eval()
+        _VLOADED.update(key=key, model=model, processor=processor, device=device)
+        return model, processor, device
+
+
+def _vision_prompt(processor: Any, messages: list[dict[str, str]]) -> str:
+    if getattr(processor, "chat_template", None):
+        try:
+            return processor.apply_chat_template(messages, tokenize=False, add_generation_prompt=True)
+        except (ValueError, TypeError, KeyError):
+            pass
+    return "\n\n".join(m["role"].capitalize() + ": " + m["content"] for m in messages) + "\n\nAssistant:"
+
+
+def transformers_vision_generate(model_id: str, adapter_path: str | None, messages: list[dict[str, str]], image: str, *, max_tokens: int, temperature: float, top_p: float, repetition_penalty: float = 1.0) -> str:
+    import torch
+
+    model, processor, device = load_vision_transformers(model_id, adapter_path)
+    prompt = _vision_prompt(processor, messages)
+    pil = load_image_pil(image)
+    inputs = processor(text=prompt, images=pil, return_tensors="pt").to(device)
+    kwargs: dict[str, Any] = {"max_new_tokens": max_tokens, "repetition_penalty": repetition_penalty}
+    if temperature > 0:
+        kwargs.update(do_sample=True, temperature=temperature, top_p=top_p)
+    else:
+        kwargs["do_sample"] = False
+    with torch.no_grad():
+        output = model.generate(**inputs, **kwargs)
+    return processor.batch_decode(output[:, inputs["input_ids"].shape[1]:], skip_special_tokens=True)[0]
+
+
+def transformers_vision_generate_stream(model_id: str, adapter_path: str | None, messages: list[dict[str, str]], image: str, *, max_tokens: int, temperature: float, top_p: float, repetition_penalty: float = 1.0):
+    import torch
+    from transformers import TextIteratorStreamer
+
+    model, processor, device = load_vision_transformers(model_id, adapter_path)
+    prompt = _vision_prompt(processor, messages)
+    pil = load_image_pil(image)
+    inputs = processor(text=prompt, images=pil, return_tensors="pt").to(device)
+    streamer = TextIteratorStreamer(processor, skip_prompt=True, skip_special_tokens=True)
+    kwargs: dict[str, Any] = {"max_new_tokens": max_tokens, "repetition_penalty": repetition_penalty, "streamer": streamer}
+    if temperature > 0:
+        kwargs.update(do_sample=True, temperature=temperature, top_p=top_p)
+    else:
+        kwargs["do_sample"] = False
+    thread = threading.Thread(target=lambda: model.generate(**inputs, **kwargs), daemon=True)
+    thread.start()
+    for chunk in streamer:
+        if chunk:
+            yield chunk
+    thread.join()
 
 
 def transformers_generate_stream(model_id: str, adapter_path: str | None, messages: list[dict[str, str]], *, max_tokens: int, temperature: float, top_p: float, repetition_penalty: float = 1.0):

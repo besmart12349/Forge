@@ -74,6 +74,68 @@ def split_thinking(text: str) -> tuple[str, str]:
     return "", text
 
 
+IMAGE_EXTS = {".png", ".jpg", ".jpeg", ".webp", ".gif", ".bmp"}
+
+
+def message_text(message: dict[str, Any]) -> str:
+    """Text of a chat turn, whether content is a string or a content-block list."""
+    content = message.get("content")
+    if isinstance(content, str):
+        return content
+    if isinstance(content, list):
+        return "\n".join(str(block.get("text", "")) for block in content if isinstance(block, dict) and block.get("type") == "text")
+    return ""
+
+
+def message_images(message: dict[str, Any]) -> list[str]:
+    """Image references in a chat turn's content blocks, in order."""
+    content = message.get("content")
+    refs: list[str] = []
+    if isinstance(content, list):
+        for block in content:
+            if not isinstance(block, dict):
+                continue
+            if block.get("type") == "image_url":
+                url = block.get("image_url")
+                if isinstance(url, dict) and isinstance(url.get("url"), str):
+                    refs.append(url["url"])
+                elif isinstance(url, str):
+                    refs.append(url)
+            elif block.get("type") == "image" and isinstance(block.get("image"), str):
+                refs.append(block["image"])
+    return refs
+
+
+def row_images(row: dict[str, Any]) -> list[str]:
+    """All image references in a row: its images field plus its message blocks, deduplicated in order."""
+    refs: list[str] = []
+    if isinstance(row.get("images"), list):
+        refs.extend(ref for ref in row["images"] if isinstance(ref, str))
+    if isinstance(row.get("messages"), list):
+        for message in row["messages"]:
+            if isinstance(message, dict):
+                refs.extend(message_images(message))
+    seen: set[str] = set()
+    unique: list[str] = []
+    for ref in refs:
+        if ref not in seen:
+            seen.add(ref)
+            unique.append(ref)
+    return unique
+
+
+def vision_stats(rows: list[dict[str, Any]]) -> dict[str, int]:
+    """Count vision usage: rows with images, total image references, URL vs local references."""
+    rows_with = refs_total = url_refs = 0
+    for row in rows:
+        refs = row_images(row)
+        if refs:
+            rows_with += 1
+            refs_total += len(refs)
+            url_refs += sum(1 for ref in refs if ref.startswith("http://") or ref.startswith("https://") or ref.startswith("data:"))
+    return {"vision_rows": rows_with, "image_refs": refs_total, "url_images": url_refs, "local_images": refs_total - url_refs}
+
+
 def think_stats(rows: list[dict[str, Any]]) -> dict[str, int]:
     """Count <think> usage in a dataset: rows and blocks, plus unclosed blocks.
 
@@ -85,7 +147,7 @@ def think_stats(rows: list[dict[str, Any]]) -> dict[str, int]:
     for row in rows:
         texts: list[str] = []
         if isinstance(row.get("messages"), list):
-            texts = [m.get("content", "") for m in row["messages"] if isinstance(m, dict) and m.get("role") == "assistant" and isinstance(m.get("content"), str)]
+            texts = [message_text(m) for m in row["messages"] if isinstance(m, dict) and m.get("role") == "assistant"]
         elif isinstance(row.get("completion"), str):
             texts = [row["completion"]]
         combined = "\n".join(texts)
@@ -108,8 +170,30 @@ def validate_rows(rows: list[dict[str, Any]]) -> tuple[str, list[str]]:
             messages = row.get("messages")
             if not isinstance(messages, list) or not messages:
                 raise ValueError("Example " + str(i) + ": messages must be a non-empty array")
-            if any(not isinstance(m, dict) or not m.get("role") or not isinstance(m.get("content"), str) for m in messages):
-                raise ValueError("Example " + str(i) + ": messages need role and string content")
+            if isinstance(row.get("images"), list) and any(not isinstance(ref, str) for ref in row["images"]):
+                raise ValueError("Example " + str(i) + ": images must be a list of image paths or URLs")
+            for m in messages:
+                if not isinstance(m, dict) or not m.get("role"):
+                    raise ValueError("Example " + str(i) + ": messages need role and content")
+                content = m.get("content")
+                if isinstance(content, str):
+                    pass
+                elif isinstance(content, list) and content and all(isinstance(b, dict) for b in content):
+                    for block in content:
+                        if block.get("type") == "text" and not isinstance(block.get("text"), str):
+                            raise ValueError("Example " + str(i) + ": text blocks need string text")
+                        if block.get("type") == "image_url":
+                            url = block.get("image_url")
+                            if not (isinstance(url, dict) and isinstance(url.get("url"), str)) and not isinstance(url, str):
+                                raise ValueError("Example " + str(i) + ": image_url blocks need an image_url with a url string")
+                        elif block.get("type") == "image" and not isinstance(block.get("image"), str):
+                            raise ValueError("Example " + str(i) + ": image blocks need a string image path or URL")
+                        elif block.get("type") not in {"text", "image_url", "image"}:
+                            raise ValueError("Example " + str(i) + ": unknown content block type " + str(block.get("type")))
+                else:
+                    raise ValueError("Example " + str(i) + ": messages need string content or a list of text/image blocks")
+                if m.get("role") == "assistant" and isinstance(content, list):
+                    raise ValueError("Example " + str(i) + ": assistant turns must be plain text in Forge vision datasets; images belong in user turns")
             for m in messages:
                 if m.get("role") == "assistant" and think_stats([row])["unclosed_think"]:
                     raise ValueError("Example " + str(i) + ": assistant turn has an unclosed <think> block. "
@@ -180,6 +264,100 @@ def think_stats_for(dataset_dir: Path) -> dict[str, int]:
     except Exception:
         return {"think_rows": 0, "think_blocks": 0, "unclosed_think": 0}
     return think_stats(rows)
+
+
+def vision_stats_for(dataset_dir: Path) -> dict[str, int]:
+    """Return vision stats for a stored dataset, or zeros if it cannot be read."""
+    train_file = dataset_dir / "train.jsonl"
+    if not train_file.exists():
+        return {"vision_rows": 0, "image_refs": 0, "url_images": 0, "local_images": 0}
+    try:
+        rows = [json.loads(line) for line in train_file.read_text(encoding="utf-8").splitlines() if line.strip()]
+    except Exception:
+        return {"vision_rows": 0, "image_refs": 0, "url_images": 0, "local_images": 0}
+    return vision_stats(rows)
+
+
+def normalize_vision_row(row: dict[str, Any]) -> dict[str, Any]:
+    """Rewrite a vision row to text messages plus an images list.
+
+    This is the format VLM trainers consume (MLX-VLM and Transformers
+    processors both take messages plus a separate image list): image blocks
+    in user turns become the row's images, and user content becomes its
+    text blocks joined. Non-vision rows pass through unchanged.
+    """
+    refs = row_images(row)
+    if not refs:
+        return row
+    messages = []
+    for message in row.get("messages", []):
+        if isinstance(message, dict) and isinstance(message.get("content"), list):
+            messages.append({**message, "content": message_text(message)})
+        else:
+            messages.append(message)
+    return {**row, "messages": messages, "images": refs}
+
+
+def prepare_vision_data(rows: list[dict[str, Any]], dataset_dir: Path, out_dir: Path, filename: str) -> tuple[int, int]:
+    """Write normalized vision rows to out_dir/filename and resolve their images.
+
+    Local image references are copied from the dataset folder into
+    out_dir/images/ (rejecting paths that escape the dataset folder), and
+    http(s) references are downloaded there (20 MB cap each). References
+    are rewritten to images/<basename> so the trainer reads one folder.
+    Returns (rows written, images resolved). Raises ValueError on a bad
+    reference, missing file, or failed download.
+    """
+    out_dir.mkdir(parents=True, exist_ok=True)
+    images_dir = out_dir / "images"
+    images_dir.mkdir(parents=True, exist_ok=True)
+    resolved: dict[str, str] = {}
+    images_count = 0
+    out_rows: list[dict[str, Any]] = []
+    for row in rows:
+        normalized = normalize_vision_row(row)
+        new_refs: list[str] = []
+        for ref in normalized.get("images", []):
+            if ref in resolved:
+                new_refs.append(resolved[ref])
+                continue
+            if ref.startswith("http://") or ref.startswith("https://"):
+                name = Path(urllib.parse.urlparse(ref).path).name or ("image-" + str(images_count))
+                if Path(name).suffix.lower() not in IMAGE_EXTS:
+                    raise ValueError("Image URL has an unsupported extension: " + ref)
+                target = images_dir / name
+                try:
+                    req = urllib.request.Request(ref, headers={"User-Agent": "Forge/1.0"})
+                    with urllib.request.urlopen(req, timeout=30) as response:
+                        data = response.read(20 * 1024 * 1024 + 1)
+                    if len(data) > 20 * 1024 * 1024:
+                        raise ValueError("Image exceeds the 20 MB download cap: " + ref)
+                    target.write_bytes(data)
+                except ValueError:
+                    raise
+                except Exception as exc:
+                    raise ValueError("Could not download image " + ref + ": " + str(exc)) from exc
+            elif ref.startswith("data:"):
+                raise ValueError("Data-URL images cannot be used for training; upload the image file in a dataset ZIP instead.")
+            else:
+                candidate = (dataset_dir / ref).resolve()
+                if not str(candidate).startswith(str(dataset_dir.resolve()) + os.sep):
+                    raise ValueError("Image path escapes the dataset folder: " + ref)
+                if not candidate.exists() or candidate.suffix.lower() not in IMAGE_EXTS:
+                    raise ValueError("Image not found in the dataset folder, or unsupported type: " + ref)
+                target = images_dir / candidate.name
+                if candidate != target:
+                    shutil.copyfile(candidate, target)
+            resolved[ref] = "images/" + target.name
+            new_refs.append(resolved[ref])
+            images_count += 1
+        if new_refs:
+            normalized = {**normalized, "images": new_refs}
+        out_rows.append(normalized)
+    with (out_dir / filename).open("w", encoding="utf-8") as out:
+        for row in out_rows:
+            out.write(json.dumps(row, ensure_ascii=False) + "\n")
+    return len(out_rows), images_count
 
 
 def validate_reasoning_training(dataset_format: str | None, stats: dict[str, int]) -> str | None:
@@ -368,7 +546,7 @@ def start_job(job_id: str, command: list[str], env: dict[str, str] | None = None
                     record_path.write_text(json.dumps(record, indent=2), encoding="utf-8")
     threading.Thread(target=work, name="forge-" + job_id, daemon=True).start()
 
-def start_remote_job(job_id: str, body: Any, dataset_dir: Path, run_dir: Path, adapter_dir: Path) -> None:
+def start_remote_job(job_id: str, body: Any, data_dir: Path, run_dir: Path, adapter_dir: Path) -> None:
     def add_log(text: str) -> None:
         with LOCK:
             JOBS[job_id]["logs"].append({"time": now(), "text": text[-900:]})
@@ -422,11 +600,21 @@ def start_remote_job(job_id: str, body: Any, dataset_dir: Path, run_dir: Path, a
             code = run([*remote_prefix, "mkdir -p " + shlex.quote(remote_job)], "Connecting to remote GPU: " + host)
             if code:
                 raise RuntimeError("SSH setup failed. Check the host, SSH key, and remote directory.")
-            code = run(["scp", *ssh_opts, str(dataset_dir / "train.jsonl"), str(ssh_script), host + ":" + remote_job + "/"], "Uploading dataset and Forge CUDA worker")
+            code = run(["scp", *ssh_opts, str(data_dir / "train.jsonl"), str(ssh_script), host + ":" + remote_job + "/"], "Uploading dataset and Forge CUDA worker")
             if code:
                 raise RuntimeError("Could not upload the dataset or worker script over SCP.")
+            vision_images = data_dir / "images"
+            if vision_images.exists():
+                # Vision data travels as a tarball so images land next to train.jsonl on the worker.
+                with __import__("tarfile").open(run_dir / "images.tar.gz", "w:gz") as tar:
+                    tar.add(vision_images, arcname="images")
+                code = run(["scp", *ssh_opts, str(run_dir / "images.tar.gz"), host + ":" + remote_job + "/"], "Uploading training images")
+                if code:
+                    raise RuntimeError("Could not upload training images over SCP.")
             remote_adapter = remote_job + "/adapters"
             command = [body.remote_directory.rstrip("/") + "/.venv/bin/python", remote_job + "/remote_train.py", "--model", body.model, "--data", remote_job + "/train.jsonl", "--output-dir", remote_adapter, "--iters", str(body.iterations), "--learning-rate", str(body.learning_rate), "--batch-size", str(body.batch_size)]
+            if vision_images.exists():
+                command += ["--vision"]
             if body.save_every:
                 command += ["--save-every", str(body.save_every)]
             if body.seed is not None:
@@ -440,6 +628,8 @@ def start_remote_job(job_id: str, body: Any, dataset_dir: Path, run_dir: Path, a
                 if code:
                     raise RuntimeError("Could not upload the selected adapter checkpoint.")
             remote_command = "echo FORGE_REMOTE_PID=$$; exec " + " ".join(shlex.quote(part) for part in command)
+            if vision_images.exists():
+                remote_command = "tar -xzf " + shlex.quote(remote_job + "/images.tar.gz") + " -C " + shlex.quote(remote_job) + "; " + remote_command
             code = run([*remote_prefix, remote_command], "Starting LoRA training on the remote CUDA GPU")
             if code:
                 raise RuntimeError("Remote training failed. Review the worker logs and remote Python dependencies.")
@@ -494,6 +684,7 @@ class ChatRequest(BaseModel):
     model: str = Field(min_length=2, max_length=240)
     message: str = Field(min_length=1, max_length=20000)
     system: str = Field(default="", max_length=10000)
+    image: str | None = Field(default=None, max_length=20000000)
     adapter_path: str | None = None
     runtime: str = "mlx"
     endpoint: str | None = None
@@ -744,11 +935,73 @@ def datasets() -> dict[str, Any]:
 async def upload_dataset(file: UploadFile = File(...)) -> dict[str, Any]:
     filename = Path(file.filename or "dataset.jsonl").name
     ext = Path(filename).suffix.lower()
-    if ext not in {".jsonl", ".json", ".csv", ".txt"}:
-        raise HTTPException(415, "Upload JSONL, JSON, CSV, or TXT data.")
+    if ext not in {".jsonl", ".json", ".csv", ".txt", ".zip"}:
+        raise HTTPException(415, "Upload JSONL, JSON, CSV, TXT, or a ZIP bundle (train.jsonl + images/).")
     raw = await file.read(MAX_UPLOAD + 1)
     if len(raw) > MAX_UPLOAD:
         raise HTTPException(413, "Dataset exceeds the 100 MB upload limit.")
+    extra_files: list[tuple[str, bytes]] = []
+    if ext == ".zip":
+        # Vision dataset bundle: a ZIP with train.jsonl plus its images.
+        # Zip-slip protection: no absolute paths, no parent traversal, no symlinks.
+        try:
+            with zipfile.ZipFile(io.BytesIO(raw)) as archive:
+                names = [info.filename for info in archive.infolist() if not info.is_dir()]
+                if any(info.is_symlink() if hasattr(info, "is_symlink") else False for info in archive.infolist()):
+                    raise ValueError("ZIP bundles must not contain symlinks.")
+                jsonl_names = sorted(name for name in names if name.lower().endswith(".jsonl"))
+                if not jsonl_names:
+                    raise ValueError("ZIP bundle needs a .jsonl file (train.jsonl).")
+                main = "train.jsonl" if "train.jsonl" in jsonl_names else jsonl_names[0]
+                text = archive.read(main).decode("utf-8-sig")
+                for name in names:
+                    if name == main:
+                        continue
+                    parts = Path(name).parts
+                    if Path(name).is_absolute() or ".." in parts:
+                        raise ValueError("ZIP bundle contains an unsafe path: " + name)
+                    extra_files.append((name, archive.read(name)))
+        except HTTPException:
+            raise
+        except (zipfile.BadZipFile, UnicodeDecodeError, ValueError) as exc:
+            raise HTTPException(422, str(exc)) from exc
+        try:
+            rows = [json.loads(line) for line in text.splitlines() if line.strip()]
+        except json.JSONDecodeError as exc:
+            raise HTTPException(422, str(exc)) from exc
+        if not isinstance(rows, list) or any(not isinstance(row, dict) for row in rows):
+            raise HTTPException(422, "Dataset must contain JSON objects.")
+        try:
+            kind, fields = validate_rows(rows)
+        except ValueError as exc:
+            raise HTTPException(422, str(exc)) from exc
+        dataset_id = uuid.uuid4().hex[:12]
+        folder = DATASETS / dataset_id
+        folder.mkdir(parents=True)
+        with (folder / "train.jsonl").open("w", encoding="utf-8") as out:
+            for row in rows:
+                out.write(json.dumps(row, ensure_ascii=False) + "\n")
+        for name, data in extra_files:
+            target = folder / name
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_bytes(data)
+        # Local image references in a ZIP bundle must resolve inside the folder.
+        vstats = vision_stats(rows)
+        if vstats["local_images"]:
+            bundled = {name for name, _ in extra_files}
+            for row in rows:
+                for ref in row_images(row):
+                    if ref.startswith("http://") or ref.startswith("https://") or ref.startswith("data:"):
+                        continue
+                    if ref not in bundled:
+                        shutil.rmtree(folder, ignore_errors=True)
+                        raise HTTPException(422, "Image not found in the ZIP bundle: " + ref)
+        stats = think_stats(rows)
+        record = {"id": dataset_id, "name": filename, "examples": len(rows), "format": kind, "fields": fields, "bytes": len(raw), "created_at": now(),
+                  "think_rows": stats["think_rows"], "think_blocks": stats["think_blocks"],
+                  "vision_rows": vstats["vision_rows"], "image_refs": vstats["image_refs"]}
+        (folder / "dataset.json").write_text(json.dumps(record, indent=2), encoding="utf-8")
+        return record
     try:
         text = raw.decode("utf-8-sig")
         if ext == ".jsonl":
@@ -781,8 +1034,10 @@ async def upload_dataset(file: UploadFile = File(...)) -> dict[str, Any]:
         for row in rows:
             out.write(json.dumps(row, ensure_ascii=False) + "\n")
     stats = think_stats(rows)
+    vstats = vision_stats(rows)
     record = {"id": dataset_id, "name": filename, "examples": len(rows), "format": kind, "fields": fields, "bytes": len(raw), "created_at": now(),
-              "think_rows": stats["think_rows"], "think_blocks": stats["think_blocks"]}
+              "think_rows": stats["think_rows"], "think_blocks": stats["think_blocks"],
+              "vision_rows": vstats["vision_rows"], "image_refs": vstats["image_refs"]}
     (folder / "dataset.json").write_text(json.dumps(record, indent=2), encoding="utf-8")
     return record
 
@@ -808,6 +1063,12 @@ def train(body: TrainRequest) -> dict[str, Any]:
         reasoning_error = validate_reasoning_training(dataset_format_for(dataset_dir), think)
         if reasoning_error:
             raise HTTPException(400, reasoning_error)
+    vstats = vision_stats_for(dataset_dir)
+    is_vision = vstats["vision_rows"] > 0
+    if is_vision and body.training_mode == "cpt":
+        raise HTTPException(400, "Vision datasets need SFT, not CPT: CPT trains on raw text with no image turns.")
+    if is_vision and body.compute_target == "local" and body.fine_tune_type != "lora":
+        raise HTTPException(400, "Vision training on MLX uses LoRA in Forge.")
     if body.training_mode == "cpt":
         stats = cpt_text_stats(dataset_dir)
         if stats is not None and stats[1] < 100:
@@ -821,6 +1082,8 @@ def train(body: TrainRequest) -> dict[str, Any]:
         metal, message = cached_metal_status()
         if not metal:
             raise HTTPException(503, message)
+        if is_vision and importlib.util.find_spec("mlx_vlm.train") is None:
+            raise HTTPException(503, "Vision training needs the mlx-vlm training extra on this Mac: pip install \"mlx-vlm[train]\".")
     else:
         if body.fine_tune_type != "lora":
             raise HTTPException(400, "Remote CUDA training currently supports LoRA adapters.")
@@ -864,22 +1127,50 @@ def train(body: TrainRequest) -> dict[str, Any]:
             raise HTTPException(400, str(exc)) from exc
         data_dir = run_dir / "data"
         data_dir.mkdir(parents=True)
-        with (data_dir / "train.jsonl").open("w", encoding="utf-8") as out:
-            for row in train_rows:
-                out.write(json.dumps(row, ensure_ascii=False) + "\n")
-        with (data_dir / "valid.jsonl").open("w", encoding="utf-8") as out:
-            for row in valid_rows:
-                out.write(json.dumps(row, ensure_ascii=False) + "\n")
+        if is_vision:
+            try:
+                prepare_vision_data(train_rows, dataset_dir, data_dir, "train.jsonl")
+                prepare_vision_data(valid_rows, dataset_dir, data_dir, "valid.jsonl")
+            except ValueError as exc:
+                raise HTTPException(400, str(exc)) from exc
+        else:
+            with (data_dir / "train.jsonl").open("w", encoding="utf-8") as out:
+                for row in train_rows:
+                    out.write(json.dumps(row, ensure_ascii=False) + "\n")
+            with (data_dir / "valid.jsonl").open("w", encoding="utf-8") as out:
+                for row in valid_rows:
+                    out.write(json.dumps(row, ensure_ascii=False) + "\n")
         train_examples, valid_examples = len(train_rows), len(valid_rows)
-    command = [sys.executable, "-m", "mlx_lm", "lora", "--model", body.model, "--train", "--data", str(data_dir), "--iters", str(body.iterations), "--learning-rate", str(body.learning_rate), "--batch-size", str(body.batch_size), "--fine-tune-type", body.fine_tune_type, "--adapter-path", str(adapter_dir), "--steps-per-report", str(body.steps_per_report)]
-    if body.save_every:
-        command += ["--save-every", str(body.save_every)]
-    if body.seed is not None:
-        command += ["--seed", str(body.seed)]
-    if body.num_layers is not None:
-        command += ["--num-layers", str(body.num_layers)]
-    if body.validation_fraction > 0:
-        command += ["--steps-per-eval", str(body.steps_per_eval or 200), "--val-batches", "25"]
+    elif is_vision:
+        # Vision runs always use a run-specific data folder: rows are
+        # normalized to messages + images, and images are copied in, so
+        # the shared dataset folder is never rewritten.
+        try:
+            all_rows = [json.loads(line) for line in (dataset_dir / "train.jsonl").read_text(encoding="utf-8").splitlines() if line.strip()]
+            data_dir = run_dir / "data"
+            train_examples, _ = prepare_vision_data(all_rows, dataset_dir, data_dir, "train.jsonl")
+        except ValueError as exc:
+            raise HTTPException(400, str(exc)) from exc
+    if is_vision and body.compute_target == "local":
+        # mlx-vlm training: SFT on completions, LoRA adapter to a file.
+        # Only flags shown in mlx-vlm's own training examples are passed;
+        # unknown flags would fail the run on the Mac instead of training.
+        command = [sys.executable, "-m", "mlx_vlm.train", "--model", body.model, "--data", str(data_dir),
+                   "--iters", str(body.iterations), "--learning-rate", str(body.learning_rate),
+                   "--batch-size", str(body.batch_size),
+                   "--adapter-file", str(adapter_dir / "adapters.safetensors"), "--train-on-completions"]
+    else:
+        command = [sys.executable, "-m", "mlx_lm", "lora", "--model", body.model, "--train", "--data", str(data_dir), "--iters", str(body.iterations), "--learning-rate", str(body.learning_rate), "--batch-size", str(body.batch_size), "--fine-tune-type", body.fine_tune_type, "--adapter-path", str(adapter_dir), "--steps-per-report", str(body.steps_per_report)]
+    if not (is_vision and body.compute_target == "local"):
+        # mlx-lm flags do not apply to the mlx-vlm training command above.
+        if body.save_every:
+            command += ["--save-every", str(body.save_every)]
+        if body.seed is not None:
+            command += ["--seed", str(body.seed)]
+        if body.num_layers is not None:
+            command += ["--num-layers", str(body.num_layers)]
+        if body.validation_fraction > 0:
+            command += ["--steps-per-eval", str(body.steps_per_eval or 200), "--val-batches", "25"]
     if body.training_mode == "cpt":
         # Text rows are trained with loss on the full sequence (no chat
         # template, no prompt masking). Do NOT pass --mask-prompt here: it
@@ -892,18 +1183,19 @@ def train(body: TrainRequest) -> dict[str, Any]:
             command += ["--grad-checkpoint"]
     elif body.max_seq_length:
         command += ["--max-seq-length", str(body.max_seq_length)]
-    if body.grad_checkpoint and "--grad-checkpoint" not in command:
-        command += ["--grad-checkpoint"]
-    if body.resume_run_id and body.compute_target == "local":
-        command += ["--resume-adapter-file", str(resume_file)]
-    meta = {"id": run_id, "model": body.model, "dataset_id": dataset_id, "iterations": body.iterations, "learning_rate": body.learning_rate, "batch_size": body.batch_size, "fine_tune_type": body.fine_tune_type, "training_mode": body.training_mode, "reasoning_training": body.reasoning_training, "think_rows": think["think_rows"], "think_blocks": think["think_blocks"], "max_seq_length": body.max_seq_length or (2048 if body.training_mode == "cpt" else None), "save_every": body.save_every, "steps_per_report": body.steps_per_report, "seed": body.seed, "num_layers": body.num_layers, "grad_checkpoint": body.grad_checkpoint, "validation_fraction": body.validation_fraction, "steps_per_eval": body.steps_per_eval, "train_examples": train_examples, "valid_examples": valid_examples, "adapter_path": str(adapter_dir), "compute_target": body.compute_target, "status": "queued", "created_at": now()}
+    if not (is_vision and body.compute_target == "local"):
+        if body.grad_checkpoint and "--grad-checkpoint" not in command:
+            command += ["--grad-checkpoint"]
+        if body.resume_run_id and body.compute_target == "local":
+            command += ["--resume-adapter-file", str(resume_file)]
+    meta = {"id": run_id, "model": body.model, "dataset_id": dataset_id, "iterations": body.iterations, "learning_rate": body.learning_rate, "batch_size": body.batch_size, "fine_tune_type": body.fine_tune_type, "training_mode": body.training_mode, "reasoning_training": body.reasoning_training, "think_rows": think["think_rows"], "think_blocks": think["think_blocks"], "vision_rows": vstats["vision_rows"], "image_refs": vstats["image_refs"], "max_seq_length": body.max_seq_length or (2048 if body.training_mode == "cpt" else None), "save_every": body.save_every, "steps_per_report": body.steps_per_report, "seed": body.seed, "num_layers": body.num_layers, "grad_checkpoint": body.grad_checkpoint, "validation_fraction": body.validation_fraction, "steps_per_eval": body.steps_per_eval, "train_examples": train_examples, "valid_examples": valid_examples, "adapter_path": str(adapter_dir), "compute_target": body.compute_target, "status": "queued", "created_at": now()}
     (run_dir / "run.json").write_text(json.dumps(meta, indent=2), encoding="utf-8")
     with LOCK:
         JOBS[run_id] = {**meta, "kind": "training", "status": "queued", "progress": 0, "step": 0, "loss": None, "logs": []}
     if body.compute_target == "ssh_cuda":
         with LOCK:
             JOBS[run_id]["remote_host"] = body.ssh_host
-        start_remote_job(run_id, body, dataset_dir, run_dir, adapter_dir)
+        start_remote_job(run_id, body, data_dir, run_dir, adapter_dir)
     else:
         start_job(run_id, command)
     return {"id": run_id, "status": "queued", "adapter_path": str(adapter_dir)}
@@ -1162,7 +1454,7 @@ def chat(body: ChatRequest) -> dict[str, Any]:
         messages = ([{"role": "system", "content": body.system}] if body.system else []) + [{"role": "user", "content": body.message}]
         try:
             engine = remote_engine(body.runtime, body.endpoint, body.model, body.api_key)
-            text = engine.generate(messages, max_tokens=body.max_tokens, temperature=body.temperature, top_p=body.top_p, repetition_penalty=body.repetition_penalty)
+            text = engine.generate(messages, max_tokens=body.max_tokens, temperature=body.temperature, top_p=body.top_p, repetition_penalty=body.repetition_penalty, image=body.image)
         except ValueError as exc:
             raise HTTPException(400, str(exc)) from exc
         except EngineError as exc:
@@ -1171,7 +1463,7 @@ def chat(body: ChatRequest) -> dict[str, Any]:
         return {"response": text, "thinking": thinking, "answer": answer, "model": body.model, "runtime": body.runtime}
     _local_ready(body.runtime)
     adapter = _local_adapter(body.adapter_path)
-    request_data = {"runtime": body.runtime, "model": body.model, "message": body.message, "system": body.system, "adapter_path": str(adapter) if adapter else None, "max_tokens": body.max_tokens, "temperature": body.temperature, "top_p": body.top_p, "repetition_penalty": body.repetition_penalty}
+    request_data = {"runtime": body.runtime, "model": body.model, "message": body.message, "system": body.system, "image": body.image, "adapter_path": str(adapter) if adapter else None, "max_tokens": body.max_tokens, "temperature": body.temperature, "top_p": body.top_p, "repetition_penalty": body.repetition_penalty}
     helper = ROOT / "local_chat.py"
     try:
         result = subprocess.run([sys.executable, str(helper)], input=json.dumps(request_data), text=True, capture_output=True, timeout=900)
@@ -1205,14 +1497,14 @@ def chat_stream(body: ChatRequest) -> StreamingResponse:
             if body.runtime in REMOTE_ENGINES:
                 messages = ([{"role": "system", "content": body.system}] if body.system else []) + [{"role": "user", "content": body.message}]
                 engine = remote_engine(body.runtime, body.endpoint, body.model, body.api_key)
-                for delta in engine.generate_stream(messages, max_tokens=body.max_tokens, temperature=body.temperature, top_p=body.top_p, repetition_penalty=body.repetition_penalty):
+                for delta in engine.generate_stream(messages, max_tokens=body.max_tokens, temperature=body.temperature, top_p=body.top_p, repetition_penalty=body.repetition_penalty, image=body.image):
                     if delta:
                         full += delta
                         yield "data: " + json.dumps({"delta": delta}, ensure_ascii=False) + "\n\n"
             else:
                 _local_ready(body.runtime)
                 adapter = _local_adapter(body.adapter_path)
-                request_data = {"runtime": body.runtime, "model": body.model, "message": body.message, "system": body.system, "adapter_path": str(adapter) if adapter else None, "max_tokens": body.max_tokens, "temperature": body.temperature, "top_p": body.top_p, "repetition_penalty": body.repetition_penalty}
+                request_data = {"runtime": body.runtime, "model": body.model, "message": body.message, "system": body.system, "image": body.image, "adapter_path": str(adapter) if adapter else None, "max_tokens": body.max_tokens, "temperature": body.temperature, "top_p": body.top_p, "repetition_penalty": body.repetition_penalty}
                 # Read the helper's stdout line by line so tokens reach
                 # the browser as they are generated, not after the run ends.
                 proc = subprocess.Popen([sys.executable, str(ROOT / "local_chat_stream.py")], stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)

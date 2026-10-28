@@ -89,6 +89,25 @@ Reasoning models (Qwen3, DeepSeek-R1 style) put their chain of thought in a `<th
 
 One tokenizer note: if a base model's tokenizer does not define `<think>` as a special token, it is tokenized as ordinary text pieces and still learned — it just is not a single token. Reasoning-capable bases (Qwen3, R1 distills) already define it. Real MLX streaming and reasoning training have not been run on Apple silicon in this change — verify on a Mac before relying on them, as with CPT.
 
+## Vision models: images in datasets, training, and chat
+
+**Datasets:** Forge accepts three vision shapes in chat JSONL, and they can be mixed with text-only rows:
+
+- Content blocks (OpenAI style): user content as a list of `{"type": "text", "text": "..."}` and `{"type": "image_url", "image_url": {"url": "..."}}` blocks.
+- Simple image blocks: `{"type": "image", "image": "images/cat.jpg"}`.
+- Row images: `{"messages": [...], "images": ["images/cat.jpg"]}` — the MLX-VLM / Transformers convention.
+
+Upload a **ZIP bundle** (`train.jsonl` + `images/`) so the image files are stored with the dataset — a plain JSONL upload can only reference URLs. Forge validates block shapes, rejects assistant turns that carry images (images belong in user turns), and rejects ZIP bundles whose image references do not resolve inside the bundle, with zip-slip protection (no absolute paths, no `..`, no symlinks). Dataset records show `vision_rows` and `image_refs`, and the Train page reports them.
+
+**Training:** vision runs are SFT only (CPT is rejected for vision data). Before training, Forge normalizes rows to text messages plus an images list in a run-specific data folder — the shared dataset folder is never rewritten — copies local images in, and downloads http(s) image URLs (20 MB cap each). Data-URL images cannot be used for training; put the file in a ZIP bundle instead.
+
+- **Local (this Mac):** `python -m mlx_vlm.train` with `--train-on-completions`, LoRA only in Forge, adapter written to the run's adapters folder. This needs `pip install "mlx-vlm[train]"` on the Mac — Forge checks for it and says so plainly if it is missing, instead of starting a run that cannot work.
+- **Remote CUDA:** the Transformers worker loads an image-text model (`AutoModelForImageTextToText` + `AutoProcessor`, e.g. Qwen2-VL / Qwen2.5-VL), renders messages with the processor's chat template, and trains LoRA on the full sequence. Full-sequence loss is deliberate here: masking prompt tokens around image tokens is model-specific, and a wrong mask would silently train on nothing. Images travel to the worker as a tarball next to `train.jsonl`.
+
+**Chat:** attach an image in the Run composer (up to 10 MB, previewed, removable). It works on every engine: OpenAI-compatible endpoints get image-url blocks, Ollama gets base64 images (uploaded files only — Ollama cannot take a URL), Transformers uses its processor, and MLX uses mlx-vlm with the image materialized to a temp file. Vision chat streams through `/api/chat/stream` like text chat, including the thinking pane for reasoning VLMs.
+
+Not yet run on real hardware in this change: MLX-VLM training/inference and CUDA VLM training need a Mac with `mlx-vlm[train]` and a GPU host respectively — verify both before relying on them, as with CPT and reasoning training.
+
 ## Training controls
 
 The Train page now exposes, in addition to steps, batch size, learning rate, method, mode and max sequence length:

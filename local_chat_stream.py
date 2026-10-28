@@ -20,7 +20,26 @@ temperature = float(request.get("temperature", 0.7))
 top_p = float(request.get("top_p", 0.9))
 repetition_penalty = float(request.get("repetition_penalty", 1.0))
 
-if runtime == "transformers":
+if request.get("image"):
+    if runtime == "transformers":
+        from engines import transformers_vision_generate_stream
+
+        for delta in transformers_vision_generate_stream(
+            request["model"], request.get("adapter_path") or None, messages, request["image"],
+            max_tokens=max_tokens, temperature=temperature, top_p=top_p, repetition_penalty=repetition_penalty,
+        ):
+            print(json.dumps({"delta": delta}, ensure_ascii=False), flush=True)
+    elif runtime == "mlx":
+        from vision_local import mlx_vision_stream
+
+        for delta in mlx_vision_stream(
+            request["model"], request.get("adapter_path") or None, messages, request["image"],
+            max_tokens, temperature, top_p,
+        ):
+            print(json.dumps({"delta": delta}, ensure_ascii=False), flush=True)
+    else:
+        raise SystemExit("Unsupported local runtime: " + runtime)
+elif runtime == "transformers":
     from engines import transformers_generate_stream
 
     for delta in transformers_generate_stream(
