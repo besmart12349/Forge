@@ -129,6 +129,7 @@
   function refreshAvatars() {
     const name = (state && state.profile && state.profile.display_name) || val('fs-name');
     paintAvatar(document.getElementById('fs-av'), name);
+    paintAvatar(document.getElementById('fs-profile-avatar-preview'), name);
     applySidebar(state && state.profile);
   }
 
@@ -238,6 +239,7 @@
       : h('div', { class: 'fs-detected-note' }, h('span', {}, 'i'), h('div', {}, h('b', {}, 'No runtime was detected yet'), h('span', {}, 'Connect an existing OpenAI-compatible endpoint, or optionally install a supported local runtime in the next step.')));
     const name = dv('fs-name', (p && p.display_name) || accounts.git_name || accounts.os_user);
     const avatar = h('div', { class: 'fs-av', id: 'fs-av' });
+    const profileAvatar = h('div', { class: 'fs-av', id: 'fs-profile-avatar-preview' });
     const file = h('input', { type: 'file', id: 'fs-file', accept: 'image/png,image/jpeg,image/webp', style: 'display:none' });
     file.addEventListener('change', () => { if (file.files[0]) uploadPhoto(file.files[0]); file.value = ''; });
     const avatarActions = h('div', { class: 'fs-pic' },
@@ -276,7 +278,7 @@
     const profilePanel = h('section', { class: 'fs-panel', 'data-panel': '2' },
       h('h3', {}, p ? 'Your local profile' : 'Create your local profile'),
       h('p', { class: 'fs-intro' }, 'Choose how Forge identifies this workspace. These details personalize the app; they do not create an online account or secure the workspace from other users of this computer.'),
-      h('div', { class: 'fs-profile-card' }, avatar.cloneNode(false),
+      h('div', { class: 'fs-profile-card' }, profileAvatar,
         h('div', { class: 'fs-profile-overview' }, h('b', { id: 'fs-preview-name' }, name || 'Your name'), h('small', { id: 'fs-preview-email' }, dv('fs-email', (p && p.email) || accounts.git_email) || 'No email added')),
         h('span', { class: 'fs-profile-status' }, p ? 'Saved profile' : 'New profile')),
       avatarActions,
@@ -315,11 +317,15 @@
     if (profileName) profileName.addEventListener('input', () => { if (preview) preview.textContent = profileName.value.trim() || 'Your name'; });
     if (profileEmail) profileEmail.addEventListener('input', () => { if (previewEmail) previewEmail.textContent = profileEmail.value.trim() || 'No email added'; });
     paintAvatar(avatar, name);
+    paintAvatar(profileAvatar, name);
     renderInstall();
     syncEndpoint();
     showStep(currentStep);
-    const firstRadio = overlay.querySelector('input[name="fs-rt"]:checked');
-    if (firstRadio) firstRadio.focus({ preventScroll: true });
+    const activePanel = overlay.querySelector('[data-panel="' + currentStep + '"]');
+    const focusTarget = currentStep === 0
+      ? activePanel && activePanel.querySelector('input[name="fs-rt"]:checked')
+      : activePanel && activePanel.querySelector(currentStep === 1 ? 'input' : '#fs-name');
+    if (focusTarget) focusTarget.focus({ preventScroll: true });
   }
 
   function showStep(step) {
