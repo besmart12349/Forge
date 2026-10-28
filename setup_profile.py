@@ -174,6 +174,7 @@ def clean_profile(raw: dict[str, Any]) -> dict[str, Any]:
         "llamacpp": "openai_compatible",
         "lmstudio": "openai_compatible",
         "cloud_endpoint": "openai_compatible",
+        "openai_compatible": "openai_compatible",  # Legacy API clients may omit a specific endpoint choice.
     }
     if runtime_choice not in choice_runtime:
         raise ValueError("Choose a supported runtime option.")
