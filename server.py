@@ -7,7 +7,7 @@ from pathlib import Path
 from typing import Any
 import psutil
 from fastapi import FastAPI, File, HTTPException, UploadFile
-from fastapi.responses import FileResponse
+from fastapi.responses import FileResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
@@ -41,6 +41,64 @@ def safe_id(value: str) -> str:
 def tail_error(text: str) -> str:
     return "\n".join([line.strip() for line in text.splitlines() if line.strip()][-8:]) or "Process exited without an error message."
 
+THINK_OPEN = "<think>"
+THINK_CLOSE = "</think>"
+THINKING_OPEN = "<thinking>"
+THINKING_CLOSE = "</thinking>"
+THINK_RE = re.compile(r"<(?:think|thinking)>(.*?)</(?:think|thinking)>", re.DOTALL)
+
+
+def split_thinking(text: str) -> tuple[str, str]:
+    """Split a model response into (thinking, answer).
+
+    Reasoning models (Qwen3, DeepSeek-R1 style) put their chain of thought
+    in a <think>...</think> block (some datasets use <thinking>...</thinking>)
+    and the final answer after it. An unclosed block means the model is
+    still thinking, so the whole tail is thinking and the answer is empty.
+    Text before the block, if any, is kept with the answer.
+    """
+    if not isinstance(text, str) or "<think" not in text:
+        return "", text or ""
+    match = THINK_RE.search(text)
+    if match:
+        thinking = match.group(1).strip()
+        answer = (text[: match.start()] + text[match.end():]).strip()
+        # Removing a mid-sentence block leaves a double space at the seam.
+        answer = re.sub(r"[ \t]+", " ", answer)
+        return thinking, answer
+    for open_tag in (THINK_OPEN, THINKING_OPEN):
+        if open_tag in text:
+            before, rest = text.split(open_tag, 1)
+            thinking = rest.strip()
+            return (thinking, before.strip()) if before.strip() else (thinking, "")
+    return "", text
+
+
+def think_stats(rows: list[dict[str, Any]]) -> dict[str, int]:
+    """Count <think> usage in a dataset: rows and blocks, plus unclosed blocks.
+
+    Assistant turns in chat rows and completions in prompt/completion rows
+    are scanned. Think tags are never stripped or rewritten by Forge: they
+    are ordinary assistant text that the model is trained to emit.
+    """
+    rows_with = blocks = unclosed = 0
+    for row in rows:
+        texts: list[str] = []
+        if isinstance(row.get("messages"), list):
+            texts = [m.get("content", "") for m in row["messages"] if isinstance(m, dict) and m.get("role") == "assistant" and isinstance(m.get("content"), str)]
+        elif isinstance(row.get("completion"), str):
+            texts = [row["completion"]]
+        combined = "\n".join(texts)
+        found = len(THINK_RE.findall(combined))
+        open_count = combined.count(THINK_OPEN) + combined.count(THINKING_OPEN)
+        if open_count:
+            rows_with += 1
+            blocks += found
+        if open_count > found:
+            unclosed += open_count - found
+    return {"think_rows": rows_with, "think_blocks": blocks, "unclosed_think": unclosed}
+
+
 def validate_rows(rows: list[dict[str, Any]]) -> tuple[str, list[str]]:
     if not rows:
         raise ValueError("The dataset has no examples.")
@@ -52,11 +110,18 @@ def validate_rows(rows: list[dict[str, Any]]) -> tuple[str, list[str]]:
                 raise ValueError("Example " + str(i) + ": messages must be a non-empty array")
             if any(not isinstance(m, dict) or not m.get("role") or not isinstance(m.get("content"), str) for m in messages):
                 raise ValueError("Example " + str(i) + ": messages need role and string content")
+            for m in messages:
+                if m.get("role") == "assistant" and think_stats([row])["unclosed_think"]:
+                    raise ValueError("Example " + str(i) + ": assistant turn has an unclosed <think> block. "
+                                     "Every <think> needs its </think>, or training teaches the model to never finish thinking.")
         return "chat", ["messages"]
     if "prompt" in first and "completion" in first:
         for i, row in enumerate(rows, 1):
             if not isinstance(row.get("prompt"), str) or not isinstance(row.get("completion"), str):
                 raise ValueError("Example " + str(i) + ": prompt and completion must be strings")
+            if think_stats([row])["unclosed_think"]:
+                raise ValueError("Example " + str(i) + ": completion has an unclosed <think> block. "
+                                 "Every <think> needs its </think>.")
         return "completion", ["prompt", "completion"]
     if "text" in first and all(isinstance(row.get("text"), str) for row in rows):
         return "text", ["text"]
@@ -102,6 +167,36 @@ def dataset_format_for(dataset_dir: Path) -> str | None:
             return validate_rows(rows)[0]
         except Exception:
             return None
+    return None
+
+
+def think_stats_for(dataset_dir: Path) -> dict[str, int]:
+    """Return think stats for a stored dataset, or zeros if it cannot be read."""
+    train_file = dataset_dir / "train.jsonl"
+    if not train_file.exists():
+        return {"think_rows": 0, "think_blocks": 0, "unclosed_think": 0}
+    try:
+        rows = [json.loads(line) for line in train_file.read_text(encoding="utf-8").splitlines() if line.strip()]
+    except Exception:
+        return {"think_rows": 0, "think_blocks": 0, "unclosed_think": 0}
+    return think_stats(rows)
+
+
+def validate_reasoning_training(dataset_format: str | None, stats: dict[str, int]) -> str | None:
+    """Validate a reasoning-training run. Returns an error string, or None if ok.
+
+    Reasoning training is SFT on chat data whose assistant turns contain
+    <think> blocks. mlx-lm needs no special flag for this: the think block
+    is part of the assistant response, so it gets loss like the rest of the
+    answer, and the trained model learns to emit <think>...</think> before
+    answering. It is rejected for CPT (raw text, no assistant turns) and
+    for datasets with no think rows at all, because that would just be
+    ordinary SFT under a reasoning label.
+    """
+    if dataset_format != "chat":
+        return "Reasoning training needs a chat dataset (messages with assistant turns). CPT text and prompt/completion data cannot carry <think> rows."
+    if stats.get("think_rows", 0) == 0:
+        return "Reasoning training needs a dataset with <think> rows. Upload chat data whose assistant turns contain <think>...</think> blocks first."
     return None
 
 
@@ -381,6 +476,7 @@ class TrainRequest(BaseModel):
     batch_size: int = Field(default=2, ge=1, le=128)
     fine_tune_type: str = "lora"
     training_mode: str = "sft"
+    reasoning_training: bool = False
     max_seq_length: int | None = Field(default=None, ge=128, le=16384)
     save_every: int | None = Field(default=None, ge=1, le=100000)
     steps_per_report: int = Field(default=10, ge=1, le=1000)
@@ -684,7 +780,9 @@ async def upload_dataset(file: UploadFile = File(...)) -> dict[str, Any]:
     with (folder / "train.jsonl").open("w", encoding="utf-8") as out:
         for row in rows:
             out.write(json.dumps(row, ensure_ascii=False) + "\n")
-    record = {"id": dataset_id, "name": filename, "examples": len(rows), "format": kind, "fields": fields, "bytes": len(raw), "created_at": now()}
+    stats = think_stats(rows)
+    record = {"id": dataset_id, "name": filename, "examples": len(rows), "format": kind, "fields": fields, "bytes": len(raw), "created_at": now(),
+              "think_rows": stats["think_rows"], "think_blocks": stats["think_blocks"]}
     (folder / "dataset.json").write_text(json.dumps(record, indent=2), encoding="utf-8")
     return record
 
@@ -705,6 +803,11 @@ def train(body: TrainRequest) -> dict[str, Any]:
     controls_error = validate_training_controls(body.num_layers, body.validation_fraction, body.compute_target)
     if controls_error:
         raise HTTPException(400, controls_error)
+    think = think_stats_for(dataset_dir)
+    if body.reasoning_training:
+        reasoning_error = validate_reasoning_training(dataset_format_for(dataset_dir), think)
+        if reasoning_error:
+            raise HTTPException(400, reasoning_error)
     if body.training_mode == "cpt":
         stats = cpt_text_stats(dataset_dir)
         if stats is not None and stats[1] < 100:
@@ -793,7 +896,7 @@ def train(body: TrainRequest) -> dict[str, Any]:
         command += ["--grad-checkpoint"]
     if body.resume_run_id and body.compute_target == "local":
         command += ["--resume-adapter-file", str(resume_file)]
-    meta = {"id": run_id, "model": body.model, "dataset_id": dataset_id, "iterations": body.iterations, "learning_rate": body.learning_rate, "batch_size": body.batch_size, "fine_tune_type": body.fine_tune_type, "training_mode": body.training_mode, "max_seq_length": body.max_seq_length or (2048 if body.training_mode == "cpt" else None), "save_every": body.save_every, "steps_per_report": body.steps_per_report, "seed": body.seed, "num_layers": body.num_layers, "grad_checkpoint": body.grad_checkpoint, "validation_fraction": body.validation_fraction, "steps_per_eval": body.steps_per_eval, "train_examples": train_examples, "valid_examples": valid_examples, "adapter_path": str(adapter_dir), "compute_target": body.compute_target, "status": "queued", "created_at": now()}
+    meta = {"id": run_id, "model": body.model, "dataset_id": dataset_id, "iterations": body.iterations, "learning_rate": body.learning_rate, "batch_size": body.batch_size, "fine_tune_type": body.fine_tune_type, "training_mode": body.training_mode, "reasoning_training": body.reasoning_training, "think_rows": think["think_rows"], "think_blocks": think["think_blocks"], "max_seq_length": body.max_seq_length or (2048 if body.training_mode == "cpt" else None), "save_every": body.save_every, "steps_per_report": body.steps_per_report, "seed": body.seed, "num_layers": body.num_layers, "grad_checkpoint": body.grad_checkpoint, "validation_fraction": body.validation_fraction, "steps_per_eval": body.steps_per_eval, "train_examples": train_examples, "valid_examples": valid_examples, "adapter_path": str(adapter_dir), "compute_target": body.compute_target, "status": "queued", "created_at": now()}
     (run_dir / "run.json").write_text(json.dumps(meta, indent=2), encoding="utf-8")
     with LOCK:
         JOBS[run_id] = {**meta, "kind": "training", "status": "queued", "progress": 0, "step": 0, "loss": None, "logs": []}
@@ -1064,7 +1167,8 @@ def chat(body: ChatRequest) -> dict[str, Any]:
             raise HTTPException(400, str(exc)) from exc
         except EngineError as exc:
             raise HTTPException(502, str(exc)) from exc
-        return {"response": text, "model": body.model, "runtime": body.runtime}
+        thinking, answer = split_thinking(text)
+        return {"response": text, "thinking": thinking, "answer": answer, "model": body.model, "runtime": body.runtime}
     _local_ready(body.runtime)
     adapter = _local_adapter(body.adapter_path)
     request_data = {"runtime": body.runtime, "model": body.model, "message": body.message, "system": body.system, "adapter_path": str(adapter) if adapter else None, "max_tokens": body.max_tokens, "temperature": body.temperature, "top_p": body.top_p, "repetition_penalty": body.repetition_penalty}
@@ -1076,9 +1180,70 @@ def chat(body: ChatRequest) -> dict[str, Any]:
     if result.returncode:
         raise HTTPException(502, tail_error(result.stderr or result.stdout))
     try:
-        return json.loads(result.stdout.strip().splitlines()[-1])
+        payload = json.loads(result.stdout.strip().splitlines()[-1])
     except Exception as exc:
         raise HTTPException(502, "Model runtime returned an unreadable response.") from exc
+    thinking, answer = split_thinking(payload.get("response", ""))
+    return {**payload, "thinking": thinking, "answer": answer}
+
+
+@app.post("/api/chat/stream")
+def chat_stream(body: ChatRequest) -> StreamingResponse:
+    """Stream chat tokens as server-sent events.
+
+    Each event is {"delta": "<next text>"}; the final event is
+    {"done": true, "thinking": "...", "answer": "...", "response": "..."}.
+    The UI splits <think> blocks live, so thinking appears in its own pane
+    while it streams and the answer appears once </think> arrives.
+    """
+    if body.runtime not in ENGINES:
+        raise HTTPException(400, "Choose one of: " + ", ".join(ENGINES) + ".")
+
+    def events():
+        full = ""
+        try:
+            if body.runtime in REMOTE_ENGINES:
+                messages = ([{"role": "system", "content": body.system}] if body.system else []) + [{"role": "user", "content": body.message}]
+                engine = remote_engine(body.runtime, body.endpoint, body.model, body.api_key)
+                for delta in engine.generate_stream(messages, max_tokens=body.max_tokens, temperature=body.temperature, top_p=body.top_p, repetition_penalty=body.repetition_penalty):
+                    if delta:
+                        full += delta
+                        yield "data: " + json.dumps({"delta": delta}, ensure_ascii=False) + "\n\n"
+            else:
+                _local_ready(body.runtime)
+                adapter = _local_adapter(body.adapter_path)
+                request_data = {"runtime": body.runtime, "model": body.model, "message": body.message, "system": body.system, "adapter_path": str(adapter) if adapter else None, "max_tokens": body.max_tokens, "temperature": body.temperature, "top_p": body.top_p, "repetition_penalty": body.repetition_penalty}
+                # Read the helper's stdout line by line so tokens reach
+                # the browser as they are generated, not after the run ends.
+                proc = subprocess.Popen([sys.executable, str(ROOT / "local_chat_stream.py")], stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+                try:
+                    proc.stdin.write(json.dumps(request_data))
+                    proc.stdin.close()
+                    for line in proc.stdout:
+                        try:
+                            chunk = json.loads(line)
+                        except Exception:
+                            continue
+                        if chunk.get("delta"):
+                            full += chunk["delta"]
+                            yield "data: " + json.dumps({"delta": chunk["delta"]}, ensure_ascii=False) + "\n\n"
+                    proc.wait(timeout=900)
+                except subprocess.TimeoutExpired:
+                    proc.kill()
+                    raise HTTPException(504, "Inference timed out after 15 minutes.")
+                if proc.returncode:
+                    err = proc.stderr.read() if proc.stderr else ""
+                    raise HTTPException(502, tail_error(err))
+        except HTTPException as exc:
+            yield "data: " + json.dumps({"error": exc.detail}, ensure_ascii=False) + "\n\n"
+            return
+        except (ValueError, EngineError) as exc:
+            yield "data: " + json.dumps({"error": str(exc)}, ensure_ascii=False) + "\n\n"
+            return
+        thinking, answer = split_thinking(full)
+        yield "data: " + json.dumps({"done": True, "thinking": thinking, "answer": answer, "response": full}, ensure_ascii=False) + "\n\n"
+
+    return StreamingResponse(events(), media_type="text/event-stream")
 
 @app.get("/api/engines")
 def engines() -> dict[str, Any]:

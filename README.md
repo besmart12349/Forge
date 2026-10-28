@@ -77,6 +77,18 @@ CPT teaches a base model a new domain, vocabulary, or code style from raw text, 
 CPT training itself runs through `mlx_lm lora` with `--max-seq-length`, so it needs an Apple silicon Mac with MLX installed, like all local Forge training. It has not been run on real MLX hardware in this change — verify on a Mac before relying on it.
 
 
+## Reasoning models: <think> training and visible thinking
+
+Reasoning models (Qwen3, DeepSeek-R1 style) put their chain of thought in a `<think>...</think>` block, then the final answer after it. Forge supports that end to end — yes, `<think>` is the bracket. Some datasets use `<thinking>...</thinking>` instead; Forge accepts both, and never rewrites either tag.
+
+**Datasets:** upload chat JSONL whose assistant turns contain `<think>...</think>` blocks. Forge counts them on upload (dataset record shows `think_rows` and `think_blocks`, and the Train page validation banner reports them), and **rejects unclosed `<think>` blocks** — training on those teaches a model to never finish thinking, and inference would swallow the whole answer into the thinking pane.
+
+**Training:** tick **Reasoning training** on the Train page. It requires a chat dataset with at least one `<think>` row (Forge rejects reasoning training on CPT text or think-free data, instead of silently running ordinary SFT). No special MLX flag is needed: the think block is part of the assistant response, so it gets loss like the rest of the answer, and the trained model learns to emit `<think>...</think>` before answering. Reasoning training works for local MLX and remote CUDA runs; the run record stores `reasoning_training`, `think_rows`, and `think_blocks`.
+
+**Inference:** chat now streams tokens from `/api/chat/stream` (SSE) on all engines — MLX and Transformers via local streaming workers, OpenAI-compatible and Ollama via their native streams. While a model is thinking, its thought appears live in a collapsible **Thinking** pane; once `</think>` arrives, the pane closes and the answer streams below it. Untick **Show model thinking** in Run settings to show only the final answer. The non-streaming `/api/chat` response also returns `thinking` and `answer` alongside `response` for callers that need the split.
+
+One tokenizer note: if a base model's tokenizer does not define `<think>` as a special token, it is tokenized as ordinary text pieces and still learned — it just is not a single token. Reasoning-capable bases (Qwen3, R1 distills) already define it. Real MLX streaming and reasoning training have not been run on Apple silicon in this change — verify on a Mac before relying on them, as with CPT.
+
 ## Training controls
 
 The Train page now exposes, in addition to steps, batch size, learning rate, method, mode and max sequence length:

@@ -72,6 +72,40 @@ def _auth(api_key: str | None) -> dict[str, str]:
     return {"Authorization": "Bearer " + api_key} if api_key else {}
 
 
+def openai_stream_delta(line: str) -> str | None:
+    """Extract one text delta from an OpenAI-style SSE line, or None.
+
+    Returns "" for a keep-alive / empty line and None for the [DONE] marker,
+    so callers can tell "no text yet" apart from "stream finished".
+    """
+    line = line.strip()
+    if not line.startswith("data:"):
+        return ""
+    data = line[5:].strip()
+    if data == "[DONE]":
+        return None
+    try:
+        payload = json.loads(data)
+    except json.JSONDecodeError:
+        return ""
+    try:
+        return str(payload["choices"][0]["delta"].get("content") or "")
+    except (KeyError, IndexError, TypeError):
+        return ""
+
+
+def ollama_stream_delta(line: str) -> str:
+    """Extract one text delta from an Ollama streaming JSON line."""
+    try:
+        payload = json.loads(line)
+    except json.JSONDecodeError:
+        return ""
+    try:
+        return str(payload["message"].get("content") or "")
+    except (KeyError, TypeError):
+        return ""
+
+
 class OpenAICompatible:
     name = "openai_compatible"
 
@@ -95,6 +129,27 @@ class OpenAICompatible:
             return str(data["choices"][0]["message"]["content"] or "")
         except (KeyError, IndexError, TypeError) as exc:
             raise EngineError("The endpoint returned a response without a chat message.") from exc
+
+    def generate_stream(self, messages: list[dict[str, str]], *, max_tokens: int, temperature: float, top_p: float, repetition_penalty: float = 1.0):
+        """Yield text deltas from the endpoint's native SSE stream."""
+        payload: dict[str, Any] = {"model": self.model, "messages": messages, "max_tokens": max_tokens, "temperature": temperature, "top_p": top_p, "stream": True}
+        if repetition_penalty != 1.0:
+            payload["repetition_penalty"] = repetition_penalty
+        req = urllib.request.Request(self.base + "/chat/completions", data=json.dumps(payload).encode("utf-8"),
+                                     headers={"Accept": "text/event-stream", "Content-Type": "application/json", **_auth(self.api_key)}, method="POST")
+        try:
+            response = urllib.request.urlopen(req, timeout=self.timeout)
+        except urllib.error.HTTPError as exc:
+            raise EngineError("HTTP " + str(exc.code) + " from " + self.base + "/chat/completions.") from exc
+        except (urllib.error.URLError, TimeoutError, ConnectionError) as exc:
+            raise EngineError("Could not reach " + self.base + ": " + str(exc)) from exc
+        with response:
+            for raw in response:
+                delta = openai_stream_delta(raw.decode("utf-8", errors="replace"))
+                if delta is None:
+                    break
+                if delta:
+                    yield delta
 
 
 class Ollama:
@@ -121,6 +176,28 @@ class Ollama:
             return str(data["message"]["content"] or "")
         except (KeyError, TypeError) as exc:
             raise EngineError("Ollama returned a response without a chat message.") from exc
+
+    def generate_stream(self, messages: list[dict[str, str]], *, max_tokens: int, temperature: float, top_p: float, repetition_penalty: float = 1.0):
+        """Yield text deltas from Ollama's newline-delimited JSON stream."""
+        payload = {
+            "model": self.model,
+            "messages": messages,
+            "stream": True,
+            "options": {"num_predict": max_tokens, "temperature": temperature, "top_p": top_p, "repeat_penalty": repetition_penalty},
+        }
+        req = urllib.request.Request(self.base + "/api/chat", data=json.dumps(payload).encode("utf-8"),
+                                     headers={"Content-Type": "application/json"}, method="POST")
+        try:
+            response = urllib.request.urlopen(req, timeout=self.timeout)
+        except urllib.error.HTTPError as exc:
+            raise EngineError("HTTP " + str(exc.code) + " from " + self.base + "/api/chat.") from exc
+        except (urllib.error.URLError, TimeoutError, ConnectionError) as exc:
+            raise EngineError("Could not reach " + self.base + ": " + str(exc)) from exc
+        with response:
+            for raw in response:
+                delta = ollama_stream_delta(raw.decode("utf-8", errors="replace"))
+                if delta:
+                    yield delta
 
 
 def remote_engine(runtime: str, endpoint: str | None, model: str, api_key: str | None = None) -> OpenAICompatible | Ollama:
@@ -212,3 +289,35 @@ def transformers_generate(model_id: str, adapter_path: str | None, messages: lis
     with torch.no_grad():
         output = model.generate(**inputs, **kwargs)
     return tokenizer.decode(output[0][inputs["input_ids"].shape[1]:], skip_special_tokens=True)
+
+
+def transformers_generate_stream(model_id: str, adapter_path: str | None, messages: list[dict[str, str]], *, max_tokens: int, temperature: float, top_p: float, repetition_penalty: float = 1.0):
+    """Yield text deltas from a Transformers model via TextIteratorStreamer.
+
+    skip_special_tokens is off so <think> blocks survive streaming (they
+    are special tokens in reasoning-model tokenizers); chat-template
+    end-of-turn markers are stripped instead, in the caller-facing text.
+    """
+    import torch
+    from transformers import TextIteratorStreamer
+
+    model, tokenizer, device = load_transformers(model_id, adapter_path)
+    if getattr(tokenizer, "chat_template", None):
+        prompt = tokenizer.apply_chat_template(messages, tokenize=False, add_generation_prompt=True)
+    else:
+        prompt = "\n\n".join(m["role"].capitalize() + ": " + m["content"] for m in messages) + "\n\nAssistant:"
+    inputs = tokenizer(prompt, return_tensors="pt").to(device)
+    streamer = TextIteratorStreamer(tokenizer, skip_prompt=True, skip_special_tokens=False)
+    kwargs: dict[str, Any] = {"max_new_tokens": max_tokens, "repetition_penalty": repetition_penalty,
+                              "pad_token_id": tokenizer.eos_token_id or tokenizer.pad_token_id, "streamer": streamer}
+    if temperature > 0:
+        kwargs.update(do_sample=True, temperature=temperature, top_p=top_p)
+    else:
+        kwargs["do_sample"] = False
+    thread = threading.Thread(target=lambda: model.generate(**inputs, **kwargs), daemon=True)
+    thread.start()
+    for chunk in streamer:
+        cleaned = chunk.replace("<|im_end|>", "").replace("<|endoftext|>", "")
+        if cleaned:
+            yield cleaned
+    thread.join()

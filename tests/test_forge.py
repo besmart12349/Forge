@@ -147,6 +147,68 @@ class ServerTests(unittest.TestCase):
     def test_now_includes_date(self):
         self.assertRegex(self.server.now(), r"\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}")
 
+    def test_split_thinking(self):
+        s = self.server.split_thinking
+        self.assertEqual(s("Let me think. <think>2+2 is 4</think> The answer is 4."), ("2+2 is 4", "Let me think. The answer is 4."))
+        self.assertEqual(s("<thinking>step one</thinking> Done."), ("step one", "Done."))
+        self.assertEqual(s("<think>still reasoning"), ("still reasoning", ""))
+        self.assertEqual(s("Plain answer, no thinking."), ("", "Plain answer, no thinking."))
+        self.assertEqual(s(""), ("", ""))
+
+    def test_think_stats(self):
+        rows = [
+            {"messages": [{"role": "user", "content": "q"}, {"role": "assistant", "content": "<think>a</think> 4"}]},
+            {"messages": [{"role": "user", "content": "q"}, {"role": "assistant", "content": "plain"}]},
+            {"prompt": "q", "completion": "<think>b</think> <think>c</think> done"},
+            {"messages": [{"role": "user", "content": "q"}, {"role": "assistant", "content": "<think>never closed"}]},
+        ]
+        stats = self.server.think_stats(rows)
+        self.assertEqual(stats["think_rows"], 3)
+        self.assertEqual(stats["think_blocks"], 3)
+        self.assertEqual(stats["unclosed_think"], 1)
+
+    def test_unclosed_think_rows_are_rejected(self):
+        with self.assertRaises(ValueError):
+            self.server.validate_rows([{"messages": [{"role": "user", "content": "q"}, {"role": "assistant", "content": "<think>oops"}]}])
+        with self.assertRaises(ValueError):
+            self.server.validate_rows([{"prompt": "q", "completion": "<think>oops"}])
+        kind, _ = self.server.validate_rows([{"messages": [{"role": "user", "content": "q"}, {"role": "assistant", "content": "<think>ok</think> done"}]}])
+        self.assertEqual(kind, "chat")
+
+    def test_reasoning_training_validation(self):
+        v = self.server.validate_reasoning_training
+        self.assertIsNone(v("chat", {"think_rows": 5, "think_blocks": 5}))
+        self.assertIsNotNone(v("text", {"think_rows": 5, "think_blocks": 5}))
+        self.assertIsNotNone(v("chat", {"think_rows": 0, "think_blocks": 0}))
+        self.assertIsNotNone(v(None, {"think_rows": 5, "think_blocks": 5}))
+
+    def test_train_request_reasoning_field(self):
+        default = self.server.TrainRequest(model="ml", dataset_id="abc123")
+        self.assertFalse(default.reasoning_training)
+        req = self.server.TrainRequest(model="ml", dataset_id="abc123", reasoning_training=True)
+        self.assertTrue(req.reasoning_training)
+
+
+class EngineStreamTests(unittest.TestCase):
+    """SSE / NDJSON delta parsing used by streaming chat (no network)."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.engines = load("engines")
+
+    def test_openai_stream_delta(self):
+        e = self.engines
+        self.assertEqual(e.openai_stream_delta('data: {"choices": [{"delta": {"content": "hi"}}]}'), "hi")
+        self.assertEqual(e.openai_stream_delta("data: [DONE]"), None)
+        self.assertEqual(e.openai_stream_delta(""), "")
+        self.assertEqual(e.openai_stream_delta('data: {"choices": [{"delta": {}}]}'), "")
+
+    def test_ollama_stream_delta(self):
+        e = self.engines
+        self.assertEqual(e.ollama_stream_delta('{"message": {"content": "hello"}}'), "hello")
+        self.assertEqual(e.ollama_stream_delta('{"done": true}'), "")
+        self.assertEqual(e.ollama_stream_delta("not json"), "")
+
 
 if __name__ == "__main__":
     unittest.main()
