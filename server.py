@@ -267,7 +267,13 @@ def validate_rows(rows: list[dict[str, Any]]) -> tuple[str, list[str]]:
             if not row["text"].strip():
                 raise ValueError("Example " + str(i) + ": text must not be empty.")
         return "text", ["text"]
-    raise ValueError("Expected JSONL with messages, prompt + completion, or text fields.")
+    if "user" in first and "assistant" in first and all(
+            isinstance(row.get("user"), str) and isinstance(row.get("assistant"), str) for row in rows):
+        for i, row in enumerate(rows, 1):
+            if not row["user"].strip() or not row["assistant"].strip():
+                raise ValueError("Example " + str(i) + ": user and assistant must not be empty.")
+        return "qa", ["user", "assistant"]
+    raise ValueError("Expected JSONL with messages, prompt + completion, user + assistant, or text fields.")
 
 def validate_training_mode(training_mode: str, dataset_format: str | None,
                              compute_target: str, fine_tune_type: str,
@@ -276,17 +282,23 @@ def validate_training_mode(training_mode: str, dataset_format: str | None,
 
     CPT (continued pretraining) is loss on raw text, not instruction tuning:
     it teaches a base model a new domain, code style, or vocabulary before
-    SFT. It therefore requires a text dataset and local MLX in Forge, and a
-    full fine-tune at a high learning rate is rejected because it is the
-    fastest way to catastrophically forget the base model.
+    SFT. It therefore requires local MLX in Forge, and a full fine-tune at a
+    high learning rate is rejected because it is the fastest way to
+    catastrophically forget the base model. Chat, prompt/completion, and
+    Q+A datasets are accepted for CPT: they are converted to plain text
+    first (see row_to_cpt_text), so loss covers the whole document, not
+    just an answer the way SFT masking does.
     """
     if training_mode not in {"sft", "cpt"}:
         return "Choose SFT or CPT training mode."
     if training_mode != "cpt":
+        if dataset_format == "qa":
+            return ("Q+A (user/assistant) datasets are for CPT conversion in Forge. "
+                    "For SFT, upload a messages dataset instead.")
         return None
-    if dataset_format != "text":
-        return ("CPT requires a text dataset (JSONL with a text field, or TXT). "
-                "Chat and prompt/completion datasets are for SFT.")
+    if dataset_format not in {"text", "chat", "completion", "qa"}:
+        return ("CPT needs a text, chat, prompt/completion, or Q+A dataset. "
+                "It converts chat, prompt/completion, and Q+A rows to plain text first.")
     if compute_target != "local":
         return "CPT is local MLX only in Forge. Remote CUDA training is SFT LoRA only."
     if fine_tune_type == "full" and learning_rate > 0.00005:
@@ -467,8 +479,65 @@ def validate_reasoning_training(dataset_format: str | None, stats: dict[str, int
     return None
 
 
+def row_to_cpt_text(row: dict[str, Any], row_index: int = 1) -> str:
+    """Render one dataset row as plain CPT text, whatever its stored format.
+
+    This is what lets CPT take standard Q+A datasets instead of text-only
+    rows. The rendering is deliberately plain and lossless about content:
+    - text rows pass through unchanged;
+    - chat rows become one "Role: content" block per turn, in order, so the
+      question and the answer stay together as one document;
+    - prompt/completion rows become the prompt followed by the completion;
+    - user/assistant rows become "User: ..." followed by "Assistant: ...".
+    Loss then covers the whole document, including the question/prompt. That
+    is the CPT trade-off versus SFT, where loss is masked to the answer:
+    CPT teaches the domain content, SFT teaches answering behaviour.
+    Image references are not rendered: vision rows are rejected for CPT
+    before this runs, so a row reaching here must be text-only.
+    """
+    if isinstance(row.get("text"), str):
+        text = row["text"].strip()
+        if text:
+            return text
+        raise ValueError(f"CPT example {row_index}: text must not be empty.")
+    if isinstance(row.get("messages"), list):
+        parts = []
+        for message in row["messages"]:
+            if not isinstance(message, dict):
+                continue
+            content = message_text(message).strip()
+            if not content:
+                continue
+            role = str(message.get("role") or "user").strip().capitalize()
+            parts.append(f"{role}: {content}")
+        if parts:
+            return "\n\n".join(parts)
+        raise ValueError(f"CPT example {row_index}: text must not be empty.")
+    if isinstance(row.get("prompt"), str) and isinstance(row.get("completion"), str):
+        parts = [p.strip() for p in (row["prompt"], row["completion"]) if p.strip()]
+        if parts:
+            return "\n\n".join(parts)
+        raise ValueError(f"CPT example {row_index}: text must not be empty.")
+    if isinstance(row.get("user"), str) and isinstance(row.get("assistant"), str):
+        parts = []
+        if row["user"].strip():
+            parts.append(f"User: {row['user'].strip()}")
+        if row["assistant"].strip():
+            parts.append(f"Assistant: {row['assistant'].strip()}")
+        if parts:
+            return "\n\n".join(parts)
+        raise ValueError(f"CPT example {row_index}: text must not be empty.")
+    raise ValueError(
+        f"CPT example {row_index}: expected text, messages, prompt + completion, "
+        "or user + assistant fields.")
+
+
 def cpt_text_stats(dataset_dir: Path) -> tuple[int, float] | None:
-    """Return (row count, mean text length) for a text dataset, or None."""
+    """Return (row count, mean converted-text length) for a CPT dataset, or None.
+
+    Counts rows convertible to CPT text (text, chat, prompt/completion, Q+A),
+    not only rows that already carry a text field.
+    """
     train_file = dataset_dir / "train.jsonl"
     if not train_file.exists():
         return None
@@ -478,9 +547,7 @@ def cpt_text_stats(dataset_dir: Path) -> tuple[int, float] | None:
             if not line.strip():
                 continue
             row = json.loads(line)
-            text = row.get("text")
-            if isinstance(text, str) and text.strip():
-                lengths.append(len(text.strip()))
+            lengths.append(len(row_to_cpt_text(row)))
     except Exception:
         return None
     if not lengths:
@@ -489,20 +556,21 @@ def cpt_text_stats(dataset_dir: Path) -> tuple[int, float] | None:
 
 
 def chunk_cpt_rows(rows: list[dict[str, Any]], max_seq_length: int) -> list[dict[str, Any]]:
-    """Split raw-text documents into manageable examples before MLX tokenizes them.
+    """Split CPT documents into manageable examples before MLX tokenizes them.
 
+    Rows are converted to plain text first (see row_to_cpt_text), so chat,
+    prompt/completion, and Q+A rows all work here, not only text rows.
     mlx-lm treats each JSONL line as one example and truncates examples to the
     configured sequence length. Chunking here avoids silently training only on
     the beginning of a long document. The character target is an approximation
     because token-to-character ratios vary across tokenizers and languages.
+    Chunks carry only a text field: a converted chat row must not reach
+    mlx-lm still carrying messages, or it would no longer be a CPT text row.
     """
     max_chars = max(256, min(int(max_seq_length) * 2, 32768))
     chunks: list[dict[str, Any]] = []
     for row_index, row in enumerate(rows, 1):
-        value = row.get("text")
-        if not isinstance(value, str) or not value.strip():
-            raise ValueError(f"CPT example {row_index}: text must not be empty.")
-        remaining = value.strip()
+        remaining = row_to_cpt_text(row, row_index)
         while len(remaining) > max_chars:
             # Prefer a whitespace boundary near the end of the window. If the
             # source is a long unbroken string, fall back to a hard boundary.
@@ -513,10 +581,10 @@ def chunk_cpt_rows(rows: list[dict[str, Any]], max_seq_length: int) -> list[dict
                 cut = max_chars
             part = remaining[:cut].strip()
             if part:
-                chunks.append({**row, "text": part})
+                chunks.append({"text": part})
             remaining = remaining[cut:].strip()
         if remaining:
-            chunks.append({**row, "text": remaining})
+            chunks.append({"text": remaining})
     if not chunks:
         raise ValueError("CPT dataset contains no non-empty text.")
     return chunks
@@ -1279,8 +1347,11 @@ def train(body: TrainRequest) -> dict[str, Any]:
     multi = len(dataset_dirs) > 1
     formats = [dataset_format_for(d) for d in dataset_dirs]
     known_formats = sorted({f for f in formats if f})
-    if len(known_formats) > 1:
+    if len(known_formats) > 1 and body.training_mode != "cpt":
         raise HTTPException(400, "Multiple datasets must share one format to train together (got " + ", ".join(known_formats) + ").")
+    # CPT converts every row to plain text first, so mixed text/chat/
+    # prompt-completion/Q+A datasets can train together as CPT text.
+    # SFT still needs one format, because mlx-lm reads the stored rows as-is.
     combined_format = known_formats[0] if known_formats else None
     if body.fine_tune_type not in {"lora", "dora", "full"}:
         raise HTTPException(400, "Choose LoRA, DoRA, or full fine-tuning.")
@@ -1328,7 +1399,7 @@ def train(body: TrainRequest) -> dict[str, Any]:
         if unsupported:
             raise HTTPException(400, "Vision training on MLX does not support " + ", ".join(unsupported) + " in Forge yet; unset them or train on remote CUDA.")
     if body.training_mode == "cpt" and all(cpt_text_stats(d) is None for d in dataset_dirs):
-        raise HTTPException(400, "CPT needs a readable text dataset with at least one non-empty text row.")
+        raise HTTPException(400, "CPT needs a readable dataset with at least one non-empty text, chat, prompt/completion, or Q+A row.")
     if body.compute_target not in {"local", "ssh_cuda"}:
         raise HTTPException(400, "Choose local MLX or remote SSH GPU compute.")
     if body.compute_target == "local":
@@ -1445,7 +1516,7 @@ def train(body: TrainRequest) -> dict[str, Any]:
             command += ["--resume-adapter-file", str(resume_file)]
     effective_num_layers = body.num_layers if body.num_layers is not None else (-1 if body.fine_tune_type == "full" else None)
     effective_grad_checkpoint = body.grad_checkpoint or (body.training_mode == "cpt" and body.fine_tune_type == "full")
-    meta = {"id": run_id, "model": body.model, "dataset_id": dataset_id, "dataset_ids": dataset_ids, "iterations": body.iterations, "learning_rate": body.learning_rate, "batch_size": body.batch_size, "fine_tune_type": body.fine_tune_type, "training_mode": body.training_mode, "reasoning_training": body.reasoning_training, "think_rows": think["think_rows"], "think_blocks": think["think_blocks"], "vision_rows": vstats["vision_rows"], "image_refs": vstats["image_refs"], "max_seq_length": body.max_seq_length or (2048 if body.training_mode == "cpt" else None), "save_every": body.save_every, "steps_per_report": body.steps_per_report, "seed": body.seed, "num_layers": effective_num_layers, "grad_checkpoint": effective_grad_checkpoint, "validation_fraction": body.validation_fraction, "steps_per_eval": body.steps_per_eval, "train_examples": train_examples, "valid_examples": valid_examples, "adapter_path": str(adapter_dir), "compute_target": body.compute_target, "status": "queued", "created_at": now()}
+    meta = {"id": run_id, "model": body.model, "dataset_id": dataset_id, "dataset_ids": dataset_ids, "dataset_formats": known_formats, "cpt_converted_to_text": body.training_mode == "cpt", "iterations": body.iterations, "learning_rate": body.learning_rate, "batch_size": body.batch_size, "fine_tune_type": body.fine_tune_type, "training_mode": body.training_mode, "reasoning_training": body.reasoning_training, "think_rows": think["think_rows"], "think_blocks": think["think_blocks"], "vision_rows": vstats["vision_rows"], "image_refs": vstats["image_refs"], "max_seq_length": body.max_seq_length or (2048 if body.training_mode == "cpt" else None), "save_every": body.save_every, "steps_per_report": body.steps_per_report, "seed": body.seed, "num_layers": effective_num_layers, "grad_checkpoint": effective_grad_checkpoint, "validation_fraction": body.validation_fraction, "steps_per_eval": body.steps_per_eval, "train_examples": train_examples, "valid_examples": valid_examples, "adapter_path": str(adapter_dir), "compute_target": body.compute_target, "status": "queued", "created_at": now()}
     (run_dir / "run.json").write_text(json.dumps(meta, indent=2), encoding="utf-8")
     with LOCK:
         JOBS[run_id] = {**meta, "kind": "training", "status": "queued", "progress": 0, "step": 0, "loss": None, "logs": []}

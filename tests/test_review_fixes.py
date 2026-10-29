@@ -556,11 +556,23 @@ class TrainEndpointTests(unittest.TestCase):
         self.assertEqual((record["train_examples"], record["valid_examples"]), (9, 3))
 
     def test_rejected_cpt_run_leaves_no_run_folder(self):
+        # Chat rows are now accepted for CPT (converted to text), so use a
+        # still-rejected CPT configuration — remote compute, which is SFT-only.
         dataset_id = self.upload(self.chat_content(3))
         before = {p.name for p in self.server.RUNS.iterdir()}
-        resp = self.client.post("/api/train", json={"model": "mlx-community/x", "dataset_id": dataset_id, "training_mode": "cpt", "iterations": 5})
+        resp = self.client.post("/api/train", json={"model": "mlx-community/x", "dataset_id": dataset_id, "training_mode": "cpt", "compute_target": "ssh_cuda", "iterations": 5})
         self.assertEqual(resp.status_code, 400)
         self.assertEqual({p.name for p in self.server.RUNS.iterdir()}, before)
+
+    def test_cpt_chat_run_converts_rows_to_text(self):
+        dataset_id = self.upload(self.chat_content(12))
+        resp = self.client.post("/api/train", json={"model": "mlx-community/x", "dataset_id": dataset_id, "training_mode": "cpt", "iterations": 5})
+        self.assertEqual(resp.status_code, 200, resp.text)
+        run_dir = self.server.RUNS / resp.json()["id"]
+        rows = [json.loads(line) for line in (run_dir / "data" / "train.jsonl").read_text(encoding="utf-8").split("\n") if line.strip()]
+        self.assertEqual(len(rows), 12)
+        self.assertTrue(all(set(row) == {"text"} for row in rows))
+        self.assertTrue(all("User: q" in row["text"] and "Assistant: a" in row["text"] for row in rows))
 
 
 class RunRestartTests(unittest.TestCase):

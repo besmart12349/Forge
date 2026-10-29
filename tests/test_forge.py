@@ -82,10 +82,33 @@ class ServerTests(unittest.TestCase):
         self.assertIsNone(v("sft", "chat", "local", "lora", 0.0001))
         self.assertIsNone(v("cpt", "text", "local", "lora", 0.0001))
         self.assertIsNone(v("cpt", "text", "local", "full", 0.00005))
-        self.assertIsNotNone(v("cpt", "chat", "local", "lora", 0.0001))
+        # CPT now converts chat, prompt/completion, and Q+A rows to plain text.
+        self.assertIsNone(v("cpt", "chat", "local", "lora", 0.0001))
+        self.assertIsNone(v("cpt", "completion", "local", "lora", 0.0001))
+        self.assertIsNone(v("cpt", "qa", "local", "lora", 0.0001))
         self.assertIsNotNone(v("cpt", "text", "ssh_cuda", "lora", 0.0001))
         self.assertIsNotNone(v("cpt", "text", "local", "full", 0.0001))
         self.assertIsNotNone(v("bogus", "text", "local", "lora", 0.0001))
+        self.assertIsNotNone(v("sft", "qa", "local", "lora", 0.0001))
+
+    def test_cpt_converts_chat_completion_and_qa_rows(self):
+        chat = {"messages": [{"role": "user", "content": "What is 2+2?"},
+                               {"role": "assistant", "content": "4"}]}
+        self.assertEqual(self.server.row_to_cpt_text(chat),
+                         "User: What is 2+2?\n\nAssistant: 4")
+        completion = {"prompt": "What is 2+2?", "completion": "4"}
+        self.assertEqual(self.server.row_to_cpt_text(completion),
+                         "What is 2+2?\n\n4")
+        qa = {"user": "What is 2+2?", "assistant": "4"}
+        self.assertEqual(self.server.row_to_cpt_text(qa),
+                         "User: What is 2+2?\n\nAssistant: 4")
+        self.assertEqual(self.server.row_to_cpt_text({"text": "  plain  "}), "plain")
+        chunks = self.server.chunk_cpt_rows([chat, completion, qa], max_seq_length=2048)
+        self.assertEqual(len(chunks), 3)
+        self.assertTrue(all(set(row) == {"text"} for row in chunks))
+        self.assertIn("User: What is 2+2?", chunks[0]["text"])
+        with self.assertRaisesRegex(ValueError, "text must not be empty"):
+            self.server.row_to_cpt_text({"messages": []})
 
     def test_train_request_cpt_fields(self):
         req = self.server.TrainRequest(model="mlx-community/Qwen2.5-1.5B-4bit",

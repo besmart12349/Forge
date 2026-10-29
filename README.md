@@ -66,11 +66,11 @@ For SSH cloud training, choose **Remote GPU · SSH / CUDA** under Train → Comp
 
 CPT teaches a base model a new domain, vocabulary, or code style from raw text, before any instruction tuning. In Forge, choose **CPT · continued pretraining** on the Train page:
 
-- **Dataset:** text only — JSONL rows with a `text` field (one document per row), or TXT. Chat and prompt/completion datasets are for SFT, and Forge rejects them for CPT.
+- **Dataset:** text, chat, prompt/completion, or Q+A — JSONL rows with a `text` field, `messages` with user/assistant roles, `prompt` + `completion`, or `user` + `assistant`. Chat, prompt/completion, and Q+A rows are converted to plain text first (question and answer together as one document), so loss covers the whole document. SFT is still the right mode for teaching answering behaviour, where loss is masked to the answer.
 - **Compute:** local Apple MLX only. Remote CUDA training stays SFT LoRA only.
 - **Loss:** on the full text sequence, with no chat template and no prompt masking. Default max sequence length is 2048 for CPT (configurable up to 16384).
 - **Method and learning rate:** LoRA, DoRA, or full fine-tuning. For full CPT, Forge requires a learning rate of at most 0.00005 — higher rates are the fastest way to catastrophically forget the base model. Full CPT also enables `--grad-checkpoint` automatically, trading compute for memory on a 24 GB Mac. Mix in general-domain text if you can, to reduce forgetting.
-- **Text preparation:** TXT uploads are treated as a raw-text corpus rather than one example per physical line. Before training, Forge chunks long `text` rows into smaller examples in a run-specific folder, leaving the uploaded dataset unchanged. The chunk size is character-based and approximate because tokenizers differ; MLX-LM still applies the selected token context length.
+- **Text preparation:** TXT uploads are treated as a raw-text corpus rather than one example per physical line. Before training, Forge converts chat, prompt/completion, and Q+A rows to plain text, then chunks long documents into smaller examples in a run-specific folder, leaving the uploaded dataset unchanged. The chunk size is character-based and approximate because tokenizers differ; MLX-LM still applies the selected token context length.
 - **Loss:** Forge deliberately does *not* pass `--mask-prompt` for CPT. That flag restricts loss to a response, which CPT text rows do not have; passing it would train on almost nothing.
 - **Workflow after CPT:** run SFT on instruction data, then evaluate, then export. A CPT adapter alone is not expected to chat well.
 
@@ -110,7 +110,7 @@ Not yet run on real hardware in this change: MLX-VLM training/inference and CUDA
 
 ## Multiple datasets in one run
 
-On the Train page, hold Cmd/Ctrl to select several datasets — they are combined in order into one run (a validation split shuffles the combined rows; CPT chunks the combined text). All datasets in a run must share one format (chat, prompt/completion, or text); a mixed-format combination is rejected. For vision, each row's images resolve from the dataset that row came from, so two datasets can both have `images/cat.jpg` without clobbering each other — including across the train/valid split.
+On the Train page, hold Cmd/Ctrl to select several datasets — they are combined in order into one run (a validation split shuffles the combined rows; CPT chunks the combined text). All datasets in an SFT run must share one format (chat, prompt/completion, or text); a mixed-format combination is rejected. CPT is the exception: it converts every row to plain text first, so mixed text/chat/prompt-completion/Q+A datasets can train together. For vision, each row's images resolve from the dataset that row came from, so two datasets can both have `images/cat.jpg` without clobbering each other — including across the train/valid split.
 
 Dataset uploads have no size cap. JSONL, CSV, and ZIP uploads stream to disk in 1 MB chunks and are validated row by row, so a multi-gigabyte dataset never sits in server memory; the only practical limit is free disk on the Mac. (TXT is one document and JSON arrays are parsed whole, so those two formats are still bounded by memory at validation.) ZIP safety checks still apply: no symlinks, no absolute paths, no parent traversal, and image references must resolve inside the bundle.
 

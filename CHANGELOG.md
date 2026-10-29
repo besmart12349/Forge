@@ -1,3 +1,7 @@
+## CPT now accepts Q+A datasets (unreleased)
+
+- **CPT no longer requires text-only rows.** Chat (`messages`), prompt/completion, and Q+A (`user` + `assistant`) datasets are converted to plain text before training: chat rows become `User: …` / `Assistant: …` blocks in order, prompt/completion rows become prompt followed by completion, and Q+A rows become `User: …` / `Assistant: …`. Converted chunks carry only a `text` field, so mlx-lm still trains CPT with loss on the full sequence. Mixed-format datasets can train together as CPT; SFT still requires one format. Vision rows are still rejected for CPT, and CPT is still local MLX only.
+
 ## Repository review round 2 (2026-10-28)
 
 ### Benchmark scoring and evaluation
