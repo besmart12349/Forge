@@ -1,0 +1,163 @@
+#!/usr/bin/env python3
+"""Forge.app launcher — no Terminal window, ever.
+
+Double-clicking Forge.app runs this file as the app's main executable, so
+macOS runs it without opening Terminal. It:
+  1. Copies the bundled Forge source into ~/Library/Application Support/Forge/app
+     (so a quarantined / read-only app bundle never blocks writing data, and
+     your datasets/runs survive app updates).
+  2. Creates a venv there on first run and installs requirements.txt.
+     On Apple Silicon that includes mlx-lm; on Intel, requirements.txt
+     already gates mlx-lm to arm64 only, so Intel gets everything else
+     (Ollama / remote engines) — MLX training is Apple-Silicon-only.
+  3. Starts uvicorn on http://127.0.0.1:8765 in the background and opens
+     your browser to it.
+  4. Stays alive as the Dock app. Quitting Forge from the Dock (or Cmd-Q)
+     stops the server. Closing the browser tab alone does NOT stop it —
+     quit the app to stop it.
+
+Errors are shown with a macOS dialog (osascript), never a Terminal window.
+Requires Python 3.11+ on the Mac. If it is missing, the dialog points at
+python.org's installer (no Terminal needed).
+"""
+from __future__ import annotations
+
+import os
+import shutil
+import signal
+import subprocess
+import sys
+import time
+import urllib.request
+from pathlib import Path
+
+APP = Path(__file__).resolve().parent.parent  # Contents/
+BUNDLED = APP / "Resources" / "forge"
+SUPPORT = Path.home() / "Library" / "Application Support" / "Forge"
+TARGET = SUPPORT / "app"
+VERSION_FILE = SUPPORT / "app-version.txt"
+BUNDLED_VERSION = "4eac9df"  # Forge main at packaging time
+URL = "http://127.0.0.1:8765"
+PORT = 8765
+
+
+def dialog(title: str, message: str, fatal: bool = True) -> None:
+    try:
+        script = (
+            'display dialog "%s" with title "%s" buttons {"OK"} '
+            'default button "OK" with icon stop' % (message.replace('"', "'"), title)
+        )
+        subprocess.run(["osascript", "-e", script], check=False)
+    except Exception:
+        pass
+    if fatal:
+        sys.exit(1)
+
+
+def notify(message: str) -> None:
+    try:
+        subprocess.run(
+            ["osascript", "-e", 'display notification "%s" with title "Forge"' % message],
+            check=False,
+        )
+    except Exception:
+        pass
+
+
+def already_running() -> bool:
+    try:
+        with urllib.request.urlopen(URL + "/", timeout=2) as r:
+            return r.status == 200
+    except Exception:
+        return False
+
+
+def main() -> int:
+    if sys.version_info < (3, 11):
+        dialog(
+            "Forge needs Python 3.11+",
+            "Install Python 3.11 or later from python.org, then open Forge again.",
+        )
+    if already_running():
+        subprocess.run(["open", URL], check=False)
+        return 0
+
+    SUPPORT.mkdir(parents=True, exist_ok=True)
+    # Refresh the installed copy when the bundled version changes, but never
+    # touch the user's forge-data or the existing venv.
+    installed_version = VERSION_FILE.read_text().strip() if VERSION_FILE.exists() else ""
+    if not TARGET.exists() or installed_version != BUNDLED_VERSION:
+        shutil.copytree(
+            BUNDLED, TARGET, dirs_exist_ok=True,
+            ignore=shutil.ignore_patterns("__pycache__", ".git", "forge-data", ".venv"),
+        )
+        VERSION_FILE.write_text(BUNDLED_VERSION)
+
+    venv_python = TARGET / ".venv" / "bin" / "python"
+    if not venv_python.exists():
+        notify("Forge is setting up for the first time — this can take a few minutes.")
+        r = subprocess.run([sys.executable, "-m", "venv", str(TARGET / ".venv")])
+        if r.returncode != 0:
+            dialog("Forge setup failed", "Could not create the Python environment.")
+    # Install deps if the marker imports are missing.
+    check = (
+        "import importlib.util as u; "
+        "assert u.find_spec('fastapi') and u.find_spec('uvicorn') "
+        "and u.find_spec('psutil') and u.find_spec('datasets')"
+    )
+    if subprocess.run([str(venv_python), "-c", check]).returncode != 0:
+        notify("Forge is installing its dependencies — this can take a few minutes.")
+        subprocess.run([str(venv_python), "-m", "pip", "install", "--upgrade", "pip", "--quiet"])
+        r = subprocess.run(
+            [str(venv_python), "-m", "pip", "install", "-r", str(TARGET / "requirements.txt")]
+        )
+        if r.returncode != 0:
+            dialog(
+                "Forge setup failed",
+                "Dependency installation failed. Check your internet connection and open Forge again.",
+            )
+
+    server = subprocess.Popen(
+        [str(venv_python), "-m", "uvicorn", "forge_app:app", "--app-dir", str(TARGET),
+         "--host", "127.0.0.1", "--port", str(PORT)],
+        cwd=str(TARGET), stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+    )
+
+    def stop(signum, frame):
+        try:
+            server.terminate()
+        except Exception:
+            pass
+        sys.exit(0)
+
+    signal.signal(signal.SIGTERM, stop)
+    signal.signal(signal.SIGINT, stop)
+
+    ok = False
+    for _ in range(120):
+        if server.poll() is not None:
+            break
+        try:
+            with urllib.request.urlopen(URL + "/", timeout=2) as r:
+                if r.status == 200:
+                    ok = True
+                    break
+        except Exception:
+            time.sleep(0.5)
+    if not ok:
+        try:
+            server.terminate()
+        except Exception:
+            pass
+        dialog("Forge could not start", "The Forge server exited during startup. Open Forge again.")
+    subprocess.run(["open", URL], check=False)
+    # Stay alive so the Dock app (and Quit) controls the server.
+    try:
+        server.wait()
+    except KeyboardInterrupt:
+        server.terminate()
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
