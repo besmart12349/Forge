@@ -226,6 +226,89 @@ class ServerTests(unittest.TestCase):
         self.assertTrue(req.reasoning_training)
 
 
+
+class CacheTests(unittest.TestCase):
+    """HF cache listing: models must not drop, corrupt, or appear unfinished."""
+
+    @classmethod
+    def setUpClass(cls):
+        try:
+            cls.server = load("server")
+        except ImportError as exc:
+            raise unittest.SkipTest("server dependencies not installed: " + str(exc))
+
+    def setUp(self):
+        import os, tempfile
+        self._tmp = tempfile.TemporaryDirectory()
+        self._root = Path(self._tmp.name)
+        self._hub = self._root / "hub"
+        self._models = self._root / "forge-models"
+        self._data = self._root / "forge-data"
+        self._models.mkdir(); self._data.mkdir()
+        self._old_env = dict(os.environ)
+        os.environ["HF_HUB_CACHE"] = str(self._hub)
+        os.environ.pop("HF_HOME", None)
+        self._old_models = self.server.MODELS
+        self._old_data = self.server.DATA
+        self.server.MODELS = self._models
+        self.server.DATA = self._data
+
+    def tearDown(self):
+        import os
+        os.environ.clear(); os.environ.update(self._old_env)
+        self.server.MODELS = self._old_models
+        self.server.DATA = self._old_data
+        self._tmp.cleanup()
+
+    def _complete(self, dirname):
+        d = self._hub / dirname / "snapshots" / "abc"
+        d.mkdir(parents=True)
+        (d / "config.json").write_text("{}")
+        return d
+
+    def test_decode_preserves_double_hyphen_and_single_segment(self):
+        self.assertEqual(self.server.decode_hub_dir("models--org--model--v2"), "org/model--v2")
+        self.assertEqual(self.server.decode_hub_dir("models--gpt2"), "gpt2")
+        self.assertEqual(self.server.decode_hub_dir("models--mlx-community--Qwen2.5-1.5B"), "mlx-community/Qwen2.5-1.5B")
+
+    def test_complete_listed_incomplete_not_and_hf_hub_cache_respected(self):
+        self._complete("models--mlx-community--Qwen2.5-1.5B-Instruct-4bit")
+        self._complete("models--org--model--v2")
+        self._complete("models--gpt2")
+        (self._hub / "models--org--incomplete-model" / "snapshots").mkdir(parents=True)
+        models = self.server.cached_models()
+        self.assertIn("mlx-community/Qwen2.5-1.5B-Instruct-4bit", models)
+        self.assertIn("org/model--v2", models)
+        self.assertIn("gpt2", models)
+        self.assertNotIn("org/incomplete-model", models)
+        self.assertNotIn("org/model/v2", models)
+
+    def test_cleanup_removes_only_incomplete_and_respects_pins(self):
+        self._complete("models--org--good-model")
+        bad = self._hub / "models--org--bad-model" / "snapshots"
+        bad.mkdir(parents=True)
+        pinned_bad = self._hub / "models--org--pinned-bad" / "snapshots"
+        pinned_bad.mkdir(parents=True)
+        self.server.save_cache_pins({"org/pinned-bad"})
+        result = self.server.cache_cleanup()
+        self.assertEqual(result["removed"], ["org/bad-model"])
+        self.assertFalse((self._hub / "models--org--bad-model").exists())
+        self.assertTrue((self._hub / "models--org--good-model").exists())
+        self.assertTrue((self._hub / "models--org--pinned-bad").exists())
+
+    def test_delete_refuses_pinned_and_path_traversal(self):
+        d = self._complete("models--org--good-model")
+        self.server.save_cache_pins({"org/good-model"})
+        with self.assertRaises(self.server.HTTPException):
+            self.server.cache_delete(self.server.CacheAction(model_id="org/good-model"))
+        self.assertTrue(d.parent.parent.exists())
+        self.server.cache_unpin(self.server.CacheAction(model_id="org/good-model"))
+        self.server.cache_delete(self.server.CacheAction(model_id="org/good-model"))
+        self.assertFalse((self._hub / "models--org--good-model").exists())
+        with self.assertRaises(self.server.HTTPException):
+            self.server.cache_delete(self.server.CacheAction(model_id="../outside"))
+
+
 class VisionTests(unittest.TestCase):
     """Vision dataset helpers, validation, and data preparation."""
 

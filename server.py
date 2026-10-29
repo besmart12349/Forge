@@ -638,12 +638,149 @@ def cached_metal_status() -> tuple[bool, str]:
         _STATUS["time"] = time.monotonic()
     return _STATUS["value"]
 
+def hub_cache_root() -> Path:
+    """Resolve the Hugging Face hub cache the same way huggingface_hub does.
+
+    The old code hardcoded ~/.cache/huggingface/hub, so any model downloaded
+    with HF_HOME or HF_HUB_CACHE set elsewhere silently vanished from Forge
+    (or the wrong cache was listed) depending on how Forge was launched.
+    """
+    if os.environ.get("HF_HUB_CACHE"):
+        return Path(os.environ["HF_HUB_CACHE"])
+    if os.environ.get("HF_HOME"):
+        return Path(os.environ["HF_HOME"]) / "hub"
+    return Path.home() / ".cache" / "huggingface" / "hub"
+
+
+def decode_hub_dir(name: str) -> str:
+    """Decode a hub cache directory name back to a repo id.
+
+    HF repo ids have exactly one slash, so split on the FIRST "--" only.
+    The old code replaced every "--" with "/", corrupting ids whose model
+    name itself contains "--" (org/model--v2 became org/model/v2, which
+    can never be downloaded again), and the old glob dropped single-segment
+    ids entirely (a dir named models--gpt2 has no second "--").
+    """
+    rest = name.removeprefix("models--")
+    if "--" in rest:
+        org, model = rest.split("--", 1)
+        return org + "/" + model
+    return rest
+
+
+def _dir_size_unique(path: Path) -> int:
+    seen: set[tuple[int, int]] = set()
+    total = 0
+    for root, _dirs, files in os.walk(path):
+        for filename in files:
+            try:
+                st = os.stat(os.path.join(root, filename))
+            except OSError:
+                continue
+            key = (st.st_dev, st.st_ino)
+            if key not in seen:
+                seen.add(key)
+                total += st.st_size
+    return total
+
+
+def _snapshot_file_count(path: Path) -> int:
+    snapshots = path / "snapshots"
+    if not snapshots.is_dir():
+        return 0
+    count = 0
+    for snapshot in snapshots.iterdir():
+        if not snapshot.is_dir():
+            continue
+        for _root, _dirs, files in os.walk(snapshot):
+            count += len(files)
+    return count
+
+
+_MODEL_FILE_SUFFIXES = (".safetensors", ".bin", ".gguf", ".pt", ".pth")
+
+
+def _local_model_dir_is_complete(path: Path) -> bool:
+    return any(
+        p.is_file() and (p.suffix in _MODEL_FILE_SUFFIXES or p.name in ("config.json", "adapter_config.json"))
+        for p in path.iterdir()
+    ) if path.is_dir() else False
+
+
+def cache_model_details() -> list[dict[str, Any]]:
+    """Every model Forge can actually use, with cache status.
+
+    A hub directory only counts as a cached model when it holds at least
+    one snapshot file. The old code listed any matching directory, so an
+    interrupted download appeared as a ready model, then "dropped" when
+    the incomplete snapshot was cleaned up or failed to load.
+    """
+    pins = load_cache_pins()
+    details: list[dict[str, Any]] = []
+    cache = hub_cache_root()
+    if cache.is_dir():
+        for entry in sorted(cache.iterdir(), key=lambda p: p.name):
+            if not entry.is_dir() or not entry.name.startswith("models--"):
+                continue
+            model_id = decode_hub_dir(entry.name)
+            files = _snapshot_file_count(entry)
+            details.append({
+                "id": model_id, "source": "hub", "path": str(entry),
+                "size_bytes": _dir_size_unique(entry), "files": files,
+                "complete": files > 0, "pinned": model_id in pins,
+            })
+    seen = {d["id"] for d in details}
+    if MODELS.is_dir():
+        for entry in sorted(MODELS.iterdir(), key=lambda p: p.name):
+            if not entry.is_dir() or entry.name in seen:
+                continue
+            if not _local_model_dir_is_complete(entry):
+                continue
+            details.append({
+                "id": entry.name, "source": "forge-data/models", "path": str(entry),
+                "size_bytes": _dir_size_unique(entry), "files": 0,
+                "complete": True, "pinned": entry.name in pins,
+            })
+    return details
+
+
 def cached_models() -> list[str]:
-    found: set[str] = set()
-    cache = Path.home() / ".cache" / "huggingface" / "hub"
-    if cache.exists():
-        found.update(p.name.removeprefix("models--").replace("--", "/") for p in cache.glob("models--*--*"))
-    return sorted(found)
+    """Ids of complete cached models, ready to pick in the UI."""
+    return sorted(d["id"] for d in cache_model_details() if d["complete"])
+
+
+def _cache_pins_path() -> Path:
+    return DATA / "cache-pins.json"
+
+
+def load_cache_pins() -> set[str]:
+    try:
+        raw = json.loads(_cache_pins_path().read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return set()
+    return {str(x) for x in raw} if isinstance(raw, list) else set()
+
+
+def save_cache_pins(pins: set[str]) -> None:
+    DATA.mkdir(parents=True, exist_ok=True)
+    _cache_pins_path().write_text(json.dumps(sorted(pins), indent=2), encoding="utf-8")
+
+
+def _resolve_cache_model(model_id: str) -> tuple[Path, dict[str, Any]] | None:
+    """Find a cached model's directory, refusing anything outside the cache.
+
+    model_id may contain one slash (org/name) or be a forge-data folder name.
+    Anything with "..", a leading slash, or a second slash is rejected.
+    """
+    if not model_id or model_id.startswith("/") or ".." in model_id.split("/") or model_id.count("/") > 1:
+        return None
+    for detail in cache_model_details():
+        if detail["id"] == model_id:
+            root = hub_cache_root() if detail["source"] == "hub" else MODELS
+            path = Path(detail["path"]).resolve()
+            if path == root.resolve() or root.resolve() in path.parents:
+                return path, detail
+    return None
 
 def start_job(job_id: str, command: list[str], env: dict[str, str] | None = None, input_data: str | None = None) -> None:
     def work() -> None:
@@ -1102,6 +1239,76 @@ def models() -> dict[str, Any]:
     if DEFAULT_MODEL not in items:
         items.insert(0, DEFAULT_MODEL)
     return {"models": items}
+
+
+@app.get("/api/cache")
+def cache_status() -> dict[str, Any]:
+    """Model cache controls: what is cached, where, how big, pinned or not.
+
+    Pinned models are never removed by cleanup. Nothing here deletes a
+    model on its own — deletion and cleanup are explicit POST actions.
+    """
+    details = cache_model_details()
+    return {
+        "cache_root": str(hub_cache_root()),
+        "forge_models_path": str(MODELS),
+        "total_bytes": sum(d["size_bytes"] for d in details),
+        "models": details,
+    }
+
+
+class CacheAction(BaseModel):
+    model_id: str
+
+
+@app.post("/api/cache/pin")
+def cache_pin(body: CacheAction) -> dict[str, Any]:
+    resolved = _resolve_cache_model(body.model_id.strip())
+    if resolved is None:
+        raise HTTPException(404, "That model is not in the Forge cache.")
+    pins = load_cache_pins()
+    pins.add(body.model_id.strip())
+    save_cache_pins(pins)
+    return {"pinned": sorted(pins)}
+
+
+@app.post("/api/cache/unpin")
+def cache_unpin(body: CacheAction) -> dict[str, Any]:
+    pins = load_cache_pins()
+    pins.discard(body.model_id.strip())
+    save_cache_pins(pins)
+    return {"pinned": sorted(pins)}
+
+
+@app.post("/api/cache/delete")
+def cache_delete(body: CacheAction) -> dict[str, Any]:
+    """Delete one cached model, explicitly. Pinned models refuse deletion."""
+    resolved = _resolve_cache_model(body.model_id.strip())
+    if resolved is None:
+        raise HTTPException(404, "That model is not in the Forge cache.")
+    path, detail = resolved
+    if detail["pinned"]:
+        raise HTTPException(409, "Unpin that model before deleting it.")
+    shutil.rmtree(path, ignore_errors=True)
+    return {"deleted": body.model_id.strip()}
+
+
+@app.post("/api/cache/cleanup")
+def cache_cleanup() -> dict[str, Any]:
+    """Remove only incomplete cached models — never a complete model.
+
+    Incomplete means a hub directory with no snapshot files at all (an
+    interrupted download). Complete models, pinned models, and exported
+    models in forge-data/models are left alone.
+    """
+    removed: list[str] = []
+    for detail in cache_model_details():
+        if detail["source"] != "hub" or detail["complete"] or detail["pinned"]:
+            continue
+        path = Path(detail["path"])
+        shutil.rmtree(path, ignore_errors=True)
+        removed.append(detail["id"])
+    return {"removed": removed}
 
 
 @app.get("/api/hub/models")

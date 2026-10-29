@@ -1,3 +1,11 @@
+## Model cache fixes and cache controls (unreleased)
+
+- **Cached models no longer drop randomly.** `cached_models()` hardcoded `~/.cache/huggingface/hub`, ignoring `HF_HUB_CACHE`/`HF_HOME`, so models downloaded to another cache never appeared. It now resolves the cache the same way huggingface_hub does.
+- **Model ids no longer corrupt or vanish.** The old code replaced every `--` with `/`, turning `org/model--v2` into the undownloadable `org/model/v2`, and its `models--*--*` glob dropped single-segment ids like `gpt2`. Ids are now decoded by splitting on the first `--` only, and single-segment ids are kept.
+- **Incomplete downloads no longer pose as ready models.** A hub directory with no snapshot files used to be listed as cached, then "dropped" when it failed to load or was cleaned up. Only directories with at least one snapshot file are offered in the model picker; incomplete ones are shown separately in the cache view.
+- **Exported models are now listed.** Complete model folders in `forge-data/models` (MLX fusions) are included in the picker, not just Hugging Face cache entries.
+- **Cache controls (Compute page + API).** `GET /api/cache` lists every cached model with source, path, size, completeness, and pin state. Pin a model to protect it, delete a single cached model (pinned models refuse deletion until unpinned), and `POST /api/cache/cleanup` removes only incomplete downloads — never a complete or pinned model. Pins live in `forge-data/cache-pins.json`.
+
 ## CPT now accepts Q+A datasets (unreleased)
 
 - **CPT no longer requires text-only rows.** Chat (`messages`), prompt/completion, and Q+A (`user` + `assistant`) datasets are converted to plain text before training: chat rows become `User: …` / `Assistant: …` blocks in order, prompt/completion rows become prompt followed by completion, and Q+A rows become `User: …` / `Assistant: …`. Converted chunks carry only a `text` field, so mlx-lm still trains CPT with loss on the full sequence. Mixed-format datasets can train together as CPT; SFT still requires one format. Vision rows are still rejected for CPT, and CPT is still local MLX only.
