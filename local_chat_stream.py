@@ -48,7 +48,9 @@ elif runtime == "transformers":
     ):
         print(json.dumps({"delta": delta}, ensure_ascii=False), flush=True)
 elif runtime == "mlx":
-    from mlx_lm import generate, load
+    # stream_generate yields one response per token batch. (mlx_lm.generate
+    # returns a finished string and has no stream option, so it cannot stream.)
+    from mlx_lm import load, stream_generate
     from mlx_lm.sample_utils import make_logits_processors, make_sampler
 
     model, tokenizer = load(request["model"], adapter_path=request.get("adapter_path") or None)
@@ -56,17 +58,15 @@ elif runtime == "mlx":
         prompt = tokenizer.apply_chat_template(messages, tokenize=False, add_generation_prompt=True)
     else:
         prompt = "\n\n".join(item["role"].capitalize() + ": " + item["content"] for item in messages) + "\n\nAssistant:"
-    for chunk in generate(
+    for response in stream_generate(
         model,
         tokenizer,
-        prompt=prompt,
+        prompt,
         max_tokens=max_tokens,
         sampler=make_sampler(temperature, top_p=top_p),
         logits_processors=make_logits_processors(repetition_penalty=repetition_penalty if repetition_penalty > 1.0 else None),
-        stream=True,
-        verbose=False,
     ):
-        text = getattr(chunk, "text", "") or ""
+        text = getattr(response, "text", "") or ""
         if text:
             print(json.dumps({"delta": text}, ensure_ascii=False), flush=True)
 else:

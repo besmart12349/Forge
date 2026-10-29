@@ -1,172 +1,285 @@
 #!/usr/bin/env python3
-"""Simple CUDA LoRA worker for Forge remote SSH GPU hosts.
+"""LoRA worker for Forge's SSH CUDA target (text SFT and vision-language SFT).
 
-Install remotely with:
-  pip install torch transformers datasets peft accelerate
+Copied to the remote host by the Forge server with train.jsonl. Install the
+remote dependencies once:
+  pip install torch transformers datasets peft accelerate pillow
+
+Training data rules (matching the local MLX path):
+  * chat rows (messages): the model's chat template, rendered as text. The
+    template already writes the beginning-of-sequence token, so it is not
+    added a second time.
+  * prompt/completion rows: prompt + completion, with an end-of-sequence token
+    appended so the model learns where answers stop.
+  * text rows: the text, with an end-of-sequence token appended.
+  * labels are masked only where the batch is padded. The real end-of-sequence
+    token stays in the loss (masking every EOS would teach the model never to stop).
+  * vision rows: processor output per example; pixel tensors are concatenated
+    across the batch, which matches how image-text processors lay them out.
 """
-import argparse, json, pathlib, torch
-from datasets import Dataset
-from peft import LoraConfig, PeftModel, TaskType, get_peft_model
-from transformers import AutoModelForCausalLM, AutoTokenizer, Trainer, TrainerCallback, TrainingArguments, DataCollatorForLanguageModeling
+from __future__ import annotations
 
-p = argparse.ArgumentParser()
-p.add_argument("--model", required=True)
-p.add_argument("--data", required=True)
-p.add_argument("--output-dir", required=True)
-p.add_argument("--iters", type=int, required=True)
-p.add_argument("--learning-rate", type=float, required=True)
-p.add_argument("--batch-size", type=int, required=True)
-p.add_argument("--resume-adapter")
-p.add_argument("--save-every", type=int, default=None)
-p.add_argument("--seed", type=int, default=None)
-p.add_argument("--max-seq-length", type=int, default=2048)
-p.add_argument("--vision", action="store_true", help="Vision-language training: rows have messages plus an images list")
-a = p.parse_args()
-if not torch.cuda.is_available():
-    raise SystemExit("No CUDA GPU is visible on this remote worker.")
-rows = [json.loads(line) for line in pathlib.Path(a.data).read_text(encoding="utf-8").split("\n") if line.strip()]
-if a.vision:
-    # Vision-language training (Qwen2-VL / Qwen2.5-VL style via Transformers).
-    # Rows are Forge-normalized: messages (text only) plus an images list of
-    # paths relative to the data file. Loss is on the full sequence, not
-    # response-only: masking prompt tokens around image tokens is model-
-    # specific, and full-sequence loss avoids silently training on nothing.
+import argparse
+import json
+import pathlib
+import sys
+
+ROW_TEXT_FIELDS = ("text",)
+
+
+def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
+    p = argparse.ArgumentParser()
+    p.add_argument("--model", required=True)
+    p.add_argument("--data", required=True)
+    p.add_argument("--output-dir", required=True)
+    p.add_argument("--iters", type=int, required=True)
+    p.add_argument("--learning-rate", type=float, required=True)
+    p.add_argument("--batch-size", type=int, required=True)
+    p.add_argument("--resume-adapter")
+    p.add_argument("--save-every", type=int, default=None)
+    p.add_argument("--seed", type=int, default=None)
+    p.add_argument("--max-seq-length", type=int, default=2048)
+    p.add_argument("--lora-rank", type=int, default=16)
+    p.add_argument("--lora-alpha", type=int, default=32)
+    p.add_argument("--lora-dropout", type=float, default=0.05)
+    p.add_argument("--vision", action="store_true", help="Vision-language training: rows have messages plus an images list")
+    return p.parse_args(argv)
+
+
+def read_rows(path: str) -> list[dict]:
+    rows = []
+    for number, line in enumerate(pathlib.Path(path).read_text(encoding="utf-8").split("\n"), 1):
+        if not line.strip():
+            continue
+        try:
+            rows.append(json.loads(line))
+        except json.JSONDecodeError as exc:
+            raise SystemExit("Invalid JSON on line " + str(number) + " of " + path + ": " + str(exc))
+    if not rows:
+        raise SystemExit("The training file has no examples.")
+    return rows
+
+
+def render_chat(tokenizer, messages: list[dict]) -> str:
+    """Render chat messages with the model's template, or a plain role-prefixed fallback."""
+    if getattr(tokenizer, "chat_template", None):
+        try:
+            return tokenizer.apply_chat_template(messages, tokenize=False)
+        except (ValueError, TypeError, KeyError) as exc:
+            print("Warning: tokenizer chat template could not be applied; using role-prefixed text instead (" + str(exc).splitlines()[0] + ")", flush=True)
+    return "\n".join(str(m.get("role", "user")) + ": " + str(m.get("content", "")) for m in messages)
+
+
+def encode_text_row(tokenizer, row: dict, max_length: int) -> list[int]:
+    """Token ids for one text-style row, with the correct special-token handling."""
+    eos = tokenizer.eos_token or ""
+    if isinstance(row.get("messages"), list):
+        # The chat template already contains its own BOS/EOS handling, so do not add special tokens again.
+        text = render_chat(tokenizer, row["messages"])
+        ids = tokenizer(text, add_special_tokens=False, truncation=True, max_length=max_length)["input_ids"]
+        return ids
+    if "prompt" in row and "completion" in row:
+        text = str(row["prompt"]) + str(row["completion"]) + eos
+    else:
+        text = str(row.get(ROW_TEXT_FIELDS[0], "")) + eos
+    return tokenizer(text, truncation=True, max_length=max_length)["input_ids"]
+
+
+def pad_batch(sequences: list[list[int]], pad_id: int) -> tuple:
+    """Right-pad token sequences. Returns (input_ids, attention_mask, labels) as nested lists.
+
+    Labels are -100 only at padding positions, so real tokens (including the
+    end-of-sequence token) receive loss.
+    """
+    longest = max(len(s) for s in sequences)
+    input_ids, attention, labels = [], [], []
+    for seq in sequences:
+        pad = longest - len(seq)
+        input_ids.append(list(seq) + [pad_id] * pad)
+        attention.append([1] * len(seq) + [0] * pad)
+        labels.append(list(seq) + [-100] * pad)
+    return input_ids, attention, labels
+
+
+def build_text_dataset(tokenizer, rows: list[dict], max_seq_length: int):
+    from datasets import Dataset
+
+    encoded = [encode_text_row(tokenizer, row, max_seq_length) for row in rows]
+    encoded = [ids for ids in encoded if ids]
+    if not encoded:
+        raise SystemExit("No training row produced any tokens. Check the dataset and tokenizer.")
+    return Dataset.from_dict({"input_ids": encoded})
+
+
+def make_text_collator(tokenizer):
+    import torch
+
+    pad_id = tokenizer.pad_token_id if tokenizer.pad_token_id is not None else (tokenizer.eos_token_id or 0)
+
+    def collate(batch):
+        input_ids, attention, labels = pad_batch([item["input_ids"] for item in batch], pad_id)
+        return {
+            "input_ids": torch.tensor(input_ids, dtype=torch.long),
+            "attention_mask": torch.tensor(attention, dtype=torch.long),
+            "labels": torch.tensor(labels, dtype=torch.long),
+        }
+
+    return collate
+
+
+def build_vision_features(processor, rows: list[dict], data_dir: pathlib.Path, max_seq_length: int) -> list[dict]:
     from PIL import Image
-    from transformers import AutoModelForImageTextToText, AutoProcessor
-    processor = AutoProcessor.from_pretrained(a.model, use_fast=True)
+
     tokenizer = processor.tokenizer
-    if tokenizer.pad_token is None:
-        tokenizer.pad_token = tokenizer.eos_token
-    data_dir = pathlib.Path(a.data).parent
-    def render_vision(row):
+    features = []
+    for row in rows:
         messages = row.get("messages", [])
-        if getattr(processor, "chat_template", None):
-            try:
-                text = processor.apply_chat_template(messages, tokenize=False)
-            except (ValueError, TypeError, KeyError):
-                text = "\n".join(str(m.get("role", "user")) + ": " + str(m.get("content", "")) for m in messages)
-        else:
-            text = "\n".join(str(m.get("role", "user")) + ": " + str(m.get("content", "")) for m in messages)
+        text = render_chat(processor, messages) if getattr(processor, "chat_template", None) else render_chat(tokenizer, messages)
         images = []
         for ref in row.get("images", []):
             path = pathlib.Path(ref)
             if not path.is_absolute():
                 path = data_dir / path
             images.append(Image.open(path).convert("RGB"))
-        encoded = processor(text=text, images=images if images else None, return_tensors="pt", truncation=True, max_length=a.max_seq_length)
-        item = {k: v[0] for k, v in encoded.items()}
+        encoded = processor(text=text, images=images or None, return_tensors="pt", truncation=True, max_length=max_seq_length)
+        item = {}
+        for key, value in encoded.items():
+            # Token-level tensors have a batch dimension of 1; pixel tensors are already laid out per image.
+            item[key] = value[0] if key in ("input_ids", "attention_mask") else value
         item["labels"] = item["input_ids"].clone()
-        return item
-    features = [render_vision(row) for row in rows]
-    def vision_collator(batch):
-        max_len = max(len(f["input_ids"]) for f in batch)
-        pad_id = tokenizer.pad_token_id or 0
-        input_ids, labels, attention = [], [], []
-        for f in batch:
-            ids = f["input_ids"].tolist()
-            pad = max_len - len(ids)
-            input_ids.append(ids + [pad_id] * pad)
-            labels.append(f["labels"].tolist() + [-100] * pad)
-            attention.append(f.get("attention_mask", torch.ones(len(ids), dtype=torch.long)).tolist() + [0] * pad)
-        out = {"input_ids": torch.tensor(input_ids), "labels": torch.tensor(labels), "attention_mask": torch.tensor(attention)}
-        if any("pixel_values" in f for f in batch):
-            out["pixel_values"] = torch.stack([f["pixel_values"] for f in batch if "pixel_values" in f])
-        if any("image_grid_thw" in f for f in batch):
-            out["image_grid_thw"] = torch.stack([f["image_grid_thw"] for f in batch if "image_grid_thw" in f])
+        features.append(item)
+    return features
+
+
+def make_vision_collator(tokenizer):
+    import torch
+
+    pad_id = tokenizer.pad_token_id if tokenizer.pad_token_id is not None else (tokenizer.eos_token_id or 0)
+
+    def collate(batch):
+        input_ids, attention, labels = pad_batch([f["input_ids"].tolist() for f in batch], pad_id)
+        out = {
+            "input_ids": torch.tensor(input_ids, dtype=torch.long),
+            "attention_mask": torch.tensor(attention, dtype=torch.long),
+            "labels": torch.tensor(labels, dtype=torch.long),
+        }
+        # Concatenate along dim 0 so a flattened patch layout (Qwen-VL style) and a
+        # per-image batch layout (LLaVA style) both come out as the model expects.
+        for key in ("pixel_values", "image_grid_thw"):
+            values = [f[key] for f in batch if key in f]
+            if values:
+                out[key] = torch.cat(values, dim=0)
         return out
-    # Vision training runs here and exits; the text pipeline below is non-vision only.
-    bf16 = torch.cuda.is_bf16_supported()
-    dtype = torch.bfloat16 if bf16 else torch.float16
-    vmodel = AutoModelForImageTextToText.from_pretrained(a.model, torch_dtype=dtype, device_map="auto")
-    if a.resume_adapter:
-        vmodel = PeftModel.from_pretrained(vmodel, a.resume_adapter, is_trainable=True)
-    else:
-        vconfig = LoraConfig(task_type=TaskType.CAUSAL_LM, r=16, lora_alpha=32, lora_dropout=0.05, target_modules="all-linear")
-        vmodel = get_peft_model(vmodel, vconfig)
-    vmodel.enable_input_require_grads()
-    if a.seed is not None:
-        torch.manual_seed(a.seed)
-    vargs = TrainingArguments(
-        output_dir=a.output_dir, max_steps=a.iters, per_device_train_batch_size=a.batch_size,
-        learning_rate=a.learning_rate, logging_steps=1, save_strategy="steps",
-        save_steps=a.save_every or max(1, min(100, a.iters)), save_total_limit=2, report_to="none",
-        seed=a.seed if a.seed is not None else 42,
+
+    return collate
+
+
+def lora_config(args: argparse.Namespace):
+    from peft import LoraConfig, TaskType
+
+    return LoraConfig(task_type=TaskType.CAUSAL_LM, r=args.lora_rank, lora_alpha=args.lora_alpha,
+                      lora_dropout=args.lora_dropout, target_modules="all-linear")
+
+
+class ForgeLog:
+    """Print the line the Forge server parses for step and loss. (Trainer dict logs are not parseable.)"""
+
+    def __init__(self, total: int):
+        from transformers import TrainerCallback
+
+        self.total = total
+        outer = self
+
+        class _Callback(TrainerCallback):
+            def on_log(self, args, state, control, logs=None, **kwargs):
+                if logs and "loss" in logs:
+                    print("Iter " + str(state.global_step) + "/" + str(outer.total) + " loss=" + str(round(float(logs["loss"]), 4)), flush=True)
+
+        self.callback = _Callback()
+
+
+def training_arguments(args: argparse.Namespace, bf16: bool):
+    from transformers import TrainingArguments
+
+    checkpoint_dir = args.output_dir.rstrip("/") + "-checkpoints"
+    return TrainingArguments(
+        output_dir=checkpoint_dir, max_steps=args.iters, per_device_train_batch_size=args.batch_size,
+        learning_rate=args.learning_rate, logging_steps=1, save_strategy="steps",
+        save_steps=args.save_every or max(1, min(100, args.iters)), save_total_limit=2, report_to="none",
+        seed=args.seed if args.seed is not None else 42,
         bf16=bf16, fp16=not bf16, gradient_checkpointing=True,
         gradient_accumulation_steps=1, remove_unused_columns=False,
         gradient_checkpointing_kwargs={"use_reentrant": False},
     )
-    class ForgeVisionLog(TrainerCallback):
-        def on_log(self, args, state, control, logs=None, **kwargs):
-            if logs and "loss" in logs:
-                print("Iter " + str(state.global_step) + "/" + str(a.iters) + " loss=" + str(round(float(logs["loss"]), 4)), flush=True)
-    vtrainer = Trainer(model=vmodel, args=vargs, train_dataset=features, callbacks=[ForgeVisionLog()], data_collator=vision_collator)
-    vtrainer.train()
-    vtrainer.save_model(a.output_dir)
-    processor.save_pretrained(a.output_dir)
-    print("Forge adapter saved to " + a.output_dir, flush=True)
-    raise SystemExit(0)
-else:
-    tokenizer = AutoTokenizer.from_pretrained(a.model, use_fast=True)
+
+
+def train_text(args: argparse.Namespace, dtype, bf16: bool) -> None:
+    from transformers import AutoModelForCausalLM, AutoTokenizer, Trainer
+
+    tokenizer = AutoTokenizer.from_pretrained(args.model, use_fast=True)
     if tokenizer.pad_token is None:
         tokenizer.pad_token = tokenizer.eos_token
-def render(row):
-    if isinstance(row.get("messages"), list):
-        # Some Hugging Face tokenizers ship without a chat template, and some
-        # expose a template that still raises ValueError when rendered. Neither
-        # should abort a training run: use the model's template when valid and
-        # fall back to a simple role-prefixed text format otherwise.
-        if getattr(tokenizer, "chat_template", None):
-            try:
-                return tokenizer.apply_chat_template(row["messages"], tokenize=False)
-            except (ValueError, TypeError, KeyError) as exc:
-                print(
-                    "Warning: tokenizer chat template could not be applied; "
-                    "using role-prefixed text instead (" + str(exc).splitlines()[0] + ")",
-                    flush=True,
-                )
-        return "\n".join(
-            str(m.get("role", "user")) + ": " + str(m.get("content", ""))
-            for m in row["messages"]
-        )
-    if "prompt" in row and "completion" in row:
-        return str(row["prompt"]) + "\n" + str(row["completion"])
-    return str(row.get("text", ""))
-texts = [render(row) for row in rows]
-dataset = Dataset.from_dict({"text": texts})
-def tokenize(batch):
-    return tokenizer(batch["text"], truncation=True, max_length=a.max_seq_length)
-dataset = dataset.map(tokenize, batched=True, remove_columns=["text"])
-bf16 = torch.cuda.is_bf16_supported()
-dtype = torch.bfloat16 if bf16 else torch.float16
-model = AutoModelForCausalLM.from_pretrained(a.model, torch_dtype=dtype, device_map="auto")
-if a.resume_adapter:
-    model = PeftModel.from_pretrained(model, a.resume_adapter, is_trainable=True)
-else:
-    config = LoraConfig(task_type=TaskType.CAUSAL_LM, r=16, lora_alpha=32, lora_dropout=0.05, target_modules="all-linear")
-    model = get_peft_model(model, config)
-# Gradient checkpointing with frozen embeddings otherwise yields no gradients through LoRA layers.
-model.enable_input_require_grads()
-if a.seed is not None:
-    torch.manual_seed(a.seed)
-args = TrainingArguments(
-    output_dir=a.output_dir, max_steps=a.iters, per_device_train_batch_size=a.batch_size,
-    learning_rate=a.learning_rate, logging_steps=1, save_strategy="steps",
-    save_steps=a.save_every or max(1, min(100, a.iters)), save_total_limit=2, report_to="none",
-    seed=a.seed if a.seed is not None else 42,
-    bf16=bf16, fp16=not bf16, gradient_checkpointing=True,
-    gradient_accumulation_steps=1, remove_unused_columns=False,
-    gradient_checkpointing_kwargs={"use_reentrant": False},
-)
-class ForgeLog(TrainerCallback):
-    """Print lines the Forge server parses for step and loss (Trainer's dict logs are not parseable)."""
-    def on_log(self, args, state, control, logs=None, **kwargs):
-        if logs and "loss" in logs:
-            print("Iter " + str(state.global_step) + "/" + str(a.iters) + " loss=" + str(round(float(logs["loss"]), 4)), flush=True)
+    dataset = build_text_dataset(tokenizer, read_rows(args.data), args.max_seq_length)
+    model = AutoModelForCausalLM.from_pretrained(args.model, torch_dtype=dtype, device_map="auto")
+    model = wrap_lora(model, args)
+    training = training_arguments(args, bf16)
+    log = ForgeLog(args.iters)
+    trainer = Trainer(model=model, args=training, train_dataset=dataset, callbacks=[log.callback], data_collator=make_text_collator(tokenizer))
+    trainer.train()
+    trainer.save_model(args.output_dir)
+    tokenizer.save_pretrained(args.output_dir)
+    print("Forge adapter saved to " + args.output_dir, flush=True)
 
-trainer = Trainer(model=model, args=args, train_dataset=dataset, callbacks=[ForgeLog()],
-                  data_collator=DataCollatorForLanguageModeling(tokenizer=tokenizer, mlm=False))
-trainer.train()
-trainer.save_model(a.output_dir)
-tokenizer.save_pretrained(a.output_dir)
-print("Forge adapter saved to " + a.output_dir, flush=True)
 
+def train_vision(args: argparse.Namespace, dtype, bf16: bool) -> None:
+    from transformers import AutoModelForImageTextToText, AutoProcessor, Trainer
+
+    processor = AutoProcessor.from_pretrained(args.model, use_fast=True)
+    tokenizer = processor.tokenizer
+    if tokenizer.pad_token is None:
+        tokenizer.pad_token = tokenizer.eos_token
+    data_dir = pathlib.Path(args.data).parent
+    features = build_vision_features(processor, read_rows(args.data), data_dir, args.max_seq_length)
+    model = AutoModelForImageTextToText.from_pretrained(args.model, torch_dtype=dtype, device_map="auto")
+    model = wrap_lora(model, args)
+    training = training_arguments(args, bf16)
+    log = ForgeLog(args.iters)
+    trainer = Trainer(model=model, args=training, train_dataset=features, callbacks=[log.callback], data_collator=make_vision_collator(tokenizer))
+    trainer.train()
+    trainer.save_model(args.output_dir)
+    processor.save_pretrained(args.output_dir)
+    print("Forge adapter saved to " + args.output_dir, flush=True)
+
+
+def wrap_lora(model, args: argparse.Namespace):
+    """Attach a new LoRA adapter, or continue training the one at --resume-adapter."""
+    from peft import PeftModel, get_peft_model
+
+    if args.resume_adapter:
+        model = PeftModel.from_pretrained(model, args.resume_adapter, is_trainable=True)
+    else:
+        model = get_peft_model(model, lora_config(args))
+    # Gradient checkpointing with frozen embeddings otherwise yields no gradients through LoRA layers.
+    model.enable_input_require_grads()
+    return model
+
+
+def main(argv: list[str] | None = None) -> int:
+    args = parse_args(argv)
+    import torch
+
+    if not torch.cuda.is_available():
+        raise SystemExit("No CUDA GPU is visible on this remote worker.")
+    if args.seed is not None:
+        torch.manual_seed(args.seed)
+    bf16 = torch.cuda.is_bf16_supported()
+    dtype = torch.bfloat16 if bf16 else torch.float16
+    if args.vision:
+        train_vision(args, dtype, bf16)
+    else:
+        train_text(args, dtype, bf16)
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

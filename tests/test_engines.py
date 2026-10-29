@@ -148,7 +148,11 @@ class EvaluatorTests(MockServers):
             {"question": "Q%d" % i, "choices": {"label": ["A", "B", "C", "D"], "text": ["a", "b", "c", "d"]}, "answerKey": "B"}
             for i in range(4)
         ]
-        output = ROOT / "tests" / "_eval_out.json"
+        import shutil
+        import tempfile
+        # Write into a temp folder: the evaluator also writes predictions.jsonl beside the output.
+        workdir = Path(tempfile.mkdtemp(prefix="forge-evaluator-test-"))
+        output = workdir / "evaluation.json"
         request = {"id": "t1", "benchmark": "arc_challenge", "model": "demo-model", "runtime": "openai_compatible",
                    "endpoint": self.base, "api_key": "sk-test", "max_samples": 4, "cost_limit": 0.5, "output": str(output)}
         original_loader = benchmark_eval.load_examples
@@ -157,17 +161,16 @@ class EvaluatorTests(MockServers):
         try:
             with contextlib.redirect_stdout(buffer), unittest_patch_stdin(json.dumps(request)):
                 code = benchmark_eval.main()
-        finally:
-            benchmark_eval.load_examples = original_loader
-        try:
             self.assertEqual(code, 0)
             result = json.loads(output.read_text())
             self.assertEqual(result["score"], 100.0)
             self.assertEqual(result["correct"], 4)
             self.assertEqual(result["runtime"], "openai_compatible")
             self.assertIn("FORGE_RESULT", buffer.getvalue())
+            self.assertTrue((workdir / "predictions.jsonl").exists())
         finally:
-            output.unlink(missing_ok=True)
+            benchmark_eval.load_examples = original_loader
+            shutil.rmtree(workdir, ignore_errors=True)
 
 
 import contextlib  # noqa: E402

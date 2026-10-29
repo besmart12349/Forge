@@ -11,13 +11,15 @@ from fastapi.responses import FileResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
-from engines import DEFAULT_OLLAMA, ENGINES, REMOTE_ENGINES, EngineError, remote_engine, test_connection, transformers_status, validate_endpoint
+from bench_scoring import compare_predictions
+from engines import DEFAULT_OLLAMA, ENGINES, REMOTE_ENGINES, THINK_RE, EngineError, remote_engine, split_thinking, test_connection, transformers_status, validate_endpoint
 
 ROOT = Path(__file__).resolve().parent
 DATA = ROOT / "forge-data"
 DATASETS, RUNS, MODELS, EVALUATIONS, EXPORTS = DATA / "datasets", DATA / "runs", DATA / "models", DATA / "evaluations", DATA / "exports"
 for folder in (DATASETS, RUNS, MODELS, EVALUATIONS, EXPORTS): folder.mkdir(parents=True, exist_ok=True)
-app = FastAPI(title="Forge by Foundation", version="0.2.0")
+FORGE_VERSION = "0.3.0"
+app = FastAPI(title="Forge by Foundation", version=FORGE_VERSION)
 SERVER_INSTANCE_ID = uuid.uuid4().hex
 LOCK = threading.RLock()
 JOBS: dict[str, dict[str, Any]] = {}
@@ -40,37 +42,91 @@ def safe_id(value: str) -> str:
 def tail_error(text: str) -> str:
     return "\n".join([line.strip() for line in text.splitlines() if line.strip()][-8:]) or "Process exited without an error message."
 
+
+ANSI_RE = re.compile(r"\x1b\[[0-9;?]*[ -/]*[@-~]")
+STEP_RE = re.compile(r"(?:Iter|Step)\s*[:#]?\s*(\d+)(?:\s*/\s*(\d+))?", re.I)
+TRAIN_LOSS_RE = re.compile(r"Train\s+loss\s*[:=]?\s*([0-9]+(?:\.[0-9]+)?)", re.I)
+VAL_LOSS_RE = re.compile(r"Val(?:idation)?\s+loss\s*[:=]?\s*([0-9]+(?:\.[0-9]+)?)", re.I)
+FORGE_LOSS_RE = re.compile(r"\bloss=([0-9]+(?:\.[0-9]+)?)")
+# Thousands separators are allowed only as ",ddd" groups, and a number may not start mid-token.
+# Without this, "It/sec 0.512, Tokens/sec 456.789" matched "512," and reported 512 tokens/sec.
+_NUMBER = r"(\d{1,3}(?:,\d{3})+(?:\.\d+)?|\d+(?:\.\d+)?)"
+TOKENS_SEC_RE = re.compile(r"Tokens?/sec\s*[:=]?\s*" + _NUMBER + r"|(?<![\d.])" + _NUMBER + r"\s*tokens?/sec", re.I)
+PEAK_MEM_RE = re.compile(r"(?:peak\s+)?mem(?:ory)?\s*[:=]?\s*([0-9]+(?:\.[0-9]+)?)\s*(GB|GiB|MB|MiB)", re.I)
+# mlx-lm 0.30+ prints a live table instead of "Iter N: Train loss ..." lines:
+#   "  100    2.345 ▼    1,234    12.3k"  (step, loss, tokens/sec, trained tokens)
+#   "  200    val 2.100    1.23s"          (step, validation loss, time)
+MLX_TABLE_TRAIN_RE = re.compile(r"^\s*(\d+)\s+([0-9]+\.[0-9]+)\s*[▲▼]?\s+([0-9][0-9,]*)\s+[0-9.]+k\s*$")
+MLX_TABLE_VAL_RE = re.compile(r"^\s*(\d+)\s+val\s+([0-9]+\.[0-9]+)\s+[0-9.]+s\s*$", re.I)
+ACCURACY_RE = re.compile(r"accuracy\s+([0-9]+(?:\.[0-9]+)?)%")
+
+
+def _set_step(job: dict[str, Any], step: int) -> None:
+    job["step"] = step
+    iterations = job.get("iterations")
+    if iterations:
+        job["progress"] = min(99, round(100 * step / iterations))
+
+
+def apply_log_line(job: dict[str, Any], raw: str) -> None:
+    """Update a job's progress, loss, speed, memory, and results from one process output line.
+
+    Understands Forge's own progress markers, legacy and current mlx-lm training
+    output, the Forge CUDA worker, and the benchmark runner. Unknown lines are
+    ignored. Mutates job; the caller holds LOCK.
+    """
+    line = ANSI_RE.sub("", raw).rstrip()
+    if not line.strip():
+        return
+    stage = re.search(r"FORGE_PROGRESS\s+(\d{1,3})\s+(.+)", line)
+    if stage:
+        job["progress"] = min(99, max(0, int(stage.group(1))))
+        job["current_stage"] = stage.group(2).strip()
+    table_val = MLX_TABLE_VAL_RE.match(line)
+    table_train = None if table_val else MLX_TABLE_TRAIN_RE.match(line)
+    if table_val:
+        _set_step(job, int(table_val.group(1)))
+        job["val_loss"] = table_val.group(2)
+    elif table_train:
+        _set_step(job, int(table_train.group(1)))
+        job["loss"] = table_train.group(2)
+        job["tokens_per_second"] = float(table_train.group(3).replace(",", ""))
+    else:
+        step = STEP_RE.search(line)
+        if step:
+            _set_step(job, int(step.group(1)))
+            if step.group(2):
+                job["iterations"] = int(step.group(2))
+        val = VAL_LOSS_RE.search(line)
+        if val:
+            job["val_loss"] = val.group(1)
+        train = TRAIN_LOSS_RE.search(line)
+        if train:
+            job["loss"] = train.group(1)
+        forge_loss = FORGE_LOSS_RE.search(line)
+        if forge_loss and not train and not val:
+            job["loss"] = forge_loss.group(1)
+        speed = TOKENS_SEC_RE.search(line)
+        if speed:
+            value = speed.group(1) or speed.group(2)
+            job["tokens_per_second"] = float(value.replace(",", ""))
+        peak = PEAK_MEM_RE.search(line)
+        if peak:
+            job["peak_memory"] = peak.group(1) + " " + peak.group(2)
+    accuracy = ACCURACY_RE.search(line)
+    if accuracy:
+        job["live_accuracy"] = float(accuracy.group(1))
+    result = re.search(r"FORGE_RESULT\s+(\{.*\})", line)
+    if result:
+        try:
+            job["results"] = json.loads(result.group(1))
+        except json.JSONDecodeError:
+            pass
+
 THINK_OPEN = "<think>"
 THINK_CLOSE = "</think>"
 THINKING_OPEN = "<thinking>"
 THINKING_CLOSE = "</thinking>"
-THINK_RE = re.compile(r"<(?:think|thinking)>(.*?)</(?:think|thinking)>", re.DOTALL)
-
-
-def split_thinking(text: str) -> tuple[str, str]:
-    """Split a model response into (thinking, answer).
-
-    Reasoning models (Qwen3, DeepSeek-R1 style) put their chain of thought
-    in a <think>...</think> block (some datasets use <thinking>...</thinking>)
-    and the final answer after it. An unclosed block means the model is
-    still thinking, so the whole tail is thinking and the answer is empty.
-    Text before the block, if any, is kept with the answer.
-    """
-    if not isinstance(text, str) or "<think" not in text:
-        return "", text or ""
-    match = THINK_RE.search(text)
-    if match:
-        thinking = match.group(1).strip()
-        answer = (text[: match.start()] + text[match.end():]).strip()
-        # Removing a mid-sentence block leaves a double space at the seam.
-        answer = re.sub(r"[ \t]+", " ", answer)
-        return thinking, answer
-    for open_tag in (THINK_OPEN, THINKING_OPEN):
-        if open_tag in text:
-            before, rest = text.split(open_tag, 1)
-            thinking = rest.strip()
-            return (thinking, before.strip()) if before.strip() else (thinking, "")
-    return "", text
 
 
 IMAGE_EXTS = {".png", ".jpg", ".jpeg", ".webp", ".gif", ".bmp"}
@@ -389,81 +445,8 @@ def prepare_vision_data_pairs(pairs: list[tuple[dict[str, Any], Path]], out_dir:
 
 
 def prepare_vision_data(rows: list[dict[str, Any]], dataset_dir: Path, out_dir: Path, filename: str) -> tuple[int, int]:
-    """Write normalized vision rows to out_dir/filename and resolve their images.
-
-    Local image references are copied from the dataset folder into
-    out_dir/images/ (rejecting paths that escape the dataset folder), and
-    http(s) references are downloaded there (20 MB cap each). References
-    are rewritten to images/<basename> so the trainer reads one folder.
-    Returns (rows written, images resolved). Raises ValueError on a bad
-    reference, missing file, or failed download.
-    """
-    out_dir.mkdir(parents=True, exist_ok=True)
-    images_dir = out_dir / "images"
-    images_dir.mkdir(parents=True, exist_ok=True)
-    resolved: dict[str, str] = {}
-    used_names: set[str] = set()
-    images_count = 0
-
-    def unique_name(name: str) -> str:
-        # Two different folders can hold the same basename (images/a/cat.jpg
-        # and images/b/cat.jpg). Flattening to basename alone would make the
-        # second overwrite the first and train on the wrong image.
-        if name not in used_names:
-            used_names.add(name)
-            return name
-        stem, suffix = Path(name).stem, Path(name).suffix
-        n = 1
-        while f"{stem}-{n}{suffix}" in used_names:
-            n += 1
-        unique = f"{stem}-{n}{suffix}"
-        used_names.add(unique)
-        return unique
-    out_rows: list[dict[str, Any]] = []
-    for row in rows:
-        normalized = normalize_vision_row(row)
-        new_refs: list[str] = []
-        for ref in normalized.get("images", []):
-            if ref in resolved:
-                new_refs.append(resolved[ref])
-                continue
-            if ref.startswith("http://") or ref.startswith("https://"):
-                name = Path(urllib.parse.urlparse(ref).path).name or ("image-" + str(images_count))
-                if Path(name).suffix.lower() not in IMAGE_EXTS:
-                    raise ValueError("Image URL has an unsupported extension: " + ref)
-                target = images_dir / unique_name(name)
-                try:
-                    req = urllib.request.Request(ref, headers={"User-Agent": "Forge/1.0"})
-                    with urllib.request.urlopen(req, timeout=30) as response:
-                        data = response.read(20 * 1024 * 1024 + 1)
-                    if len(data) > 20 * 1024 * 1024:
-                        raise ValueError("Image exceeds the 20 MB download cap: " + ref)
-                    target.write_bytes(data)
-                except ValueError:
-                    raise
-                except Exception as exc:
-                    raise ValueError("Could not download image " + ref + ": " + str(exc)) from exc
-            elif ref.startswith("data:"):
-                raise ValueError("Data-URL images cannot be used for training; upload the image file in a dataset ZIP instead.")
-            else:
-                candidate = (dataset_dir / ref).resolve()
-                if not str(candidate).startswith(str(dataset_dir.resolve()) + os.sep):
-                    raise ValueError("Image path escapes the dataset folder: " + ref)
-                if not candidate.exists() or candidate.suffix.lower() not in IMAGE_EXTS:
-                    raise ValueError("Image not found in the dataset folder, or unsupported type: " + ref)
-                target = images_dir / unique_name(candidate.name)
-                if candidate != target:
-                    shutil.copyfile(candidate, target)
-            resolved[ref] = "images/" + target.name
-            new_refs.append(resolved[ref])
-            images_count += 1
-        if new_refs:
-            normalized = {**normalized, "images": new_refs}
-        out_rows.append(normalized)
-    with (out_dir / filename).open("w", encoding="utf-8") as out:
-        for row in out_rows:
-            out.write(json.dumps(row, ensure_ascii=False) + "\n")
-    return len(out_rows), images_count
+    """Single-folder form of prepare_vision_data_pairs: every row's images come from dataset_dir."""
+    return prepare_vision_data_pairs([(row, dataset_dir) for row in rows], out_dir, filename)
 
 
 def validate_reasoning_training(dataset_format: str | None, stats: dict[str, int]) -> str | None:
@@ -625,32 +608,7 @@ def start_job(job_id: str, command: list[str], env: dict[str, str] | None = None
                     job = JOBS[job_id]
                     job["logs"].append({"time": now(), "text": line[-900:]})
                     job["logs"] = job["logs"][-500:]
-                    stage = re.search(r"FORGE_PROGRESS\s+(\d{1,3})\s+(.+)", line)
-                    if stage:
-                        job["progress"] = min(99, max(0, int(stage.group(1))))
-                        job["current_stage"] = stage.group(2).strip()
-                    match = re.search(r"(?:Iter|Step)\s*[:#]?\s*(\d+)", line, re.I)
-                    if match and job.get("iterations"):
-                        job["step"] = int(match.group(1))
-                        total_match = re.search(r"(?:Iter|Step)\s*[:#]?\s*\d+\s*/\s*(\d+)", line, re.I)
-                        if total_match:
-                            job["iterations"] = int(total_match.group(1))
-                        job["progress"] = min(99, round(100 * job["step"] / job["iterations"]))
-                    loss = re.search(r"(?:Train|Val(?:idation)?)\s+loss\s*[:=]?\s*([0-9.]+)", line, re.I)
-                    if loss:
-                        job["loss"] = loss.group(1)
-                    speed = re.search(r"([0-9.]+)\s*tokens?/sec", line, re.I)
-                    if speed:
-                        job["tokens_per_second"] = float(speed.group(1))
-                    result_match = re.search(r"FORGE_RESULT\s+(\{.*\})", line)
-                    if result_match:
-                        try:
-                            job["results"] = json.loads(result_match.group(1))
-                        except json.JSONDecodeError:
-                            pass
-                    peak = re.search(r"(?:peak\s+)?memory\s*[:=]\s*([0-9.]+)\s*(GB|GiB|MB|MiB)", line, re.I)
-                    if peak:
-                        job["peak_memory"] = peak.group(1) + " " + peak.group(2)
+                    apply_log_line(job, line)
             code = process.wait()
             with LOCK:
                 PROCESSES.pop(job_id, None)
@@ -667,7 +625,7 @@ def start_job(job_id: str, command: list[str], env: dict[str, str] | None = None
                     record_path = (RUNS / job_id / "run.json") if job.get("kind") == "training" else (EVALUATIONS / job_id / "evaluation.json") if job.get("kind") == "evaluation" else (EXPORTS / job_id / "export.json")
                     if record_path.exists():
                         record = json.loads(record_path.read_text(encoding="utf-8"))
-                        for key in ("status", "progress", "step", "loss", "current_stage", "ended_at", "error"):
+                        for key in ("status", "progress", "step", "loss", "val_loss", "current_stage", "ended_at", "error"):
                             if key in job:
                                 record[key] = job[key]
                         record_path.write_text(json.dumps(record, indent=2), encoding="utf-8")
@@ -711,16 +669,8 @@ def start_remote_job(job_id: str, body: Any, data_dir: Path, run_dir: Path, adap
                 if remote_pid:
                     with LOCK:
                         JOBS[job_id]["remote_pid"] = int(remote_pid.group(1))
-                match = re.search(r"(?:step|steps|iteration|iter)\s*[:#]?\s*(\d+)", line, re.I)
-                if match:
-                    with LOCK:
-                        job = JOBS[job_id]
-                        job["step"] = int(match.group(1))
-                        job["progress"] = min(99, round(100 * job["step"] / job["iterations"]))
-                loss = re.search(r"loss\s*[=:]\s*([0-9.]+)", line, re.I)
-                if loss:
-                    with LOCK:
-                        JOBS[job_id]["loss"] = loss.group(1)
+                with LOCK:
+                    apply_log_line(JOBS[job_id], line)
         code = process.wait()
         with LOCK:
             PROCESSES.pop(job_id, None)
@@ -798,6 +748,66 @@ def start_remote_job(job_id: str, body: Any, data_dir: Path, run_dir: Path, adap
                 record_path.write_text(json.dumps(record, indent=2), encoding="utf-8")
     threading.Thread(target=work, name="forge-ssh-" + job_id, daemon=True).start()
 
+def read_dataset_rows(folder: Path) -> list[dict[str, Any]]:
+    """All rows of a stored dataset's train.jsonl, in order."""
+    return [json.loads(line) for line in (folder / "train.jsonl").read_text(encoding="utf-8").split("\n") if line.strip()]
+
+
+def write_jsonl(path: Path, rows: list[dict[str, Any]]) -> None:
+    with path.open("w", encoding="utf-8") as out:
+        for row in rows:
+            out.write(json.dumps(row, ensure_ascii=False) + "\n")
+
+
+def dataset_example_count(folder: Path) -> int:
+    meta = folder / "dataset.json"
+    if meta.exists():
+        try:
+            return int(json.loads(meta.read_text(encoding="utf-8")).get("examples", 0))
+        except (ValueError, TypeError):
+            pass
+    return len(read_dataset_rows(folder))
+
+
+def plan_training_data(body: "TrainRequest", dataset_dirs: list[Path], is_vision: bool) -> dict[str, Any]:
+    """Compute the train and validation examples for a run, without writing files.
+
+    Validation splits are taken BEFORE CPT chunking. Chunking first would put
+    pieces of one document on both sides of the split, so the validation loss
+    would measure memorised text rather than generalisation.
+    Raises ValueError with a user-facing message.
+    """
+    fraction, seed = body.validation_fraction, body.seed
+    max_seq = body.max_seq_length or 2048
+    if body.training_mode == "cpt":
+        sources: list[dict[str, Any]] = []
+        for folder in dataset_dirs:
+            sources += read_dataset_rows(folder)
+        if fraction > 0:
+            source_train, source_valid = split_rows(sources, fraction, seed)
+            return {"train": chunk_cpt_rows(source_train, max_seq), "valid": chunk_cpt_rows(source_valid, max_seq), "train_count": None}
+        chunks = chunk_cpt_rows(sources, max_seq)
+        return {"train": chunks, "valid": None, "train_count": len(chunks)}
+    if is_vision:
+        pairs: list[tuple[dict[str, Any], Path]] = []
+        for folder in dataset_dirs:
+            pairs += [(row, folder) for row in read_dataset_rows(folder)]
+        if fraction > 0:
+            train_pairs, valid_pairs = split_rows(pairs, fraction, seed)
+            return {"train": train_pairs, "valid": valid_pairs, "train_count": None}
+        return {"train": pairs, "valid": None, "train_count": len(pairs)}
+    if len(dataset_dirs) == 1 and fraction == 0:
+        # Plain single-dataset SFT streams from the shared folder; only count it here.
+        return {"train": None, "valid": None, "train_count": dataset_example_count(dataset_dirs[0])}
+    rows: list[dict[str, Any]] = []
+    for folder in dataset_dirs:
+        rows += read_dataset_rows(folder)
+    if fraction > 0:
+        train_rows, valid_rows = split_rows(rows, fraction, seed)
+        return {"train": train_rows, "valid": valid_rows, "train_count": None}
+    return {"train": rows, "valid": None, "train_count": len(rows)}
+
+
 class TrainRequest(BaseModel):
     model: str = Field(min_length=2, max_length=240)
     dataset_id: str = ""
@@ -865,6 +875,7 @@ class EvaluationRequest(BaseModel):
     api_key: str | None = None
     max_samples: int = Field(default=100, ge=1, le=50000)
     cost_limit: float = Field(default=0.5, ge=0, le=100)
+    max_new_tokens: int | None = Field(default=None, ge=16, le=8192)
 
 @app.get("/")
 def index() -> FileResponse:
@@ -987,8 +998,10 @@ def _install_repository_archive(commit: str) -> None:
 def _restart_after_update() -> None:
     # Re-exec the same server process so the new Python code is loaded without
     # requiring the user to relaunch Forge manually.
+    # Must match run_forge.command and `npm run forge`: forge_app adds the setup
+    # routes, so restarting into server:app would silently drop the setup wizard.
     os.execv(sys.executable, [
-        sys.executable, "-m", "uvicorn", "server:app",
+        sys.executable, "-m", "uvicorn", "forge_app:app",
         "--app-dir", str(ROOT), "--host", "127.0.0.1", "--port", "8765",
     ])
 
@@ -1352,103 +1365,42 @@ def train(body: TrainRequest) -> dict[str, Any]:
     run_id = uuid.uuid4().hex[:12]
     run_dir = RUNS / run_id
     adapter_dir = run_dir / "adapters"
-    run_dir.mkdir(parents=True)
-    # Validation split: mlx-lm reads valid.jsonl from the same data folder,
-    # so a split run gets its own copy of the data folder instead of writing
-    # valid.jsonl into the shared dataset folder (which would change every
-    # later run on that dataset).
+    # Decide every example before a run folder exists, so bad rows or CPT
+    # settings are rejected with a clear message and leave nothing behind.
+    try:
+        plan = plan_training_data(body, dataset_dirs, is_vision)
+    except ValueError as exc:
+        raise HTTPException(400, str(exc)) from exc
+    needs_run_data = is_vision or body.training_mode == "cpt" or multi or body.validation_fraction > 0
     data_dir = dataset_dir
-    train_examples = valid_examples = None
-    cpt_rows: list[dict[str, Any]] | None = None
-    if body.training_mode == "cpt":
-        try:
-            source_rows: list[dict[str, Any]] = []
-            for d in dataset_dirs:
-                source_rows += [json.loads(line) for line in (d / "train.jsonl").read_text(encoding="utf-8").split("\n") if line.strip()]
-            cpt_rows = chunk_cpt_rows(source_rows, body.max_seq_length or 2048)
-        except (ValueError, json.JSONDecodeError) as exc:
-            raise HTTPException(400, "Could not prepare CPT text: " + str(exc)) from exc
-    if multi:
-        # Combined rows, in the order the datasets were given. A
-        # multi-dataset run always uses a run-specific data folder, never a
-        # shared dataset folder. Vision rows keep their own dataset folder
-        # so their images resolve correctly.
-        data_dir = run_dir / "data"
-        data_dir.mkdir(parents=True)
-        try:
-            if is_vision:
-                pairs: list[tuple[dict[str, Any], Path]] = []
-                for d in dataset_dirs:
-                    for line in (d / "train.jsonl").read_text(encoding="utf-8").split("\n"):
-                        if line.strip():
-                            pairs.append((json.loads(line), d))
-                vision_state: dict[str, Any] = {"resolved": {}, "used_names": set()}
-                if body.validation_fraction > 0:
-                    train_pairs, valid_pairs = split_rows(pairs, body.validation_fraction, body.seed)
-                    prepare_vision_data_pairs(train_pairs, data_dir, "train.jsonl", vision_state)
-                    prepare_vision_data_pairs(valid_pairs, data_dir, "valid.jsonl", vision_state)
-                    train_examples, valid_examples = len(train_pairs), len(valid_pairs)
-                else:
-                    train_examples, _ = prepare_vision_data_pairs(pairs, data_dir, "train.jsonl", vision_state)
-            else:
-                combined_rows = cpt_rows if cpt_rows is not None else [json.loads(line) for d in dataset_dirs for line in (d / "train.jsonl").read_text(encoding="utf-8").split("\n") if line.strip()]
-                if body.validation_fraction > 0:
-                    train_rows, valid_rows = split_rows(combined_rows, body.validation_fraction, body.seed)
-                    with (data_dir / "train.jsonl").open("w", encoding="utf-8") as out:
-                        for row in train_rows:
-                            out.write(json.dumps(row, ensure_ascii=False) + "\n")
-                    with (data_dir / "valid.jsonl").open("w", encoding="utf-8") as out:
-                        for row in valid_rows:
-                            out.write(json.dumps(row, ensure_ascii=False) + "\n")
-                    train_examples, valid_examples = len(train_rows), len(valid_rows)
-                else:
-                    with (data_dir / "train.jsonl").open("w", encoding="utf-8") as out:
-                        for row in combined_rows:
-                            out.write(json.dumps(row, ensure_ascii=False) + "\n")
-                    train_examples = len(combined_rows)
-        except ValueError as exc:
-            raise HTTPException(400, str(exc)) from exc
-    elif body.validation_fraction > 0:
-        try:
-            rows = cpt_rows if cpt_rows is not None else [json.loads(line) for line in (dataset_dir / "train.jsonl").read_text(encoding="utf-8").split("\n") if line.strip()]
-            train_rows, valid_rows = split_rows(rows, body.validation_fraction, body.seed)
-        except ValueError as exc:
-            raise HTTPException(400, str(exc)) from exc
-        data_dir = run_dir / "data"
-        data_dir.mkdir(parents=True)
-        if is_vision:
-            try:
-                prepare_vision_data(train_rows, dataset_dir, data_dir, "train.jsonl")
-                prepare_vision_data(valid_rows, dataset_dir, data_dir, "valid.jsonl")
-            except ValueError as exc:
-                raise HTTPException(400, str(exc)) from exc
-        else:
-            with (data_dir / "train.jsonl").open("w", encoding="utf-8") as out:
-                for row in train_rows:
-                    out.write(json.dumps(row, ensure_ascii=False) + "\n")
-            with (data_dir / "valid.jsonl").open("w", encoding="utf-8") as out:
-                for row in valid_rows:
-                    out.write(json.dumps(row, ensure_ascii=False) + "\n")
-        train_examples, valid_examples = len(train_rows), len(valid_rows)
-    elif cpt_rows is not None:
-        # CPT always uses a private run-specific dataset folder so chunking
-        # never mutates the uploaded dataset shared by other runs.
-        data_dir = run_dir / "data"
-        data_dir.mkdir(parents=True)
-        with (data_dir / "train.jsonl").open("w", encoding="utf-8") as out:
-            for row in cpt_rows:
-                out.write(json.dumps(row, ensure_ascii=False) + "\n")
-        train_examples = len(cpt_rows)
-    elif is_vision:
-        # Vision runs always use a run-specific data folder: rows are
-        # normalized to messages + images, and images are copied in, so
-        # the shared dataset folder is never rewritten.
-        try:
-            all_rows = [json.loads(line) for line in (dataset_dir / "train.jsonl").read_text(encoding="utf-8").split("\n") if line.strip()]
+    run_dir.mkdir(parents=True)
+    try:
+        if needs_run_data:
+            # Run-specific data folder: the shared dataset folder is never rewritten.
             data_dir = run_dir / "data"
-            train_examples, _ = prepare_vision_data(all_rows, dataset_dir, data_dir, "train.jsonl")
-        except ValueError as exc:
-            raise HTTPException(400, str(exc)) from exc
+            data_dir.mkdir(parents=True)
+            if is_vision:
+                state: dict[str, Any] = {"resolved": {}, "used_names": set()}
+                train_examples, _ = prepare_vision_data_pairs(plan["train"], data_dir, "train.jsonl", state)
+                valid_examples = None
+                if plan["valid"] is not None:
+                    valid_examples, _ = prepare_vision_data_pairs(plan["valid"], data_dir, "valid.jsonl", state)
+            else:
+                write_jsonl(data_dir / "train.jsonl", plan["train"])
+                train_examples = len(plan["train"])
+                valid_examples = None
+                if plan["valid"] is not None:
+                    write_jsonl(data_dir / "valid.jsonl", plan["valid"])
+                    valid_examples = len(plan["valid"])
+        else:
+            train_examples = plan["train_count"]
+            valid_examples = None
+    except ValueError as exc:
+        shutil.rmtree(run_dir, ignore_errors=True)
+        raise HTTPException(400, str(exc)) from exc
+    except Exception:
+        shutil.rmtree(run_dir, ignore_errors=True)
+        raise
     if is_vision and body.compute_target == "local":
         # mlx-vlm training: SFT on completions, LoRA adapter to a file.
         # Only flags shown in mlx-vlm's own training examples are passed;
@@ -1555,7 +1507,7 @@ def create_evaluation(body: EvaluationRequest) -> dict[str, Any]:
             raise HTTPException(400, str(exc)) from exc
     else:
         _local_ready(body.runtime)
-        _local_adapter(body.adapter_path)
+        _local_adapter(body.adapter_path, body.runtime)
     if body.runtime == "transformers" and body.benchmark.startswith("swebench_"):
         raise HTTPException(400, "SWE-bench runs need MLX, Ollama, or an OpenAI-compatible endpoint. The Transformers engine is not supported for agent runs yet.")
     if body.benchmark.startswith("swebench_"):
@@ -1577,13 +1529,58 @@ def create_evaluation(body: EvaluationRequest) -> dict[str, Any]:
     eval_id = uuid.uuid4().hex[:12]
     folder = EVALUATIONS / eval_id
     folder.mkdir(parents=True)
-    meta = {"id": eval_id, "kind": "evaluation", "benchmark": body.benchmark, "model": body.model, "runtime": body.runtime, "adapter_path": body.adapter_path if body.runtime in {"mlx", "transformers"} else None, "max_samples": body.max_samples, "cost_limit": body.cost_limit, "status": "queued", "progress": 0, "step": 0, "iterations": body.max_samples, "created_at": now(), "logs": []}
+    meta = {"id": eval_id, "kind": "evaluation", "benchmark": body.benchmark, "model": body.model, "runtime": body.runtime, "adapter_path": body.adapter_path if body.runtime in {"mlx", "transformers"} else None, "max_samples": body.max_samples, "max_new_tokens": body.max_new_tokens, "cost_limit": body.cost_limit, "status": "queued", "progress": 0, "step": 0, "iterations": body.max_samples, "created_at": now(), "logs": []}
     (folder / "evaluation.json").write_text(json.dumps(meta, indent=2), encoding="utf-8")
     with LOCK:
         JOBS[eval_id] = meta
-    request_data = {"id": eval_id, "benchmark": body.benchmark, "model": body.model, "runtime": body.runtime, "adapter_path": (str(_local_adapter(body.adapter_path)) if body.adapter_path else None) if body.runtime in {"mlx", "transformers"} else None, "endpoint": body.endpoint, "api_key": body.api_key, "max_samples": body.max_samples, "cost_limit": body.cost_limit, "output": str(folder / "evaluation.json")}
+    request_data = {"id": eval_id, "benchmark": body.benchmark, "model": body.model, "runtime": body.runtime, "adapter_path": (str(_local_adapter(body.adapter_path, body.runtime)) if body.adapter_path else None) if body.runtime in {"mlx", "transformers"} else None, "endpoint": body.endpoint, "api_key": body.api_key, "max_samples": body.max_samples, "cost_limit": body.cost_limit, "max_new_tokens": body.max_new_tokens, "output": str(folder / "evaluation.json")}
     start_job(eval_id, [sys.executable, str(ROOT / "benchmark_eval.py")], input_data=json.dumps(request_data))
     return {"id": eval_id, "status": "queued"}
+
+def _evaluation_record(eval_id: str) -> dict[str, Any]:
+    path = EVALUATIONS / safe_id(eval_id) / "evaluation.json"
+    if not path.exists():
+        raise HTTPException(404, "Evaluation not found: " + eval_id)
+    return json.loads(path.read_text(encoding="utf-8"))
+
+
+def _evaluation_predictions(eval_id: str) -> list[dict[str, Any]]:
+    path = EVALUATIONS / safe_id(eval_id) / "predictions.jsonl"
+    if not path.exists():
+        raise HTTPException(404, "No item-level predictions were saved for evaluation " + eval_id + ". Run it again with this version of Forge.")
+    rows = []
+    for line in path.read_text(encoding="utf-8").splitlines():
+        if line.strip():
+            rows.append(json.loads(line))
+    return rows
+
+
+@app.get("/api/evaluations/compare")
+def compare_evaluations(a: str, b: str) -> dict[str, Any]:
+    """Paired item-by-item comparison of two saved evaluations of the same benchmark.
+
+    Use it to answer "did fine-tuning help?": evaluate the base model and the
+    adapter on the same benchmark, then compare. Items are matched by index,
+    and McNemar's exact test says whether the difference is larger than noise.
+    """
+    first, second = _evaluation_record(a), _evaluation_record(b)
+    if first.get("benchmark") != second.get("benchmark"):
+        raise HTTPException(400, "Compare two evaluations of the same benchmark.")
+    if first.get("max_samples") != second.get("max_samples"):
+        raise HTTPException(400, "Compare evaluations run with the same sample count, so they score the same items.")
+    try:
+        stats = compare_predictions(_evaluation_predictions(a), _evaluation_predictions(b))
+    except ValueError as exc:
+        raise HTTPException(400, str(exc)) from exc
+
+    def summary(record: dict[str, Any]) -> dict[str, Any]:
+        return {"id": record.get("id"), "model": record.get("model"), "runtime": record.get("runtime"),
+                "adapter_path": record.get("adapter_path"), "score": record.get("score"),
+                "ci95_low": record.get("ci95_low"), "ci95_high": record.get("ci95_high"),
+                "correct": record.get("correct"), "total": record.get("total")}
+
+    return {"benchmark": first.get("benchmark"), "a": summary(first), "b": summary(second), "comparison": stats}
+
 
 @app.get("/api/metrics")
 def metrics(job_id: str | None = None) -> dict[str, Any]:
@@ -1652,10 +1649,10 @@ def control_job(job_id: str, body: JobControlRequest) -> dict[str, str]:
                 raise HTTPException(409, "Only a paused job can be resumed.")
             job["status"] = "running"
         next_status = job["status"]
-    if process and body.action in {"pause", "resume", "cancel"}:
-        sig = {"pause": signal.SIGSTOP, "resume": signal.SIGCONT, "cancel": signal.SIGTERM}[body.action] if platform.system() != "Windows" else None
         remote_pid = job.get("remote_pid") if job.get("compute_target") == "ssh_cuda" else None
         remote_host = job.get("remote_host")
+    if process and body.action in {"pause", "resume", "cancel"}:
+        sig = {"pause": signal.SIGSTOP, "resume": signal.SIGCONT, "cancel": signal.SIGTERM}[body.action] if platform.system() != "Windows" else None
         if remote_pid and remote_host and sig is not None:
             signal_name = {"pause": "STOP", "resume": "CONT", "cancel": "TERM"}[body.action]
             try:
@@ -1731,12 +1728,27 @@ def get_job(job_id: str) -> dict[str, Any]:
         return json.loads(evaluation.read_text(encoding="utf-8"))
     raise HTTPException(404, "Job not found.")
 
-def _local_adapter(adapter_path: str | None) -> Path | None:
+ADAPTER_WEIGHT_FILES = {
+    "mlx": ("adapters.safetensors",),
+    "transformers": ("adapter_model.safetensors", "adapter_model.bin"),
+}
+
+
+def _local_adapter(adapter_path: str | None, runtime: str | None = None) -> Path | None:
+    """Resolve an adapter folder under RUNS, checking it matches the runtime's format.
+
+    An MLX adapter cannot load in Transformers and a PEFT adapter cannot load in
+    MLX. Catching that here gives a clear message instead of a crash in the worker.
+    """
     if not adapter_path:
         return None
     adapter = Path(adapter_path).expanduser().resolve()
     if not adapter.is_relative_to(RUNS.resolve()) or not adapter.exists():
         raise HTTPException(400, "Adapter path must be a Forge run output.")
+    if runtime in ADAPTER_WEIGHT_FILES and not any((adapter / name).is_file() for name in ADAPTER_WEIGHT_FILES[runtime]):
+        if runtime == "mlx":
+            raise HTTPException(400, "This adapter was not trained with MLX (no adapters.safetensors). Use the Transformers engine, which loads PEFT adapters from SSH CUDA runs.")
+        raise HTTPException(400, "This adapter is an MLX adapter. Use the MLX engine, or train with the SSH CUDA target to get a PEFT adapter.")
     return adapter
 
 def _local_ready(runtime: str) -> None:
@@ -1767,7 +1779,7 @@ def chat(body: ChatRequest) -> dict[str, Any]:
         thinking, answer = split_thinking(text)
         return {"response": text, "thinking": thinking, "answer": answer, "model": body.model, "runtime": body.runtime}
     _local_ready(body.runtime)
-    adapter = _local_adapter(body.adapter_path)
+    adapter = _local_adapter(body.adapter_path, body.runtime)
     request_data = {"runtime": body.runtime, "model": body.model, "message": body.message, "system": body.system, "image": body.image, "adapter_path": str(adapter) if adapter else None, "max_tokens": body.max_tokens, "temperature": body.temperature, "top_p": body.top_p, "repetition_penalty": body.repetition_penalty}
     helper = ROOT / "local_chat.py"
     try:
@@ -1808,7 +1820,7 @@ def chat_stream(body: ChatRequest) -> StreamingResponse:
                         yield "data: " + json.dumps({"delta": delta}, ensure_ascii=False) + "\n\n"
             else:
                 _local_ready(body.runtime)
-                adapter = _local_adapter(body.adapter_path)
+                adapter = _local_adapter(body.adapter_path, body.runtime)
                 request_data = {"runtime": body.runtime, "model": body.model, "message": body.message, "system": body.system, "image": body.image, "adapter_path": str(adapter) if adapter else None, "max_tokens": body.max_tokens, "temperature": body.temperature, "top_p": body.top_p, "repetition_penalty": body.repetition_penalty}
                 # Read the helper's stdout line by line so tokens reach
                 # the browser as they are generated, not after the run ends.
@@ -1820,8 +1832,12 @@ def chat_stream(body: ChatRequest) -> StreamingResponse:
                 err_file = tempfile.TemporaryFile(mode="w+")
                 proc = subprocess.Popen([sys.executable, str(ROOT / "local_chat_stream.py")], stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=err_file, text=True)
                 try:
-                    proc.stdin.write(json.dumps(request_data))
-                    proc.stdin.close()
+                    try:
+                        proc.stdin.write(json.dumps(request_data))
+                        proc.stdin.close()
+                    except BrokenPipeError:
+                        pass  # the worker exited early; its stderr explains why
+
                     deadline = time.monotonic() + 900
                     while True:
                         remaining = deadline - time.monotonic()
@@ -1848,6 +1864,11 @@ def chat_stream(body: ChatRequest) -> StreamingResponse:
                     proc.kill()
                     raise HTTPException(504, "Inference timed out after 15 minutes.")
                 finally:
+                    # Runs when the stream ends, errors, or the client disconnects
+                    # (GeneratorExit). Without this a model could keep running after the user stopped it.
+                    if proc.poll() is None:
+                        proc.kill()
+                        proc.wait()
                     err_file.seek(0)
                     err_text = err_file.read()
                     err_file.close()
@@ -1897,9 +1918,14 @@ def export_model(body: ExportRequest) -> dict[str, Any]:
         raise HTTPException(503, message)
     if body.format not in {"mlx", "gguf", "huggingface"}:
         raise HTTPException(400, "Choose MLX, GGUF, or Hugging Face export.")
-    adapter = Path(body.adapter_path).expanduser().resolve()
-    if not adapter.is_relative_to(RUNS.resolve()) or not adapter.exists():
-        raise HTTPException(400, "Adapter path must be an existing Forge run output.")
+    adapter = _local_adapter(body.adapter_path, "mlx")
+    run_record = adapter.parent / "run.json"
+    if run_record.exists():
+        run = json.loads(run_record.read_text(encoding="utf-8"))
+        if run.get("compute_target", "local") != "local":
+            raise HTTPException(400, "This adapter came from remote CUDA training (a PEFT adapter). Fusing and GGUF export need a local MLX adapter.")
+        if run.get("model") and run["model"] != body.model:
+            raise HTTPException(400, "This adapter was trained on " + run["model"] + ". Export it with that base model, not " + body.model + ".")
     if body.format == "huggingface" and not re.fullmatch(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+", body.repo_id or ""):
         raise HTTPException(400, "Enter a Hugging Face repository as account/model.")
     name = re.sub(r"[^A-Za-z0-9_.-]+", "-", body.output_name).strip("-.")[:90] or "forge-export"

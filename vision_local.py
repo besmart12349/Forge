@@ -14,8 +14,12 @@ import urllib.request
 from pathlib import Path
 
 
-def save_chat_image(image: str) -> Path:
-    """Materialize a chat image to a temp file and return its path."""
+def save_chat_image(image: str) -> tuple[Path, bool]:
+    """Materialize a chat image to a path. Returns (path, is_temporary).
+
+    Temporary files must be removed by the caller once generation ends.
+    Local paths are returned as-is and are not temporary.
+    """
     if image.startswith("data:") and "," in image:
         header, data = image.split(",", 1)
         ext = ".png"
@@ -28,44 +32,61 @@ def save_chat_image(image: str) -> Path:
         fd, path = tempfile.mkstemp(suffix=ext)
         with os.fdopen(fd, "wb") as out:
             out.write(base64.b64decode(data))
-        return Path(path)
+        return Path(path), True
     if image.startswith("http://") or image.startswith("https://"):
         with urllib.request.urlopen(image, timeout=30) as response:
             data = response.read(20 * 1024 * 1024 + 1)
         fd, path = tempfile.mkstemp(suffix=".png")
         with os.fdopen(fd, "wb") as out:
             out.write(data)
-        return Path(path)
-    return Path(image)
+        return Path(path), True
+    return Path(image), False
+
+
+def _discard(path: Path, temporary: bool) -> None:
+    if temporary:
+        path.unlink(missing_ok=True)
 
 
 def mlx_vision_generate(model_id: str, adapter_path: str | None, messages: list[dict], image: str, max_tokens: int, temperature: float, top_p: float) -> str:
     from mlx_vlm import apply_chat_template, generate, load
 
-    path = save_chat_image(image)
-    model, processor = load(model_id, adapter_path=adapter_path)
-    prompt = apply_chat_template(processor, model.config, messages, num_images=1)
+    path, temporary = save_chat_image(image)
     try:
-        return generate(model, processor, prompt, str(path), max_tokens=max_tokens, temperature=temperature, verbose=False)
-    except TypeError:
-        return generate(model, processor, str(path), prompt, max_tokens=max_tokens, temperature=temperature, verbose=False)
+        model, processor = load(model_id, adapter_path=adapter_path)
+        prompt = apply_chat_template(processor, model.config, messages, num_images=1)
+        try:
+            return generate(model, processor, prompt, str(path), max_tokens=max_tokens, temperature=temperature, verbose=False)
+        except TypeError:
+            # mlx-vlm changed its (prompt, image) argument order between releases.
+            return generate(model, processor, str(path), prompt, max_tokens=max_tokens, temperature=temperature, verbose=False)
+    finally:
+        _discard(path, temporary)
 
 
 def mlx_vision_stream(model_id: str, adapter_path: str | None, messages: list[dict], image: str, max_tokens: int, temperature: float, top_p: float):
-    """Yield text deltas from an MLX vision model, falling back to one chunk."""
+    """Yield text deltas from an MLX vision model.
+
+    Falls back to one non-streaming chunk only when this mlx-vlm build has no
+    stream_generate. Once any text has streamed, an error is raised instead of
+    falling back, so the reply is never emitted twice.
+    """
     from mlx_vlm import apply_chat_template, load
 
-    path = save_chat_image(image)
-    model, processor = load(model_id, adapter_path=adapter_path)
-    prompt = apply_chat_template(processor, model.config, messages, num_images=1)
+    path, temporary = save_chat_image(image)
     try:
-        from mlx_vlm import stream_generate
-
+        try:
+            from mlx_vlm import stream_generate
+        except ImportError:
+            stream_generate = None
+        if stream_generate is None:
+            yield mlx_vision_generate(model_id, adapter_path, messages, image, max_tokens, temperature, top_p)
+            return
+        model, processor = load(model_id, adapter_path=adapter_path)
+        prompt = apply_chat_template(processor, model.config, messages, num_images=1)
         for chunk in stream_generate(model, processor, prompt, str(path), max_tokens=max_tokens, temperature=temperature, verbose=False):
             text = getattr(chunk, "text", "") or ""
             if text:
                 yield text
-        return
-    except (ImportError, AttributeError, TypeError):
-        pass
-    yield mlx_vision_generate(model_id, adapter_path, messages, image, max_tokens, temperature, top_p)
+    finally:
+        _discard(path, temporary)

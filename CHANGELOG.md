@@ -1,3 +1,42 @@
+## Repository review round 2 (2026-10-28)
+
+### Benchmark scoring and evaluation
+- **Scorer false positives fixed.** Prose such as "A cat sat on the mat" was graded as answer A, and an option mentioned mid-reasoning could beat the final answer. Answers are now read only from explicit markers or a final standalone line; anything else is recorded as unparsed rather than guessed.
+- **ARC numeric labels.** Rows labelled 1–4 were graded against letters and never matched. They are now mapped to A–D.
+- **Numeric answers.** GSM8K and other numeric tasks compare canonical values (`12.0` = `12`, `1,000` = `1000`, `$18` = `18`). `\boxed{}`, `####`, and "answer is" markers are recognized, and reasoning blocks are ignored.
+- **Deterministic decoding.** Evaluation uses greedy decoding; the old "sampled" wording was wrong. Token budgets are per task type and can be overridden.
+- **Statistics.** Each result reports a 95% Wilson interval, error, unparsed and truncated counts, latency, and library versions. MMLU results include a per-subject breakdown.
+- **Run health.** A failing item is counted and the run continues. Five consecutive failures abort the run with the endpoint's message (for example, an invalid API key). A high unparsed rate produces a warning.
+- **Per-item records.** Every run writes `predictions.jsonl`.
+- **Paired comparison.** `GET /api/evaluations/compare?a=&b=` compares two runs on the same items with an exact McNemar test. It refuses different benchmarks and explains how to regenerate runs saved before predictions were recorded.
+
+### Training and backend
+- **CPT split leakage fixed.** The train/validation split now happens before long documents are chunked, so chunks from one document cannot land on both sides.
+- **Vision image collisions fixed.** Two different images with the same file name, one in train and one in validation, no longer overwrite each other.
+- **Failed data preparation cleans up.** A run folder created for run-specific data is removed if preparation fails.
+- **Adapter export guards.** Adapters from the remote CUDA target (PEFT format) cannot be fused into MLX, and export refuses a base model that differs from the one the adapter was trained on.
+- **Update restart target.** After an update, the server restarts `forge_app:app`, the app the launcher starts, not `server:app`.
+- **Live progress for current mlx-lm.** mlx-lm 0.30 and later print a table instead of `Iter N: Train loss` lines. Forge parses that table as well as the legacy format.
+- **Legacy tokens/sec.** In legacy mlx-lm output, `It/sec 0.512, Tokens/sec 456.789` reported 512 tokens/sec. The number parser no longer captures a fragment of the preceding value.
+- **One log parser.** Local and remote jobs share one parser (`apply_log_line`), so the remote path no longer has its own regexes.
+- **Remote CUDA worker.** Chat rows are not given a second beginning-of-sequence token. End-of-sequence tokens keep their loss, and only padding is masked. Adapter settings (rank, alpha, dropout) are configurable. The worker prints the `Iter n/N loss=` line Forge parses.
+- **Streaming errors.** Connection and timeout errors during OpenAI-compatible and Ollama streaming are reported as engine errors. A chat stream stops its worker process when the client disconnects.
+- **Adapter format checks.** An MLX adapter must contain `adapters.safetensors`; a Transformers adapter must contain `adapter_model.safetensors`.
+- **Shared thinking split.** `split_thinking` lives in `engines.py` and is used by both chat and evaluation.
+- **Temporary chat images** are removed after generation, including on errors.
+
+### Setup and security
+- **Profile is owner-only.** `forge-data/profile.json` is created with mode 0600 before it is written.
+- **Avatar upload.** A non-numeric `Content-Length` returns 400 instead of an unhandled error.
+
+### Tests and CI
+- 148 offline tests (up from 72), covering the scorer, statistics, log parsing, training data planning, export guards, the compare endpoint, the remote worker's helpers, and the fixes above.
+- CI installs `httpx` (needed by `TestClient`), runs pyflakes on all Python modules and the tests, and compiles the new modules.
+
+### Not verified on hardware
+- MLX training and chat, the mlx-lm table parser against a live run, mlx-vlm, the Transformers engine, the remote CUDA worker, and SWE-bench. These are covered by unit tests and mock servers only.
+- The interface does not yet display the new fields (confidence intervals, errors, unparsed counts, per-subject results, validation loss, live accuracy, or the comparison control). The API returns them.
+
 ## Multi-engine release
 
 - Added **Transformers** (PyTorch on CUDA, Apple MPS, or CPU) and **Ollama** as inference and evaluation engines, alongside MLX and OpenAI-compatible endpoints.

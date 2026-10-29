@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import importlib.util
 import json
+import re
 import threading
 import time
 import urllib.error
@@ -29,6 +30,42 @@ DEFAULT_OLLAMA = "http://127.0.0.1:11434"
 
 class EngineError(RuntimeError):
     """A request to an engine failed in a way the user can act on."""
+
+
+THINK_RE = re.compile(r"<(?:think|thinking)>(.*?)</(?:think|thinking)>", re.DOTALL)
+END_MARKERS = ("<|im_end|>", "<|endoftext|>", "<|end_of_turn|>", "<|eot_id|>", "</s>")
+
+
+def split_thinking(text: str) -> tuple[str, str]:
+    """Split a model response into (thinking, answer).
+
+    Reasoning models put their chain of thought in a <think>...</think> block
+    (some datasets use <thinking>...</thinking>) and the answer after it. An
+    unclosed block means the model is still thinking, so the whole tail is
+    thinking and the answer is empty. Text before the block is kept with the answer.
+    """
+    if not isinstance(text, str) or "<think" not in text:
+        return "", text or ""
+    match = THINK_RE.search(text)
+    if match:
+        thinking = match.group(1).strip()
+        answer = (text[: match.start()] + text[match.end():]).strip()
+        # Removing a mid-sentence block leaves a double space at the seam.
+        answer = re.sub(r"[ \t]+", " ", answer)
+        return thinking, answer
+    for open_tag in ("<think>", "<thinking>"):
+        if open_tag in text:
+            before, rest = text.split(open_tag, 1)
+            thinking = rest.strip()
+            return (thinking, before.strip()) if before.strip() else (thinking, "")
+    return "", text
+
+
+def strip_end_markers(text: str) -> str:
+    """Remove chat-template end-of-turn markers, leaving <think> tags intact."""
+    for marker in END_MARKERS:
+        text = text.replace(marker, "")
+    return text
 
 
 def validate_endpoint(url: str | None) -> str:
@@ -177,12 +214,18 @@ class OpenAICompatible:
         except (urllib.error.URLError, TimeoutError, ConnectionError) as exc:
             raise EngineError("Could not reach " + self.base + ": " + str(exc)) from exc
         with response:
-            for raw in response:
-                delta = openai_stream_delta(raw.decode("utf-8", errors="replace"))
-                if delta is None:
-                    break
-                if delta:
-                    yield delta
+            try:
+                for raw in response:
+                    line = raw.decode("utf-8", errors="replace")
+                    if line.strip().startswith("data:") and '"error"' in line:
+                        raise EngineError("The endpoint reported an error mid-stream: " + line.strip()[5:300])
+                    delta = openai_stream_delta(line)
+                    if delta is None:
+                        break
+                    if delta:
+                        yield delta
+            except (OSError, TimeoutError) as exc:
+                raise EngineError("The stream from " + self.base + " was interrupted: " + str(exc)) from exc
 
 
 class Ollama:
@@ -241,10 +284,21 @@ class Ollama:
         except (urllib.error.URLError, TimeoutError, ConnectionError) as exc:
             raise EngineError("Could not reach " + self.base + ": " + str(exc)) from exc
         with response:
-            for raw in response:
-                delta = ollama_stream_delta(raw.decode("utf-8", errors="replace"))
-                if delta:
-                    yield delta
+            try:
+                for raw in response:
+                    line = raw.decode("utf-8", errors="replace")
+                    if '"error"' in line:
+                        try:
+                            message = json.loads(line).get("error")
+                        except (json.JSONDecodeError, AttributeError):
+                            message = None
+                        if message:
+                            raise EngineError("Ollama reported an error: " + str(message)[:300])
+                    delta = ollama_stream_delta(line)
+                    if delta:
+                        yield delta
+            except (OSError, TimeoutError) as exc:
+                raise EngineError("The stream from " + self.base + " was interrupted: " + str(exc)) from exc
 
 
 def remote_engine(runtime: str, endpoint: str | None, model: str, api_key: str | None = None) -> OpenAICompatible | Ollama:
@@ -285,13 +339,18 @@ def transformers_status() -> tuple[bool, str]:
     return True, "Transformers engine is installed."
 
 
+def has_peft_weights(adapter_path: str) -> bool:
+    """True for a PEFT adapter folder. MLX adapters use adapters.safetensors and do not load here."""
+    import os
+    return any(os.path.isfile(os.path.join(adapter_path, name)) for name in ("adapter_model.safetensors", "adapter_model.bin"))
+
+
 _LOAD_LOCK = threading.Lock()
 _LOADED: dict[str, Any] = {"key": None, "model": None, "tokenizer": None, "device": None}
 
 
 def load_transformers(model_id: str, adapter_path: str | None = None):
     """Load a causal LM once and reuse it while the same model and adapter are requested."""
-    import os
     import torch
     from transformers import AutoModelForCausalLM, AutoTokenizer
 
@@ -310,7 +369,7 @@ def load_transformers(model_id: str, adapter_path: str | None = None):
         model = AutoModelForCausalLM.from_pretrained(model_id, torch_dtype=dtype).to(device)
         if adapter_path:
             # Only PEFT-format adapters (adapter_config.json) load here. MLX adapters use a different format.
-            if not os.path.exists(os.path.join(adapter_path, "adapter_config.json")):
+            if not has_peft_weights(adapter_path):
                 raise ValueError("This adapter was trained with MLX. Use the MLX engine, or train with the SSH CUDA target to get a PEFT adapter.")
             from peft import PeftModel
             model = PeftModel.from_pretrained(model, adapter_path).to(device)
@@ -335,7 +394,10 @@ def transformers_generate(model_id: str, adapter_path: str | None, messages: lis
         kwargs["do_sample"] = False
     with torch.no_grad():
         output = model.generate(**inputs, **kwargs)
-    return tokenizer.decode(output[0][inputs["input_ids"].shape[1]:], skip_special_tokens=True)
+    # skip_special_tokens=False keeps <think> tags (special tokens in reasoning
+    # tokenizers) so the answer and thinking split the same way as in streaming.
+    text = tokenizer.decode(output[0][inputs["input_ids"].shape[1]:], skip_special_tokens=False)
+    return strip_end_markers(text).strip()
 
 
 def load_image_pil(image: str):
@@ -357,7 +419,6 @@ _VLOADED: dict[str, Any] = {"key": None, "model": None, "processor": None, "devi
 
 def load_vision_transformers(model_id: str, adapter_path: str | None = None):
     """Load a Transformers vision-language model once, reusing it like the text loader."""
-    import os
     import torch
     from transformers import AutoModelForImageTextToText, AutoProcessor
 
@@ -377,7 +438,7 @@ def load_vision_transformers(model_id: str, adapter_path: str | None = None):
         if device != "cuda":
             model = model.to(device)
         if adapter_path:
-            if not os.path.exists(os.path.join(adapter_path, "adapter_config.json")):
+            if not has_peft_weights(adapter_path):
                 raise ValueError("This adapter was trained with MLX. Use the MLX engine, or train with the SSH CUDA target to get a PEFT adapter.")
             from peft import PeftModel
             model = PeftModel.from_pretrained(model, adapter_path).to(device)
@@ -413,7 +474,6 @@ def transformers_vision_generate(model_id: str, adapter_path: str | None, messag
 
 
 def transformers_vision_generate_stream(model_id: str, adapter_path: str | None, messages: list[dict[str, str]], image: str, *, max_tokens: int, temperature: float, top_p: float, repetition_penalty: float = 1.0):
-    import torch
     from transformers import TextIteratorStreamer
 
     model, processor, device = load_vision_transformers(model_id, adapter_path)
@@ -441,7 +501,6 @@ def transformers_generate_stream(model_id: str, adapter_path: str | None, messag
     are special tokens in reasoning-model tokenizers); chat-template
     end-of-turn markers are stripped instead, in the caller-facing text.
     """
-    import torch
     from transformers import TextIteratorStreamer
 
     model, tokenizer, device = load_transformers(model_id, adapter_path)
@@ -460,9 +519,7 @@ def transformers_generate_stream(model_id: str, adapter_path: str | None, messag
     thread = threading.Thread(target=lambda: model.generate(**inputs, **kwargs), daemon=True)
     thread.start()
     for chunk in streamer:
-        cleaned = chunk
-        for marker in ("<|im_end|>", "<|endoftext|>", "<|end_of_turn|>", "<|eot_id|>", "</s>"):
-            cleaned = cleaned.replace(marker, "")
+        cleaned = strip_end_markers(chunk)
         if cleaned:
             yield cleaned
     thread.join()

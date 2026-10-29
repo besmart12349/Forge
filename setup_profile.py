@@ -209,11 +209,10 @@ def save_profile(raw: dict[str, Any], detected: dict[str, Any] | None = None, pa
     )
     path.parent.mkdir(parents=True, exist_ok=True)
     tmp = path.with_suffix(".tmp")
-    tmp.write_text(json.dumps(profile, indent=2), encoding="utf-8")
-    try:
-        os.chmod(tmp, 0o600)
-    except OSError:
-        pass
+    # Create the file owner-only from the start, so it is never briefly readable by others.
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    with os.fdopen(fd, "w", encoding="utf-8") as handle:
+        handle.write(json.dumps(profile, indent=2))
     os.replace(tmp, path)
     return profile
 

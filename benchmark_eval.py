@@ -1,21 +1,39 @@
 #!/usr/bin/env python3
-"""Run a small, reproducible slice of public language-model benchmarks."""
+"""Run a small, reproducible slice of public language-model benchmarks.
+
+Input: one JSON request on stdin (see server.py EvaluationRequest).
+Output: per-item predictions in predictions.jsonl, a summary in the
+evaluation record, and one FORGE_RESULT line for the server to parse.
+
+Reproducibility: examples are shuffled with a fixed seed (42), so two runs
+with the same benchmark and sample count score the same items. Decoding is
+greedy, prompts are versioned (bench_scoring.PROMPT_VERSION), and every
+result records its settings. Two runs can be compared item by item with
+bench_scoring.compare_predictions.
+"""
 from __future__ import annotations
 import json
 import os
-import re
+import platform
 import shutil
 import socket
 import subprocess
 import sys
 import time
-import urllib.error
-import urllib.parse
 import urllib.request
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+from bench_scoring import (  # noqa: E402
+    PROMPT_VERSION, Example, numbers_equal, parse_choice, parse_number, prepare_example, wilson_interval,
+)
 from engines import DEFAULT_OLLAMA, remote_engine, transformers_generate  # noqa: E402
+
+SHUFFLE_SEED = 42
+MAX_CONSECUTIVE_ERRORS = 5
+UNPARSED_WARNING_RATE = 0.10
+DEFAULT_MAX_NEW_TOKENS = {"choice": 256, "number": 768}
+SCORER_NAME = "bench_scoring v" + PROMPT_VERSION
 
 BENCHMARKS = {
     "arc_challenge": {
@@ -23,30 +41,35 @@ BENCHMARKS = {
         "dataset": "allenai/ai2_arc · ARC-Challenge",
         "split": "test",
         "metric": "Multiple-choice accuracy",
+        "answer_type": "choice",
     },
     "hellaswag": {
         "name": "HellaSwag",
         "dataset": "Rowan/hellaswag",
         "split": "validation",
         "metric": "Multiple-choice accuracy",
+        "answer_type": "choice",
     },
     "gsm8k": {
         "name": "GSM8K",
         "dataset": "openai/gsm8k · main",
         "split": "test",
         "metric": "Exact final-answer accuracy",
+        "answer_type": "number",
     },
     "mmlu": {
         "name": "MMLU",
         "dataset": "cais/mmlu · all",
         "split": "test",
         "metric": "Multiple-choice accuracy",
+        "answer_type": "choice",
     },
     "gpqa_diamond": {
         "name": "GPQA Diamond",
         "dataset": "Idavidrein/gpqa · gpqa_diamond",
         "split": "train",
         "metric": "Multiple-choice accuracy",
+        "answer_type": "choice",
     },
     "swebench_lite": {
         "name": "SWE-bench Lite",
@@ -64,9 +87,11 @@ BENCHMARKS = {
     },
 }
 
-def load_examples(benchmark: str, limit: int):
+
+def load_examples(benchmark: str, limit: int) -> list[dict]:
+    """Return a seeded, reproducible sample of benchmark rows, in a fixed order."""
     from datasets import load_dataset
-    if benchmark == "swebench_lite" or benchmark == "swebench_verified":
+    if benchmark.startswith("swebench_"):
         raise ValueError("SWE-bench is run through the agent runner, not the question-answering scorer.")
     if benchmark == "mmlu":
         rows = load_dataset("cais/mmlu", "all", split="test")
@@ -80,69 +105,125 @@ def load_examples(benchmark: str, limit: int):
         rows = load_dataset("openai/gsm8k", "main", split="test")
     else:
         raise ValueError("Unknown public benchmark: " + benchmark)
-    rows = rows.shuffle(seed=42)
-    return rows.select(range(min(limit, len(rows))))
+    shuffled = rows.shuffle(seed=SHUFFLE_SEED)
+    selected = shuffled.select(range(min(limit, len(shuffled))))
+    return [dict(row) for row in selected]
 
-def prepare_example(benchmark: str, row: dict):
-    if benchmark == "arc_challenge":
-        labels = row["choices"]["label"]
-        texts = row["choices"]["text"]
-        options = "\n".join(str(label) + ". " + str(text) for label, text in zip(labels, texts))
-        gold = str(row["answerKey"]).strip().upper()
-        prompt = "Answer the multiple-choice science question. Return only the letter of the best answer.\n\nQuestion: " + str(row["question"]) + "\n" + options + "\nAnswer:"
-        return prompt, gold, "choice"
-    if benchmark == "hellaswag":
-        endings = row["endings"]
-        options = "\n".join(chr(65 + i) + ". " + str(text) for i, text in enumerate(endings))
-        gold = chr(65 + int(row["label"]))
-        prompt = "Choose the most plausible ending for the scenario. Return only the letter.\n\n" + str(row["ctx"]) + "\n" + options + "\nAnswer:"
-        return prompt, gold, "choice"
-    if benchmark == "mmlu":
-        labels = ["A", "B", "C", "D"]
-        choices = list(row["choices"])
-        options = "\n".join(label + ". " + str(text) for label, text in zip(labels, choices))
-        gold = labels[int(row["answer"])] if not isinstance(row["answer"], str) else str(row["answer"]).upper()
-        subject = str(row.get("subject", "general knowledge")).replace("_", " ")
-        prompt = "Answer this multiple-choice " + subject + " question. Return only the letter of the best answer.\n\nQuestion: " + str(row["question"]) + "\n" + options + "\nAnswer:"
-        return prompt, gold, "choice"
-    if benchmark == "gpqa_diamond":
-        import random
-        question = str(row["Question"])
-        answers = [
-            (str(row["Correct Answer"]), True),
-            (str(row["Incorrect Answer 1"]), False),
-            (str(row["Incorrect Answer 2"]), False),
-            (str(row["Incorrect Answer 3"]), False),
-        ]
-        random.Random("forge-gpqa-" + question).shuffle(answers)
-        labels = ["A", "B", "C", "D"]
-        options = "\n".join(label + ". " + answer for label, (answer, _) in zip(labels, answers))
-        gold = labels[next(index for index, (_, correct) in enumerate(answers) if correct)]
-        prompt = "Answer this graduate-level science question. Return only the letter of the best answer.\n\nQuestion: " + question + "\n" + options + "\nAnswer:"
-        return prompt, gold, "choice"
-    prompt = "Solve the math problem. Show enough work to reach an answer, then end with '#### ' followed by the final answer.\n\n" + str(row["question"])
-    match = re.search(r"####\s*([-+]?\d[\d,]*(?:\.\d+)?)", str(row["answer"]))
-    if not match:
-        raise ValueError("GSM8K example is missing its expected final answer.")
-    return prompt, match.group(1).replace(",", ""), "number"
 
-def normalize_choice(text: str) -> str:
-    stripped = text.strip().upper()
-    lines = [line.strip() for line in stripped.splitlines() if line.strip()]
-    if lines:
-        match = re.fullmatch(r"(?:ANSWER\s*[:=-]?\s*)?[\[(]?([A-D])[\])]?[.!]?$", lines[-1])
-        if match:
-            return match.group(1)
-    matches = re.findall(r"\b(?:ANSWER|OPTION|CHOICE)\s*(?:IS|:|=)?\s*([A-D])\b", stripped)
-    if matches:
-        return matches[-1]
-    matches = re.findall(r"\b([A-D])\b", stripped)
-    return matches[-1] if matches else ""
+def score_output(example: Example, output: str) -> dict:
+    """Parse one model response and grade it. Returns predicted answer, correctness, and parse method."""
+    if example.answer_type == "choice":
+        parsed = parse_choice(output, example.valid_letters)
+        return {"predicted": parsed.letter, "correct": parsed.letter == example.gold, "parse": parsed.method}
+    parsed = parse_number(output)
+    return {"predicted": parsed.value, "correct": numbers_equal(parsed.value, example.gold), "parse": parsed.method}
 
-def normalize_number(text: str) -> str:
-    marked = re.search(r"####\s*([-+]?\d[\d,]*(?:\.\d+)?)", text)
-    matches = re.findall(r"[-+]?\d[\d,]*(?:\.\d+)?", marked.group(1) if marked else text)
-    return matches[-1].replace(",", "") if matches else ""
+
+def _library_versions() -> dict[str, str]:
+    versions = {"python": platform.python_version()}
+    for name in ("datasets", "mlx_lm", "transformers"):
+        try:
+            module = __import__(name)
+            versions[name] = str(getattr(module, "__version__", "unknown"))
+        except Exception:
+            continue
+    return versions
+
+
+def run_qa_benchmark(request: dict, folder: Path, generate) -> dict:
+    """Score a multiple-choice or numeric benchmark, item by item.
+
+    Per-item failures are recorded and counted as wrong. MAX_CONSECUTIVE_ERRORS
+    failures in a row stop the run, so a bad key or dead server fails fast
+    instead of spending an hour on errors.
+    """
+    benchmark = request["benchmark"]
+    info = BENCHMARKS[benchmark]
+    answer_type = info["answer_type"]
+    limit = int(request["max_samples"])
+    max_new = int(request.get("max_new_tokens") or DEFAULT_MAX_NEW_TOKENS[answer_type])
+    started_at = time.strftime("%Y-%m-%d %H:%M:%S")
+    started = time.monotonic()
+    items = load_examples(benchmark, limit)
+    total = len(items)
+    correct = errors = unparsed = truncated = consecutive = 0
+    latencies: list[float] = []
+    subjects: dict[str, dict[str, int]] = {}
+    first_error = None
+    predictions_path = folder / "predictions.jsonl"
+    with predictions_path.open("w", encoding="utf-8") as sink:
+        for position, row in enumerate(items):
+            done = position + 1
+            example = prepare_example(benchmark, row)
+            item_started = time.monotonic()
+            error = None
+            output = ""
+            try:
+                output = str(generate([{"role": "user", "content": example.prompt}], max_new) or "")
+                consecutive = 0
+            except Exception as exc:  # recorded per item; see MAX_CONSECUTIVE_ERRORS
+                error = str(exc)[:500] or exc.__class__.__name__
+                first_error = first_error or error
+                consecutive += 1
+            latency_ms = round((time.monotonic() - item_started) * 1000)
+            if error is None:
+                graded = score_output(example, output)
+                latencies.append(latency_ms)
+            else:
+                graded = {"predicted": "", "correct": False, "parse": "error"}
+                errors += 1
+            if graded["correct"]:
+                correct += 1
+            if graded["parse"] == "unparsed":
+                unparsed += 1
+            if graded["parse"] == "truncated":
+                truncated += 1
+            if example.subject is not None:
+                bucket = subjects.setdefault(example.subject, {"correct": 0, "total": 0})
+                bucket["total"] += 1
+                bucket["correct"] += int(graded["correct"])
+            record = {
+                "index": position, "expected": example.gold, **graded,
+                "latency_ms": latency_ms, "error": error, "output": output[:6000],
+            }
+            if example.subject is not None:
+                record["subject"] = example.subject
+            sink.write(json.dumps(record, ensure_ascii=False) + "\n")
+            sink.flush()
+            if consecutive >= MAX_CONSECUTIVE_ERRORS:
+                raise RuntimeError("Stopped after " + str(MAX_CONSECUTIVE_ERRORS) + " failed requests in a row. First error: " + str(first_error))
+            if done == 1 or done % 5 == 0 or done == total:
+                print("Iter " + str(done) + "/" + str(total) + " · accuracy " + str(round(100 * correct / done, 2))
+                      + "% · errors " + str(errors), flush=True)
+    lo, hi = wilson_interval(correct, total)
+    warnings = []
+    if total and unparsed / total > UNPARSED_WARNING_RATE:
+        warnings.append("High unparsed rate (" + str(round(100 * unparsed / total)) + "%): the model did not state a clear answer. "
+                        "Check the chat template, or raise max new tokens for reasoning models.")
+    if truncated:
+        warnings.append(str(truncated) + " response(s) ended inside a <think> block. Raise max new tokens so reasoning can finish.")
+    if errors:
+        warnings.append(str(errors) + " request(s) failed and were scored as wrong.")
+    result = {
+        "benchmark": benchmark, "name": info["name"], "dataset": info["dataset"], "split": info["split"],
+        "metric": info["metric"], "score": round(100 * correct / total, 2) if total else 0,
+        "ci95_low": round(100 * lo, 2), "ci95_high": round(100 * hi, 2),
+        "correct": correct, "total": total, "errors": errors, "unparsed": unparsed, "truncated": truncated,
+        "avg_latency_ms": round(sum(latencies) / len(latencies)) if latencies else None,
+        "duration_seconds": round(time.monotonic() - started, 1),
+        "requested_samples": limit, "seed": SHUFFLE_SEED, "decoding": "greedy", "max_new_tokens": max_new,
+        "prompt_version": PROMPT_VERSION, "scorer": SCORER_NAME, "warnings": warnings,
+        "runtime": request["runtime"], "model": request["model"], "adapter_path": request.get("adapter_path"),
+        "predictions_file": predictions_path.name, "started_at": started_at,
+        "finished_at": time.strftime("%Y-%m-%d %H:%M:%S"), "libraries": _library_versions(),
+    }
+    if subjects:
+        result["by_subject"] = {
+            name: {"correct": v["correct"], "total": v["total"], "score": round(100 * v["correct"] / v["total"], 2)}
+            for name, v in sorted(subjects.items())
+        }
+    return result
+
 
 def run_swebench(request: dict) -> int:
     benchmark = request["benchmark"]
@@ -290,8 +371,10 @@ def run_swebench(request: dict) -> int:
             except subprocess.TimeoutExpired:
                 model_process.kill()
 
+
+
 def build_generator(request: dict):
-    """Return generate(messages, max_tokens) -> str for the requested engine."""
+    """Return generate(messages, max_tokens) -> str for the requested engine. Decoding is greedy everywhere."""
     runtime = request["runtime"]
     if runtime == "mlx":
         from mlx_lm import generate, load
@@ -328,41 +411,14 @@ def main() -> int:
         raise ValueError("Unsupported benchmark.")
     if benchmark.startswith("swebench_"):
         return run_swebench(request)
-    info = BENCHMARKS[benchmark]
-    examples = load_examples(benchmark, int(request["max_samples"]))
-    total = len(examples)
-    generate_answer = build_generator(request)
-    correct = 0
-    start = time.monotonic()
-    for index, row in enumerate(examples, 1):
-        prompt, expected, answer_type = prepare_example(benchmark, row)
-        output = generate_answer([{"role": "user", "content": prompt}], 192 if benchmark == "gsm8k" else 12)
-        prediction = normalize_choice(str(output)) if answer_type == "choice" else normalize_number(str(output))
-        if prediction == expected:
-            correct += 1
-        if index == 1 or index % 5 == 0 or index == total:
-            print("Iter " + str(index) + "/" + str(total) + " · accuracy " + str(round(100 * correct / index, 2)) + "%", flush=True)
-    result = {
-        "benchmark": benchmark,
-        "name": info["name"],
-        "dataset": info["dataset"],
-        "split": info["split"],
-        "metric": info["metric"],
-        "score": round(100 * correct / total, 2) if total else 0,
-        "correct": correct,
-        "total": total,
-        "requested_samples": int(request["max_samples"]),
-        "seed": 42,
-        "runtime": request["runtime"],
-        "model": request["model"],
-        "duration_seconds": round(time.monotonic() - start, 1),
-    }
     output_path = Path(request["output"])
+    result = run_qa_benchmark(request, output_path.parent, build_generator(request))
     previous = json.loads(output_path.read_text(encoding="utf-8")) if output_path.exists() else {}
     previous.update(result)
     output_path.write_text(json.dumps(previous, indent=2), encoding="utf-8")
     print("FORGE_RESULT " + json.dumps(result, separators=(",", ":")), flush=True)
     return 0
+
 
 if __name__ == "__main__":
     try:

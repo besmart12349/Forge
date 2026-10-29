@@ -46,7 +46,7 @@ Forge binds to localhost. The browser UI talks to the local Python API; datasets
 - Pause, resume, and stop active local runs; remote NVIDIA jobs receive matching process signals over SSH.
 - Run real local inference with one of four engines (see below), with an optional Forge adapter where the engine supports it.
 - Control maximum output tokens, temperature, top-p, repetition penalty, system prompt, model, runtime, and fine-tuned adapter in the full-screen Run chat.
-- Evaluate models on public ARC-Challenge, HellaSwag, GSM8K, MMLU, and GPQA Diamond splits. Evaluation can use local MLX or an OpenAI-compatible cloud inference endpoint and reports deterministic sampled accuracy. Results and progress are stored under `forge-data/evaluations/`.
+- Evaluate models on public ARC-Challenge, HellaSwag, GSM8K, MMLU, and GPQA Diamond splits. Evaluation can use local MLX or an OpenAI-compatible cloud inference endpoint with greedy (temperature 0) decoding. Each run reports accuracy with a 95% Wilson interval, error and unparsed counts, per-subject results for MMLU, and a `predictions.jsonl` file per item. Two runs of the same benchmark can be compared as paired samples with an exact McNemar p-value (`GET /api/evaluations/compare`). Results and progress are stored under `forge-data/evaluations/`.
 - Run SWE-bench Lite or SWE-bench Verified with Mini-SWE-agent generating repository patches and the official SWE-bench Docker grader scoring them. SWE-bench requires Docker Desktop, the optional agent/grader packages installed by the launcher, and at least 120 GB of free disk space for Docker images; Apple Silicon container images may run slowly.
 - Chat and evaluate with four engines:
   - **MLX** (this Mac, Apple silicon): MLX-LM with MLX adapters.
@@ -154,7 +154,8 @@ setup_profile.py   System/runtime detection and local profile persistence
 setup_api.py       FastAPI endpoints for setup/profile settings
 setup_install.py   Explicit opt-in local runtime installer
 setup_avatar.py    Local profile image storage and validation
-benchmark_eval.py  Public benchmark scorer (ARC, HellaSwag, GSM8K, MMLU, GPQA, SWE-bench runner)
+benchmark_eval.py  Benchmark runner: loads datasets, generates, writes predictions and results
+bench_scoring.py   Pure scoring: answer parsing, numeric canonicalization, Wilson and McNemar statistics
 engines.py          Inference engines: MLX, Transformers, Ollama, OpenAI-compatible
 local_chat.py       One-shot local chat worker (MLX or Transformers) in its own process
 remote_train.py    CUDA LoRA worker copied to remote SSH GPU hosts

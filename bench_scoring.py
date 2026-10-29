@@ -1,0 +1,293 @@
+"""Pure scoring helpers for Forge's public benchmarks.
+
+Everything here is deterministic and has no network, model, or `datasets`
+dependency, so the scorer can be tested offline and reused by the server
+(for example, to compare two saved evaluations).
+
+Scoring rules, in short:
+  * Reasoning blocks (<think>...</think>) are removed before any answer is read.
+    A block that is opened but never closed means the model ran out of tokens
+    mid-thought, so the item is scored as unparsed rather than guessed.
+  * Multiple choice: an explicit "answer is X" marker wins, then a bare letter
+    on the last line. Prose never counts, so "A cat..." is not answer A.
+  * Numbers: a \\boxed{}, a "####" marker, or an "answer is" marker wins, then
+    the last number. Values compare numerically, so 12.0 == 12 and 1,000 == 1000.
+  * Every item records how it was parsed, so unparsed rates are visible.
+"""
+from __future__ import annotations
+
+import math
+import random
+import re
+from dataclasses import dataclass, field
+from decimal import Decimal, InvalidOperation
+from typing import Any, Sequence
+
+PROMPT_VERSION = "2"
+LETTERS = "ABCDEFGHIJ"
+THINK_BLOCK_RE = re.compile(r"<(?:think|thinking)>.*?</(?:think|thinking)>", re.DOTALL)
+THINK_OPEN_RE = re.compile(r"<(?:think|thinking)>")
+
+# Letter after an explicit answer marker, e.g. "answer is C", "Answer: (b)".
+_CHOICE_MARKER_RE = re.compile(
+    r"(?:final\s+answer|answer|correct\s+(?:option|choice|answer))\s*(?:is|=|:|-)?\s*[\(\[\*\"'`]*\s*([A-Za-z])(?![A-Za-z])",
+    re.IGNORECASE,
+)
+# A bare option letter on the final line, e.g. "B", "**C**", "(D)." (uppercase only).
+_BARE_LETTER_RE = re.compile(r"^[\(\[\*\s]*([A-J])[\)\]\*\.\s!]*$")
+_NUMBER = r"[-+]?\$?\d[\d,]*(?:\.\d+)?"
+_HASH_RE = re.compile(r"####\s*(" + _NUMBER + ")")
+_BOXED_RE = re.compile(r"\\boxed\{([^{}]*)\}")
+_NUMBER_MARKER_RE = re.compile(r"answer\s*(?:is|=|:)?\s*\**\s*(" + _NUMBER + ")", re.IGNORECASE)
+_ANY_NUMBER_RE = re.compile(_NUMBER)
+
+
+# ---- Reasoning-aware visible answer -------------------------------------
+
+def visible_answer(text: str) -> tuple[str, bool]:
+    """Return (text with reasoning removed, truncated).
+
+    truncated is True when a reasoning block is opened but never closed:
+    the model ran out of tokens while still thinking, so there is no answer.
+    """
+    text = text or ""
+    cleaned = THINK_BLOCK_RE.sub("", text)
+    if THINK_OPEN_RE.search(cleaned):
+        return "", True
+    return cleaned, False
+
+
+# ---- Multiple choice -----------------------------------------------------
+
+@dataclass(frozen=True)
+class ChoiceParse:
+    letter: str
+    method: str  # "marker", "last_line", "truncated", or "unparsed"
+
+
+def parse_choice(text: str, letters: str = "ABCD") -> ChoiceParse:
+    """Read the chosen option letter from a model response."""
+    visible, truncated = visible_answer(text)
+    if truncated:
+        return ChoiceParse("", "truncated")
+    valid = set(letters.upper())
+    last_marker = None
+    for match in _CHOICE_MARKER_RE.finditer(visible):
+        letter = match.group(1)
+        if letter.upper() not in valid:
+            continue
+        if letter.islower():
+            # Lowercase only counts when clearly delimited, so "answer is a bit" is not option A.
+            following = visible[match.end():match.end() + 1]
+            if following not in (")", "]", ".", ",", "!", ":", "*", '"', "'", "`", "") and following != "\n":
+                continue
+        last_marker = letter.upper()
+    if last_marker:
+        return ChoiceParse(last_marker, "marker")
+    lines = [line.strip() for line in visible.splitlines() if line.strip()]
+    if lines:
+        match = _BARE_LETTER_RE.fullmatch(lines[-1])
+        if match and match.group(1) in valid:
+            return ChoiceParse(match.group(1), "last_line")
+    return ChoiceParse("", "unparsed")
+
+
+def normalize_choice(text: str, letters: str = "ABCD") -> str:
+    """Return the chosen letter, or "" when the response does not name one."""
+    return parse_choice(text, letters).letter
+
+
+# ---- Numbers -------------------------------------------------------------
+
+def canonical_number(value: str) -> str:
+    """Canonical text for a number: no commas or currency, no trailing zeros. "" if not a number."""
+    cleaned = str(value).replace(",", "").replace("$", "").strip()
+    try:
+        number = Decimal(cleaned)
+    except InvalidOperation:
+        return ""
+    if not number.is_finite():
+        return ""
+    if number == number.to_integral_value():
+        return str(int(number))
+    return format(number.normalize(), "f")
+
+
+@dataclass(frozen=True)
+class NumberParse:
+    value: str
+    method: str  # "boxed", "hash", "marker", "last_number", "truncated", or "unparsed"
+
+
+def parse_number(text: str) -> NumberParse:
+    """Read the final numeric answer from a model response, as a canonical string."""
+    visible, truncated = visible_answer(text)
+    if truncated:
+        return NumberParse("", "truncated")
+    for pattern, method in ((_BOXED_RE, "boxed"), (_HASH_RE, "hash"), (_NUMBER_MARKER_RE, "marker")):
+        matches = list(pattern.finditer(visible))
+        if not matches:
+            continue
+        captured = matches[-1].group(1)
+        if method == "boxed":
+            inside = _ANY_NUMBER_RE.findall(captured)
+            captured = inside[-1] if inside else ""
+        value = canonical_number(captured)
+        if value:
+            return NumberParse(value, method)
+    numbers = _ANY_NUMBER_RE.findall(visible)
+    for candidate in reversed(numbers):
+        value = canonical_number(candidate)
+        if value:
+            return NumberParse(value, "last_number")
+    return NumberParse("", "unparsed")
+
+
+def normalize_number(text: str) -> str:
+    """Canonical final number from a model response, or "" when none is found."""
+    return parse_number(text).value
+
+
+def numbers_equal(predicted: str, expected: str) -> bool:
+    left, right = canonical_number(predicted), canonical_number(expected)
+    return bool(left) and left == right
+
+
+# ---- Prompts and gold answers --------------------------------------------
+
+@dataclass
+class Example:
+    prompt: str
+    gold: str           # option letter for choice tasks, canonical number for numeric tasks
+    answer_type: str    # "choice" or "number"
+    options: int = 4    # number of lettered options (choice tasks)
+    subject: str | None = None
+    extra: dict[str, Any] = field(default_factory=dict)
+
+    @property
+    def valid_letters(self) -> str:
+        return LETTERS[: self.options]
+
+
+def _options_block(texts: Sequence[str]) -> str:
+    return "\n".join(LETTERS[i] + ". " + str(text) for i, text in enumerate(texts))
+
+
+def arc_gold_index(answer_key: Any, labels: Sequence[Any]) -> int:
+    """Index of the correct option. ARC labels are letters in most rows but digits in some."""
+    key = str(answer_key).strip()
+    wanted = [str(label).strip() for label in labels]
+    if key in wanted:
+        return wanted.index(key)
+    raise ValueError("ARC answer key " + repr(key) + " is not one of the option labels " + repr(wanted))
+
+
+def prepare_example(benchmark: str, row: dict[str, Any]) -> Example:
+    """Build the prompt and gold answer for one benchmark row. Prompts are versioned (PROMPT_VERSION)."""
+    if benchmark == "arc_challenge":
+        texts = [str(t) for t in row["choices"]["text"]]
+        index = arc_gold_index(row["answerKey"], row["choices"]["label"])
+        prompt = ("Answer the multiple-choice science question. Return only the letter of the best answer.\n\n"
+                  "Question: " + str(row["question"]) + "\n" + _options_block(texts) + "\nAnswer:")
+        return Example(prompt, LETTERS[index], "choice", options=len(texts))
+    if benchmark == "hellaswag":
+        endings = [str(e) for e in row["endings"]]
+        prompt = ("Choose the most plausible ending for the scenario. Return only the letter.\n\n"
+                  + str(row["ctx"]) + "\n" + _options_block(endings) + "\nAnswer:")
+        return Example(prompt, LETTERS[int(row["label"])], "choice", options=len(endings))
+    if benchmark == "mmlu":
+        choices = [str(c) for c in row["choices"]]
+        answer = row["answer"]
+        index = int(answer) if not isinstance(answer, str) else LETTERS.index(answer.strip().upper())
+        subject = str(row.get("subject", "general knowledge")).replace("_", " ")
+        prompt = ("Answer this multiple-choice " + subject + " question. Return only the letter of the best answer.\n\n"
+                  "Question: " + str(row["question"]) + "\n" + _options_block(choices) + "\nAnswer:")
+        return Example(prompt, LETTERS[index], "choice", options=len(choices), subject=subject)
+    if benchmark == "gpqa_diamond":
+        question = str(row["Question"])
+        answers = [
+            (str(row["Correct Answer"]), True),
+            (str(row["Incorrect Answer 1"]), False),
+            (str(row["Incorrect Answer 2"]), False),
+            (str(row["Incorrect Answer 3"]), False),
+        ]
+        # Seeded by the question text, so the option order is the same on every run.
+        random.Random("forge-gpqa-" + question).shuffle(answers)
+        gold = LETTERS[next(i for i, (_, correct) in enumerate(answers) if correct)]
+        prompt = ("Answer this graduate-level science question. Return only the letter of the best answer.\n\n"
+                  "Question: " + question + "\n" + _options_block([a for a, _ in answers]) + "\nAnswer:")
+        return Example(prompt, gold, "choice", options=4)
+    if benchmark == "gsm8k":
+        match = _HASH_RE.search(str(row["answer"]))
+        if not match:
+            raise ValueError("GSM8K example is missing its expected final answer.")
+        gold = canonical_number(match.group(1))
+        if not gold:
+            raise ValueError("GSM8K final answer is not a number: " + match.group(1))
+        prompt = ("Solve the math problem. Show enough work to reach an answer, then end with '#### ' followed by the final answer.\n\n"
+                  + str(row["question"]))
+        return Example(prompt, gold, "number")
+    raise ValueError("Unknown public benchmark: " + benchmark)
+
+
+# ---- Statistics ----------------------------------------------------------
+
+def wilson_interval(successes: int, total: int, z: float = 1.96) -> tuple[float, float]:
+    """95% Wilson score interval for a proportion, as fractions in [0, 1]."""
+    if total <= 0:
+        return 0.0, 0.0
+    if not 0 <= successes <= total:
+        raise ValueError("successes must be between 0 and total")
+    p = successes / total
+    z2 = z * z
+    denom = 1 + z2 / total
+    center = (p + z2 / (2 * total)) / denom
+    half = z * math.sqrt(p * (1 - p) / total + z2 / (4 * total * total)) / denom
+    return max(0.0, center - half), min(1.0, center + half)
+
+
+def mcnemar_exact_p(only_a: int, only_b: int) -> float:
+    """Two-sided exact McNemar p-value from the discordant pair counts."""
+    n = only_a + only_b
+    if n == 0:
+        return 1.0
+    k = min(only_a, only_b)
+    tail = sum(math.comb(n, i) for i in range(k + 1))
+    return min(1.0, 2.0 * tail / (2 ** n))
+
+
+def compare_predictions(rows_a: list[dict[str, Any]], rows_b: list[dict[str, Any]]) -> dict[str, Any]:
+    """Paired comparison of two evaluations of the same examples.
+
+    Rows are matched on their example index, so both runs must have sampled
+    the same items. Returns accuracy difference (A minus B, in points),
+    a paired 95% interval, and an exact McNemar p-value.
+    """
+    by_index_b = {row["index"]: row for row in rows_b}
+    pairs = []
+    mismatched = 0
+    for row in rows_a:
+        other = by_index_b.get(row["index"])
+        if other is None or other.get("expected") != row.get("expected"):
+            mismatched += 1
+            continue
+        pairs.append((bool(row.get("correct")), bool(other.get("correct"))))
+    n = len(pairs)
+    if n == 0:
+        raise ValueError("The two evaluations share no examples to compare.")
+    a_only = sum(1 for a, b in pairs if a and not b)
+    b_only = sum(1 for a, b in pairs if b and not a)
+    diff = (a_only - b_only) / n
+    variance = max(0.0, (a_only + b_only - (a_only - b_only) ** 2 / n)) / (n * n)
+    half = 1.96 * math.sqrt(variance)
+    return {
+        "paired_examples": n,
+        "unmatched_examples": mismatched,
+        "a_correct": sum(1 for a, _ in pairs if a),
+        "b_correct": sum(1 for _, b in pairs if b),
+        "a_only_correct": a_only,
+        "b_only_correct": b_only,
+        "difference_points": round(100 * diff, 2),
+        "difference_ci95_points": [round(100 * (diff - half), 2), round(100 * (diff + half), 2)],
+        "p_value": round(mcnemar_exact_p(a_only, b_only), 6),
+    }

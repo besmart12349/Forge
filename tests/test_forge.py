@@ -24,7 +24,7 @@ class ScorerTests(unittest.TestCase):
 
     @classmethod
     def setUpClass(cls):
-        cls.bench = load("benchmark_eval")
+        cls.bench = load("bench_scoring")
 
     def test_choice_letter_on_last_line(self):
         self.assertEqual(self.bench.normalize_choice("Reasoning...\nB"), "B")
