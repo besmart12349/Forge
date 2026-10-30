@@ -36,7 +36,7 @@
     .fs-rt:not(.off):hover{border-color:#bdc6bd;background:#fafbf9}
     .fs-rt input{accent-color:#c85e3e;margin-top:4px}
     .fs-rt small{color:#778079}
-    .fs-tag{background:#f9ebe6;color:#a94f35}
+    .fs-tag{background:#e8f0fc;color:#2f5fb8}
     #fs-card label{color:#666f68}
     #fs-card input[type=text],#fs-card input[type=email],#fs-card select{background:#fcfcfb;border-color:#dfe4dc;color:#202421;min-height:38px}
     .fs-btn{background:#202421;border-radius:8px;min-height:38px;font-weight:600}
