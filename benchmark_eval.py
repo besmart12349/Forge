@@ -25,7 +25,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from bench_scoring import (  # noqa: E402
-    PROMPT_VERSION, Example, numbers_equal, parse_choice, parse_number, prepare_example, wilson_interval,
+    LETTERS, PROMPT_VERSION, Example, numbers_equal, parse_choice, parse_number, prepare_example, wilson_interval,
 )
 from engines import DEFAULT_OLLAMA, remote_engine, transformers_generate  # noqa: E402
 
@@ -85,7 +85,38 @@ BENCHMARKS = {
         "metric": "Issues resolved (%)",
         "max_samples": 500,
     },
+    "mmlu_pro": {
+        "name": "MMLU-Pro",
+        "dataset": "TIGER-Lab/MMLU-Pro",
+        "split": "test",
+        "metric": "Multiple-choice accuracy",
+        "answer_type": "choice",
+    },
+    "arc_easy": {
+        "name": "ARC-Easy",
+        "dataset": "allenai/ai2_arc · ARC-Easy",
+        "split": "test",
+        "metric": "Multiple-choice accuracy",
+        "answer_type": "choice",
+    },
+    "winogrande": {
+        "name": "Winogrande",
+        "dataset": "allenai/winogrande · winogrande_xl",
+        "split": "validation",
+        "metric": "Multiple-choice accuracy",
+        "answer_type": "choice",
+    },
+    "truthfulqa_mc1": {
+        "name": "TruthfulQA (MC1)",
+        "dataset": "truthfulqa/truthful_qa · multiple_choice",
+        "split": "validation",
+        "metric": "Multiple-choice accuracy",
+        "answer_type": "choice",
+    },
 }
+
+# Public benchmark keys, in registry order. The server imports this to validate requests.
+SUPPORTED_BENCHMARKS = tuple(BENCHMARKS)
 
 
 def load_examples(benchmark: str, limit: int) -> list[dict]:
@@ -99,10 +130,21 @@ def load_examples(benchmark: str, limit: int) -> list[dict]:
         rows = load_dataset("Idavidrein/gpqa", "gpqa_diamond", split="train")
     elif benchmark == "arc_challenge":
         rows = load_dataset("allenai/ai2_arc", "ARC-Challenge", split="test")
+    elif benchmark == "arc_easy":
+        rows = load_dataset("allenai/ai2_arc", "ARC-Easy", split="test")
     elif benchmark == "hellaswag":
         rows = load_dataset("Rowan/hellaswag", split="validation")
     elif benchmark == "gsm8k":
         rows = load_dataset("openai/gsm8k", "main", split="test")
+    elif benchmark == "mmlu_pro":
+        rows = load_dataset("TIGER-Lab/MMLU-Pro", split="test")
+    elif benchmark == "winogrande":
+        rows = load_dataset("allenai/winogrande", "winogrande_xl", split="validation")
+    elif benchmark == "truthfulqa_mc1":
+        rows = load_dataset("truthfulqa/truthful_qa", "multiple_choice", split="validation")
+        # Rows with more options than LETTERS can hold are dropped before sampling, because
+        # they cannot be lettered A..J. Dropping them keeps the sample deterministic.
+        rows = rows.filter(lambda row: len(row["mc1_targets"]["choices"]) <= len(LETTERS))
     else:
         raise ValueError("Unknown public benchmark: " + benchmark)
     shuffled = rows.shuffle(seed=SHUFFLE_SEED)

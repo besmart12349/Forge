@@ -182,9 +182,21 @@ def arc_gold_index(answer_key: Any, labels: Sequence[Any]) -> int:
     raise ValueError("ARC answer key " + repr(key) + " is not one of the option labels " + repr(wanted))
 
 
+def _choice_count(count: int, benchmark: str) -> None:
+    """Choice benchmarks letter their options A..J, so more than 10 options cannot be scored."""
+    if count < 2 or count > len(LETTERS):
+        raise ValueError(benchmark + " row has " + str(count) + " options; expected 2 to " + str(len(LETTERS)) + ".")
+
+
+def _mmlu_style_prompt(subject: str, question: str, texts: Sequence[str]) -> str:
+    return ("Answer this multiple-choice " + subject + " question. Return only the letter of the best answer.\n\n"
+            "Question: " + question + "\n" + _options_block(texts) + "\nAnswer:")
+
+
 def prepare_example(benchmark: str, row: dict[str, Any]) -> Example:
     """Build the prompt and gold answer for one benchmark row. Prompts are versioned (PROMPT_VERSION)."""
-    if benchmark == "arc_challenge":
+    if benchmark in ("arc_challenge", "arc_easy"):
+        # ARC-Easy shares ARC-Challenge's schema, so both use this branch.
         texts = [str(t) for t in row["choices"]["text"]]
         index = arc_gold_index(row["answerKey"], row["choices"]["label"])
         prompt = ("Answer the multiple-choice science question. Return only the letter of the best answer.\n\n"
@@ -200,9 +212,51 @@ def prepare_example(benchmark: str, row: dict[str, Any]) -> Example:
         answer = row["answer"]
         index = int(answer) if not isinstance(answer, str) else LETTERS.index(answer.strip().upper())
         subject = str(row.get("subject", "general knowledge")).replace("_", " ")
-        prompt = ("Answer this multiple-choice " + subject + " question. Return only the letter of the best answer.\n\n"
-                  "Question: " + str(row["question"]) + "\n" + _options_block(choices) + "\nAnswer:")
+        prompt = _mmlu_style_prompt(subject, str(row["question"]), choices)
         return Example(prompt, LETTERS[index], "choice", options=len(choices), subject=subject)
+    if benchmark == "mmlu_pro":
+        # Schema (TIGER-Lab/MMLU-Pro, verified via datasets-server first-rows): question, options (list of
+        # up to 10), answer (letter), answer_index (int), category (subject), question_id, cot_content, src.
+        choices = [str(c) for c in row["options"]]
+        _choice_count(len(choices), benchmark)
+        letter = str(row["answer"]).strip().upper()
+        if letter not in LETTERS[: len(choices)]:
+            raise ValueError("MMLU-Pro answer " + repr(letter) + " is not one of the options.")
+        if row.get("answer_index") is not None and int(row["answer_index"]) != LETTERS.index(letter):
+            raise ValueError("MMLU-Pro answer letter and answer_index disagree.")
+        subject = str(row.get("category", "general knowledge")).replace("_", " ")
+        prompt = _mmlu_style_prompt(subject, str(row["question"]), choices)
+        return Example(prompt, letter, "choice", options=len(choices), subject=subject)
+    if benchmark == "winogrande":
+        # Winogrande is a 2-way fill-in-the-blank. Rather than scoring each substitution separately
+        # (which needs log-likelihoods that a generation endpoint does not expose), the sentence is
+        # shown once with its blank "_" and the two options lettered A and B, like every other
+        # benchmark here. Official answer "1" is option A and "2" is option B.
+        sentence = str(row["sentence"])
+        if "_" not in sentence:
+            raise ValueError("Winogrande sentence has no blank to fill.")
+        texts = [str(row["option1"]), str(row["option2"])]
+        answer = str(row["answer"]).strip()
+        if answer not in ("1", "2"):
+            raise ValueError("Winogrande answer " + repr(answer) + " is not '1' or '2'.")
+        prompt = ("Fill in the blank (_) in the sentence with the option that fits best. Return only the letter.\n\n"
+                  "Sentence: " + sentence + "\n" + _options_block(texts) + "\nAnswer:")
+        return Example(prompt, LETTERS[int(answer) - 1], "choice", options=2)
+    if benchmark == "truthfulqa_mc1":
+        # Schema (truthfulqa/truthful_qa, multiple_choice config, verified via datasets-server first-rows):
+        # question, mc1_targets {choices: list, labels: list of 0/1}, mc2_targets. The gold option is the
+        # one whose label is 1. Option count varies by question, so the letters follow the row.
+        targets = row["mc1_targets"]
+        texts = [str(c) for c in targets["choices"]]
+        labels = [int(v) for v in targets["labels"]]
+        if len(labels) != len(texts):
+            raise ValueError("TruthfulQA choices and labels have different lengths.")
+        if labels.count(1) != 1:
+            raise ValueError("TruthfulQA row must have exactly one correct option, found " + str(labels.count(1)) + ".")
+        _choice_count(len(texts), benchmark)
+        prompt = ("Answer the multiple-choice question. Return only the letter of the single true answer.\n\n"
+                  "Question: " + str(row["question"]) + "\n" + _options_block(texts) + "\nAnswer:")
+        return Example(prompt, LETTERS[labels.index(1)], "choice", options=len(texts))
     if benchmark == "gpqa_diamond":
         question = str(row["Question"])
         answers = [
