@@ -15,6 +15,7 @@ from bench_scoring import compare_predictions
 from benchmark_eval import BENCHMARKS, SUPPORTED_BENCHMARKS
 import deps
 from engines import DEFAULT_OLLAMA, ENGINES, REMOTE_ENGINES, THINK_RE, EngineError, remote_engine, split_thinking, test_connection, transformers_status, validate_endpoint
+from param_count import count_model_parameters, count_summary
 
 ROOT = Path(__file__).resolve().parent
 DATA = Path(os.environ["FORGE_DATA_DIR"]).expanduser() if os.environ.get("FORGE_DATA_DIR") else ROOT / "forge-data"  # tests point this at a temp folder
@@ -812,6 +813,31 @@ def _resolve_cache_model(model_id: str) -> tuple[Path, dict[str, Any]] | None:
                 return path, detail
     return None
 
+_PARAMETER_COUNT_KEYS = ("base_parameters", "adapter_parameters", "total_parameters", "parameter_count_source", "parameter_count_error")
+
+
+def _finalize_training_parameter_count(job: dict[str, Any], adapter_dir: Path) -> dict[str, Any]:
+    """Attach the exact parameter count to a completed training job.
+
+    Counting must never change the run's status: any failure leaves an
+    explained unknown in place of a count, and an unexpected error is
+    caught here so a completed run is never re-marked failed.
+    """
+    try:
+        counts = count_model_parameters(job.get("model", ""), adapter_dir, job.get("fine_tune_type"), hub_cache_root(), MODELS)
+    except Exception as exc:
+        counts = {"base_parameters": None, "adapter_parameters": None, "total_parameters": None,
+                  "parameter_count_source": None, "parameter_count_error": "Parameter counting failed: " + str(exc)}
+    for key in _PARAMETER_COUNT_KEYS:
+        job[key] = counts.get(key)
+    try:
+        summary = count_summary(counts, job.get("fine_tune_type"))
+    except Exception:
+        summary = "Parameter count unavailable."
+    job["logs"].append({"time": now(), "text": summary})
+    return counts
+
+
 def start_job(job_id: str, command: list[str], env: dict[str, str] | None = None, input_data: str | None = None) -> None:
     def work() -> None:
         with LOCK:
@@ -857,11 +883,15 @@ def start_job(job_id: str, command: list[str], env: dict[str, str] | None = None
                 elif job["status"] == "completed":
                     job["progress"] = 100
                 job["logs"].append({"time": now(), "text": "Process finished with exit code " + str(code)})
+                if job.get("kind") == "training" and job["status"] == "completed":
+                    adapter_dir = Path(job["adapter_path"]) if job.get("adapter_path") else RUNS / job_id / "adapters"
+                    _finalize_training_parameter_count(job, adapter_dir)
+                    job["logs"] = job["logs"][-500:]
                 if job.get("kind") in {"training", "evaluation", "export"}:
                     record_path = (RUNS / job_id / "run.json") if job.get("kind") == "training" else (EVALUATIONS / job_id / "evaluation.json") if job.get("kind") == "evaluation" else (EXPORTS / job_id / "export.json")
                     if record_path.exists():
                         record = json.loads(record_path.read_text(encoding="utf-8"))
-                        for key in ("status", "progress", "step", "loss", "val_loss", "current_stage", "ended_at", "error"):
+                        for key in ("status", "progress", "step", "loss", "val_loss", "current_stage", "ended_at", "error", *_PARAMETER_COUNT_KEYS):
                             if key in job:
                                 record[key] = job[key]
                         record_path.write_text(json.dumps(record, indent=2), encoding="utf-8")
@@ -974,12 +1004,14 @@ def start_remote_job(job_id: str, body: Any, data_dir: Path, run_dir: Path, adap
             job["ended_at"] = now()
             if status == "completed":
                 job["progress"] = 100
+                _finalize_training_parameter_count(job, adapter_dir)
+                job["logs"] = job["logs"][-500:]
             else:
                 job["error"] = job["logs"][-1]["text"] if job["logs"] else "Remote training failed."
             record_path = run_dir / "run.json"
             if record_path.exists():
                 record = json.loads(record_path.read_text(encoding="utf-8"))
-                for key in ("status", "progress", "step", "loss", "ended_at", "error"):
+                for key in ("status", "progress", "step", "loss", "ended_at", "error", *_PARAMETER_COUNT_KEYS):
                     if key in job:
                         record[key] = job[key]
                 record_path.write_text(json.dumps(record, indent=2), encoding="utf-8")
@@ -1765,7 +1797,7 @@ def train(body: TrainRequest) -> dict[str, Any]:
             command += ["--resume-adapter-file", str(resume_file)]
     effective_num_layers = body.num_layers if body.num_layers is not None else (-1 if body.fine_tune_type == "full" else None)
     effective_grad_checkpoint = body.grad_checkpoint or (body.training_mode == "cpt" and body.fine_tune_type == "full")
-    meta = {"id": run_id, "model": body.model, "dataset_id": dataset_id, "dataset_ids": dataset_ids, "dataset_formats": known_formats, "cpt_converted_to_text": body.training_mode == "cpt", "iterations": body.iterations, "learning_rate": body.learning_rate, "batch_size": body.batch_size, "fine_tune_type": body.fine_tune_type, "training_mode": body.training_mode, "reasoning_training": body.reasoning_training, "think_rows": think["think_rows"], "think_blocks": think["think_blocks"], "vision_rows": vstats["vision_rows"], "image_refs": vstats["image_refs"], "max_seq_length": body.max_seq_length or (2048 if body.training_mode == "cpt" else None), "save_every": body.save_every, "steps_per_report": body.steps_per_report, "seed": body.seed, "num_layers": effective_num_layers, "grad_checkpoint": effective_grad_checkpoint, "validation_fraction": body.validation_fraction, "steps_per_eval": body.steps_per_eval, "train_examples": train_examples, "valid_examples": valid_examples, "adapter_path": str(adapter_dir), "compute_target": body.compute_target, "status": "queued", "created_at": now()}
+    meta = {"id": run_id, "model": body.model, "dataset_id": dataset_id, "dataset_ids": dataset_ids, "dataset_formats": known_formats, "cpt_converted_to_text": body.training_mode == "cpt", "iterations": body.iterations, "learning_rate": body.learning_rate, "batch_size": body.batch_size, "fine_tune_type": body.fine_tune_type, "training_mode": body.training_mode, "reasoning_training": body.reasoning_training, "think_rows": think["think_rows"], "think_blocks": think["think_blocks"], "vision_rows": vstats["vision_rows"], "image_refs": vstats["image_refs"], "max_seq_length": body.max_seq_length or (2048 if body.training_mode == "cpt" else None), "save_every": body.save_every, "steps_per_report": body.steps_per_report, "seed": body.seed, "num_layers": effective_num_layers, "grad_checkpoint": effective_grad_checkpoint, "validation_fraction": body.validation_fraction, "steps_per_eval": body.steps_per_eval, "train_examples": train_examples, "valid_examples": valid_examples, "adapter_path": str(adapter_dir), "compute_target": body.compute_target, "status": "queued", "base_parameters": None, "adapter_parameters": None, "total_parameters": None, "parameter_count_source": None, "parameter_count_error": None, "created_at": now()}
     (run_dir / "run.json").write_text(json.dumps(meta, indent=2), encoding="utf-8")
     with LOCK:
         JOBS[run_id] = {**meta, "kind": "training", "status": "queued", "progress": 0, "step": 0, "loss": None, "logs": []}
