@@ -1,3 +1,10 @@
+## Exact parameter count after training (unreleased)
+
+- **Completed runs now list the exact number of model parameters**, down to the single parameter with thousands separators (e.g. `1,544,320,000`), in the Run output, the training monitors, the Fine-tuned models list, and the completion notification. The run record stores `total_parameters` plus `base_parameters` and `adapter_parameters`, so the count survives a server restart.
+- **Counting is exact, never estimated.** Base weights are counted from safetensors headers without loading or downloading weights. Quantized MLX models are unpacked to their logical shape from the config's quantization bits/group size (scales/biases are quantization metadata, not parameters); tied weights stored once are counted once; rotary buffers are excluded. LoRA/DoRA totals are base + adapter; full fine-tuning totals are the base count, since the adapter file holds the full weights.
+- **Remote CUDA runs are covered too.** The remote worker counts the loaded model on the GPU host and writes `parameter_count.json` next to the adapter it returns, so the base count is reported without downloading base weights to the Mac.
+- **Unknown stays unknown.** If a count cannot be determined exactly, Forge reports the reason instead of a rounded or guessed number, and the run still completes normally. Runs completed before this update have no count stored.
+
 ## Training workspace, live monitors, AutoTrain, dependencies, and benchmarks (2026-10-30)
 
 ### Training
