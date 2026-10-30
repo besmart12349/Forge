@@ -46,7 +46,7 @@ Forge binds to localhost. The browser UI talks to the local Python API; datasets
 - Pause, resume, and stop active local runs; remote NVIDIA jobs receive matching process signals over SSH.
 - Run real local inference with one of four engines (see below), with an optional Forge adapter where the engine supports it.
 - Control maximum output tokens, temperature, top-p, repetition penalty, system prompt, model, runtime, and fine-tuned adapter in the full-screen Run chat.
-- Evaluate models on public ARC-Challenge, HellaSwag, GSM8K, MMLU, and GPQA Diamond splits. Evaluation can use local MLX or an OpenAI-compatible cloud inference endpoint with greedy (temperature 0) decoding. Each run reports accuracy with a 95% Wilson interval, error and unparsed counts, per-subject results for MMLU, and a `predictions.jsonl` file per item. Two runs of the same benchmark can be compared as paired samples with an exact McNemar p-value (`GET /api/evaluations/compare`). Results and progress are stored under `forge-data/evaluations/`.
+- Evaluate models on public ARC-Challenge, ARC-Easy, HellaSwag, GSM8K, MMLU, MMLU-Pro, Winogrande, TruthfulQA (MC1), GPQA Diamond, and SWE-bench Lite and Verified splits. Evaluation can use local MLX or an OpenAI-compatible cloud inference endpoint with greedy (temperature 0) decoding. Each run reports accuracy with a 95% Wilson interval, error and unparsed counts, per-subject results for MMLU, and a `predictions.jsonl` file per item. Two runs of the same benchmark can be compared as paired samples with an exact McNemar p-value (`GET /api/evaluations/compare`). Results and progress are stored under `forge-data/evaluations/`.
 - Run SWE-bench Lite or SWE-bench Verified with Mini-SWE-agent generating repository patches and the official SWE-bench Docker grader scoring them. SWE-bench requires Docker Desktop, the optional agent/grader packages installed by the launcher, and at least 120 GB of free disk space for Docker images; Apple Silicon container images may run slowly.
 - Chat and evaluate with four engines:
   - **MLX** (this Mac, Apple silicon): MLX-LM with MLX adapters.
@@ -149,6 +149,9 @@ If no local runtime is detected, you can select **OpenAI-compatible endpoint** a
 ```
 server.py          FastAPI server: datasets, training, jobs, chat, evaluation, export
 forge_app.py       Setup-enabled application entry point; injects the first-run wizard
+deps.py            Dependency checks and approval-gated installs (MLX-LM, Docker, SWE-bench packages)
+deps_notice.js     Dependency prompt shown before a run that needs something missing
+training_ui.js     Method menu, advanced settings, live monitors, and AutoTrain on the Train and Prepare pages
 setup.js           First-run wizard UI, profile editing, avatar upload, runtime install flow
 setup_profile.py   System/runtime detection and local profile persistence
 setup_api.py       FastAPI endpoints for setup/profile settings

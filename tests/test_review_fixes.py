@@ -19,6 +19,11 @@ import uuid
 from pathlib import Path
 from unittest import mock
 
+import os as _os, tempfile as _tempfile
+if not _os.environ.get("FORGE_DATA_DIR"):  # never write test data into the real workspace
+    import atexit as _atexit, shutil as _shutil
+    _os.environ["FORGE_DATA_DIR"] = _tempfile.mkdtemp(prefix="forge-test-data-")
+    _atexit.register(_shutil.rmtree, _os.environ["FORGE_DATA_DIR"], True)
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 
@@ -417,7 +422,9 @@ class LogParserTests(unittest.TestCase):
     def test_remote_and_local_share_one_parser(self):
         # Both code paths call apply_log_line; the remote code no longer has its own regexes.
         source = (ROOT / "server.py").read_text(encoding="utf-8")
-        self.assertGreaterEqual(source.count("apply_log_line("), 3)
+        # Both job runners call _apply_line (which adds history), and _apply_line is the only caller of the parser.
+        self.assertEqual(source.count("_apply_line(JOBS[job_id]") + source.count("_apply_line(job, line)"), 2)
+        self.assertEqual(source.count("apply_log_line(job, line)"), 1)
 
 
 # ---------------------------------------------------------------------------

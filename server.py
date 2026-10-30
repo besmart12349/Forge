@@ -7,15 +7,17 @@ from pathlib import Path
 from typing import Any
 import psutil
 from fastapi import FastAPI, File, HTTPException, UploadFile
-from fastapi.responses import FileResponse, StreamingResponse
+from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
 from bench_scoring import compare_predictions
+from benchmark_eval import BENCHMARKS, SUPPORTED_BENCHMARKS
+import deps
 from engines import DEFAULT_OLLAMA, ENGINES, REMOTE_ENGINES, THINK_RE, EngineError, remote_engine, split_thinking, test_connection, transformers_status, validate_endpoint
 
 ROOT = Path(__file__).resolve().parent
-DATA = ROOT / "forge-data"
+DATA = Path(os.environ["FORGE_DATA_DIR"]).expanduser() if os.environ.get("FORGE_DATA_DIR") else ROOT / "forge-data"  # tests point this at a temp folder
 DATASETS, RUNS, MODELS, EVALUATIONS, EXPORTS = DATA / "datasets", DATA / "runs", DATA / "models", DATA / "evaluations", DATA / "exports"
 for folder in (DATASETS, RUNS, MODELS, EVALUATIONS, EXPORTS): folder.mkdir(parents=True, exist_ok=True)
 FORGE_VERSION = "0.3.0"
@@ -66,6 +68,34 @@ def _set_step(job: dict[str, Any], step: int) -> None:
     iterations = job.get("iterations")
     if iterations:
         job["progress"] = min(99, round(100 * step / iterations))
+
+
+POINT_CAP = 2000
+
+
+def _number(value: Any) -> float | None:
+    try:
+        return round(float(value), 6)
+    except (TypeError, ValueError):
+        return None
+
+
+def _apply_line(job: dict[str, Any], line: str) -> None:
+    """apply_log_line plus history: one loss point per new step, and one per new validation loss."""
+    before_step, before_val = job.get("step"), job.get("val_loss")
+    apply_log_line(job, line)
+    step = job.get("step")
+    if step is None:
+        return
+    stamp = round(time.time(), 1)
+    if step != before_step and job.get("loss") is not None:
+        points = job.setdefault("loss_points", [])
+        points.append({"step": step, "loss": _number(job.get("loss")), "tps": _number(job.get("tokens_per_second")), "t": stamp})
+        del points[:-POINT_CAP]
+    if job.get("val_loss") is not None and job.get("val_loss") != before_val:
+        points = job.setdefault("val_points", [])
+        points.append({"step": step, "loss": _number(job.get("val_loss")), "t": stamp})
+        del points[:-POINT_CAP]
 
 
 def apply_log_line(job: dict[str, Any], raw: str) -> None:
@@ -789,6 +819,7 @@ def start_job(job_id: str, command: list[str], env: dict[str, str] | None = None
                 return
             JOBS[job_id]["status"] = "running"
             JOBS[job_id]["started_at"] = now()
+            JOBS[job_id]["started_epoch"] = time.time()
             label = "benchmark evaluation" if JOBS[job_id].get("kind") == "evaluation" else "MLX process"
             JOBS[job_id]["logs"].append({"time": now(), "text": "Starting " + label + "…"})
         try:
@@ -813,7 +844,7 @@ def start_job(job_id: str, command: list[str], env: dict[str, str] | None = None
                     job = JOBS[job_id]
                     job["logs"].append({"time": now(), "text": line[-900:]})
                     job["logs"] = job["logs"][-500:]
-                    apply_log_line(job, line)
+                    _apply_line(job, line)
             code = process.wait()
             with LOCK:
                 PROCESSES.pop(job_id, None)
@@ -875,7 +906,7 @@ def start_remote_job(job_id: str, body: Any, data_dir: Path, run_dir: Path, adap
                     with LOCK:
                         JOBS[job_id]["remote_pid"] = int(remote_pid.group(1))
                 with LOCK:
-                    apply_log_line(JOBS[job_id], line)
+                    _apply_line(JOBS[job_id], line)
         code = process.wait()
         with LOCK:
             PROCESSES.pop(job_id, None)
@@ -892,6 +923,7 @@ def start_remote_job(job_id: str, body: Any, data_dir: Path, run_dir: Path, adap
                     return
                 JOBS[job_id]["status"] = "running"
                 JOBS[job_id]["started_at"] = now()
+                JOBS[job_id]["started_epoch"] = time.time()
             code = run([*remote_prefix, "mkdir -p " + shlex.quote(remote_job)], "Connecting to remote GPU: " + host)
             if code:
                 raise RuntimeError("SSH setup failed. Check the host, SSH key, and remote directory.")
@@ -1011,6 +1043,11 @@ def plan_training_data(body: "TrainRequest", dataset_dirs: list[Path], is_vision
         train_rows, valid_rows = split_rows(rows, fraction, seed)
         return {"train": train_rows, "valid": valid_rows, "train_count": None}
     return {"train": rows, "valid": None, "train_count": len(rows)}
+
+
+def dependency_response(feature: str, needs: dict[str, Any]) -> JSONResponse:
+    labels = ", ".join(item["label"] for item in needs.get("missing", [])) or "required tools"
+    return JSONResponse(status_code=409, content={"detail": "This needs " + labels + " before it can run.", "feature": feature, "needs": needs})
 
 
 class TrainRequest(BaseModel):
@@ -1640,6 +1677,11 @@ def train(body: TrainRequest) -> dict[str, Any]:
             resume_file = parent_adapter
         if not resume_file.exists():
             raise HTTPException(404, "The selected run has no saved adapter checkpoint.")
+    # Missing dependencies are reported only once the request is otherwise valid, just before a run is created.
+    if body.compute_target == "local":
+        needs = deps.check("mlx_training")
+        if not needs["ready"]:
+            return dependency_response("mlx_training", needs)
     run_id = uuid.uuid4().hex[:12]
     run_dir = RUNS / run_id
     adapter_dir = run_dir / "adapters"
@@ -1735,6 +1777,113 @@ def train(body: TrainRequest) -> dict[str, Any]:
         start_job(run_id, command)
     return {"id": run_id, "status": "queued", "adapter_path": str(adapter_dir)}
 
+class AutoTrainRequest(BaseModel):
+    train: TrainRequest
+    benchmarks: list[str] = Field(default_factory=lambda: ["arc_challenge", "mmlu"], max_length=12)
+    max_samples: int = Field(default=200, ge=10, le=5000)
+
+
+@app.get("/api/benchmarks")
+def list_benchmarks() -> dict[str, Any]:
+    return {"benchmarks": [{"id": key, "name": spec["name"], "metric": spec["metric"], "dataset": spec["dataset"], "needs_docker": key.startswith("swebench_")} for key, spec in BENCHMARKS.items()]}
+
+
+def _save_autotrain(run_id: str) -> None:
+    with LOCK:
+        pipeline = json.loads(json.dumps(JOBS.get(run_id, {}).get("autotrain") or {}))
+    path = RUNS / run_id / "run.json"
+    if pipeline and path.exists():
+        record = json.loads(path.read_text(encoding="utf-8"))
+        record["autotrain"] = pipeline
+        path.write_text(json.dumps(record, indent=2), encoding="utf-8")
+
+
+def _set_pipeline(run_id: str, **fields: Any) -> None:
+    with LOCK:
+        JOBS[run_id].setdefault("autotrain", {}).update(fields)
+    _save_autotrain(run_id)
+
+
+def _update_result(run_id: str, benchmark: str, **fields: Any) -> None:
+    with LOCK:
+        results = JOBS[run_id].setdefault("autotrain", {}).setdefault("results", [])
+        row = next((item for item in results if item["benchmark"] == benchmark), None)
+        if row is None:
+            row = {"benchmark": benchmark}
+            results.append(row)
+        row.update(fields)
+    _save_autotrain(run_id)
+
+
+def _wait_for(job_id: str, poll: float = 2.0) -> str:
+    """Block until a job reaches a final state. Returns that state, or 'missing'."""
+    while True:
+        with LOCK:
+            job = JOBS.get(job_id)
+            status = job.get("status") if job else "missing"
+        if status in {"completed", "failed", "canceled", "missing"}:
+            return status
+        time.sleep(poll)
+
+
+def _autotrain_watch(run_id: str) -> None:
+    """After training, score the new adapter on each chosen benchmark, one at a time."""
+    status = _wait_for(run_id)
+    with LOCK:
+        pipeline = json.loads(json.dumps(JOBS.get(run_id, {}).get("autotrain") or {}))
+    if status != "completed":
+        _set_pipeline(run_id, stage="stopped", message="Training ended as " + status + ", so no benchmarks were run.")
+        return
+    record = json.loads((RUNS / run_id / "run.json").read_text(encoding="utf-8"))
+    _set_pipeline(run_id, stage="benchmarks", message="Training finished. Running benchmarks.")
+    for benchmark in pipeline.get("benchmarks", []):
+        _update_result(run_id, benchmark, status="running")
+        try:
+            created = create_evaluation(EvaluationRequest(benchmark=benchmark, model=record["model"], runtime="mlx", adapter_path=record["adapter_path"], max_samples=pipeline.get("max_samples", 200)))
+        except HTTPException as exc:
+            _update_result(run_id, benchmark, status="failed", error=str(exc.detail))
+            continue
+        if isinstance(created, JSONResponse):
+            _update_result(run_id, benchmark, status="failed", error="Missing dependencies. Install them, then run AutoTrain again.")
+            continue
+        _update_result(run_id, benchmark, id=created["id"])
+        final = _wait_for(created["id"], poll=3.0)
+        fields: dict[str, Any] = {"status": final}
+        result_path = EVALUATIONS / created["id"] / "evaluation.json"
+        if final == "completed" and result_path.exists():
+            evaluation = json.loads(result_path.read_text(encoding="utf-8"))
+            for key in ("score", "ci95_low", "ci95_high", "correct", "total", "errors", "unparsed"):
+                fields[key] = evaluation.get(key)
+        _update_result(run_id, benchmark, **fields)
+    _set_pipeline(run_id, stage="done", message="AutoTrain finished. Scores are in the results list.")
+
+
+@app.post("/api/autotrain")
+def autotrain(body: AutoTrainRequest) -> Any:
+    benchmarks = list(dict.fromkeys(body.benchmarks))
+    if not benchmarks:
+        raise HTTPException(400, "Choose at least one benchmark for AutoTrain.")
+    unknown = [item for item in benchmarks if item not in SUPPORTED_BENCHMARKS]
+    if unknown:
+        raise HTTPException(400, "Unknown benchmark: " + ", ".join(unknown) + ".")
+    if body.train.compute_target != "local":
+        raise HTTPException(400, "AutoTrain currently runs on this Mac with MLX. Choose This Mac as the compute target.")
+    if any(item.startswith("swebench_") for item in benchmarks):
+        needs = deps.check("swebench")
+        if not needs["ready"]:
+            return dependency_response("swebench", needs)
+    started = train(body.train)
+    if isinstance(started, JSONResponse):
+        return started
+    run_id = started["id"]
+    pipeline = {"stage": "training", "message": "Training is running. Benchmarks start when it finishes.", "benchmarks": benchmarks, "max_samples": body.max_samples, "results": []}
+    with LOCK:
+        JOBS[run_id]["autotrain"] = pipeline
+    _save_autotrain(run_id)
+    threading.Thread(target=_autotrain_watch, args=(run_id,), name="forge-autotrain-" + run_id, daemon=True).start()
+    return {"id": run_id, "status": started.get("status", "queued"), "autotrain": pipeline}
+
+
 @app.get("/api/jobs")
 def jobs() -> dict[str, Any]:
     with LOCK:
@@ -1771,9 +1920,8 @@ def jobs() -> dict[str, Any]:
 
 @app.post("/api/evaluations")
 def create_evaluation(body: EvaluationRequest) -> dict[str, Any]:
-    supported_benchmarks = {"arc_challenge", "hellaswag", "gsm8k", "mmlu", "gpqa_diamond", "swebench_lite", "swebench_verified"}
-    if body.benchmark not in supported_benchmarks:
-        raise HTTPException(400, "Choose a supported evaluation: ARC, HellaSwag, GSM8K, MMLU, GPQA Diamond, or SWE-bench.")
+    if body.benchmark not in SUPPORTED_BENCHMARKS:
+        raise HTTPException(400, "Choose a supported benchmark. See GET /api/benchmarks.")
     if body.runtime not in ENGINES:
         raise HTTPException(400, "Choose one of: " + ", ".join(ENGINES) + ".")
     if body.runtime in REMOTE_ENGINES:
@@ -1789,18 +1937,9 @@ def create_evaluation(body: EvaluationRequest) -> dict[str, Any]:
     if body.runtime == "transformers" and body.benchmark.startswith("swebench_"):
         raise HTTPException(400, "SWE-bench runs need MLX, Ollama, or an OpenAI-compatible endpoint. The Transformers engine is not supported for agent runs yet.")
     if body.benchmark.startswith("swebench_"):
-        if importlib.util.find_spec("minisweagent") is None or importlib.util.find_spec("swebench") is None:
-            raise HTTPException(503, "SWE-bench needs the optional agent and grading packages. Restart Forge to install its expanded requirements.")
-        if not (Path(sys.prefix) / "bin" / "mini-extra").is_file() and not shutil.which("mini-extra"):
-            raise HTTPException(503, "SWE-bench agent runner is missing. Restart Forge to install its expanded requirements.")
-        if not shutil.which("docker"):
-            raise HTTPException(503, "SWE-bench needs Docker Desktop installed and running on this Mac.")
-        try:
-            docker = subprocess.run(["docker", "info", "--format", "{{.ServerVersion}}"], capture_output=True, text=True, timeout=10)
-        except (subprocess.TimeoutExpired, OSError) as exc:
-            raise HTTPException(503, "Could not check Docker: " + str(exc)) from exc
-        if docker.returncode:
-            raise HTTPException(503, "Docker Desktop is not ready: " + tail_error(docker.stderr or docker.stdout))
+        needs = deps.check("swebench")
+        if not needs["ready"]:
+            return dependency_response("swebench", needs)
         free_gb = shutil.disk_usage(DATA).free / (1024 ** 3)
         if free_gb < 120:
             raise HTTPException(507, "SWE-bench recommends at least 120 GB of free storage for its Docker image cache. This Mac currently has " + str(round(free_gb)) + " GB free.")

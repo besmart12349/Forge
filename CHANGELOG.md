@@ -1,3 +1,34 @@
+## Training workspace, live monitors, AutoTrain, dependencies, and benchmarks (2026-10-30)
+
+### Training
+- **One method menu** replaces the separate method and mode controls: LoRA (blue), QLoRA (green), Full fine-tune (yellow), Continued pretraining (red), and DoRA (purple). Each choice sets the same server fields as before.
+- **Advanced settings** keeps every original control (layers, validation, checkpoints, reasoning, GPU target) in one collapsible panel. All controls keep their IDs, so existing behaviour is unchanged.
+- **Live monitors** in a 2×2 grid: training and validation loss, memory (Forge process and host), throughput, and runtime with ETA, step count, peak memory, and progress. The server records loss and throughput points per step (capped at 2,000) and samples process memory.
+- **Dependency prompts.** Starting a local training run without MLX, or an evaluation that needs Docker, shows what is missing. See Dependencies below.
+
+### AutoTrain (Prepare page)
+- Optional setting: train, watch the run, then score the new adapter on the benchmarks you pick, in order. Results and errors are stored with the run. A failed benchmark does not stop the others. If training fails, no benchmarks run.
+- Benchmarks that need Docker (SWE-bench) ask for approval before training starts.
+
+### Dependencies
+- `deps.py` checks what each feature needs (MLX-LM, MLX-VLM, PyTorch and Transformers, mini-swe-agent and SWE-bench grading, Docker).
+- Missing items are listed with the steps Forge can run. Python packages install into Forge's environment with pip. Docker Desktop installs with Homebrew (macOS) or winget (Windows, may need an admin prompt). On Linux, Forge only shows manual steps.
+- Nothing installs until you approve. Forge never runs sudo or install scripts. Install output is shown, and the run starts once the dependency reports ready.
+- The `/api/deps/*` endpoints back the notification (`deps_notice.js`).
+
+### Benchmarks
+- New: MMLU-Pro, ARC-Easy, Winogrande, and TruthfulQA (MC1). Each is listed in the Evaluate page and in AutoTrain. `GET /api/benchmarks` lists every benchmark and whether it needs Docker.
+- Schemas were checked through the Hugging Face datasets-server summaries, not raw data. Check the first run of each new benchmark against its dataset page.
+- MATH-500 is not included: its answers are LaTeX, which the numeric scorer cannot grade reliably.
+
+### Fixes and tests
+- Dependency gate runs after request validation, so bad requests still return 400.
+- Test runs use a temporary data folder (`FORGE_DATA_DIR`). They no longer add datasets to your workspace.
+- Progress text no longer shows a stray separator. Benchmark labels in AutoTrain align with their checkboxes.
+- 223 offline tests (up from 148). CI lints `deps.py`.
+
+### Not verified on hardware
+- A real MLX training run with the live monitors, AutoTrain end to end, and the Docker Desktop install path on macOS. The monitors were checked in a headless browser with synthetic job data.
 ## Model cache fixes and cache controls (unreleased)
 
 - **Cached models no longer drop randomly.** `cached_models()` hardcoded `~/.cache/huggingface/hub`, ignoring `HF_HUB_CACHE`/`HF_HOME`, so models downloaded to another cache never appeared. It now resolves the cache the same way huggingface_hub does.
