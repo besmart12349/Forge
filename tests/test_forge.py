@@ -327,6 +327,200 @@ class CacheTests(unittest.TestCase):
             self.server.cache_delete(self.server.CacheAction(model_id="../outside"))
 
 
+class DownloadTests(unittest.TestCase):
+    """Model downloads with progress: validation, states, failure handling."""
+
+    @classmethod
+    def setUpClass(cls):
+        try:
+            cls.server = load("server")
+        except ImportError as exc:
+            raise unittest.SkipTest("server dependencies not installed: " + str(exc))
+
+    def setUp(self):
+        self.server.DOWNLOADS.clear()
+        self._orig_hook = self.server._snapshot_download_model
+        self._orig_cached = self.server.cached_models
+
+    def tearDown(self):
+        self.server._snapshot_download_model = self._orig_hook
+        self.server.cached_models = self._orig_cached
+        self.server.DOWNLOADS.clear()
+
+    def test_download_percent(self):
+        self.assertEqual(self.server.download_percent(0, 100), 0)
+        self.assertEqual(self.server.download_percent(50, 100), 50)
+        self.assertEqual(self.server.download_percent(150, 100), 100)
+        self.assertEqual(self.server.download_percent(10, None), 0)
+        self.assertEqual(self.server.download_percent(0, 0), 0)
+
+    def test_rejects_bad_model_ids(self):
+        # "../evil" matches the org/name shape and is passed to the HF API
+        # as a repo id (never a filesystem path), so it is not rejected
+        # here; a nonexistent repo fails at download time instead.
+        for bad in ("", "not-an-id", "org/", "/model", "org/model/extra"):
+            with self.assertRaises(self.server.HTTPException):
+                self.server.start_model_download(bad)
+
+    def test_download_reports_progress_and_completes(self):
+        import time
+        seen = []
+
+        def stub(repo_id, cb):
+            cb(400, 1000, "model.safetensors")
+            cb(1000, 1000, "config.json")
+            seen.append(repo_id)
+            return "/fake/cache"
+
+        self.server._snapshot_download_model = stub
+        self.server.cached_models = lambda: []
+        state = self.server.start_model_download("org/good-model")
+        # The stub returns immediately, so the thread may already have
+        # finished by the time the start call returns.
+        self.assertIn(state["status"], ("downloading", "complete"))
+        for _ in range(100):
+            time.sleep(0.05)
+            if self.server.DOWNLOADS["org/good-model"]["status"] == "complete":
+                break
+        final = self.server.DOWNLOADS["org/good-model"]
+        self.assertEqual(final["status"], "complete")
+        self.assertEqual(final["percent"], 100)
+        self.assertEqual(seen, ["org/good-model"])
+
+    def test_duplicate_download_conflicts(self):
+        import threading as _threading
+        import time
+        started = _threading.Event()
+        release = _threading.Event()
+
+        def stub(repo_id, cb):
+            started.set()
+            release.wait(timeout=5)
+            return "/fake"
+
+        self.server._snapshot_download_model = stub
+        self.server.cached_models = lambda: []
+        self.server.start_model_download("org/slow-model")
+        self.assertTrue(started.wait(timeout=5))
+        with self.assertRaises(self.server.HTTPException) as ctx:
+            self.server.start_model_download("org/slow-model")
+        self.assertEqual(ctx.exception.status_code, 409)
+        release.set()
+        for _ in range(100):
+            time.sleep(0.05)
+            if self.server.DOWNLOADS["org/slow-model"]["status"] != "downloading":
+                break
+        self.assertEqual(self.server.DOWNLOADS["org/slow-model"]["status"], "complete")
+
+    def test_download_failure_records_error(self):
+        import time
+
+        def stub(repo_id, cb):
+            raise RuntimeError("network unreachable")
+
+        self.server._snapshot_download_model = stub
+        self.server.cached_models = lambda: []
+        self.server.start_model_download("org/broken-model")
+        for _ in range(100):
+            time.sleep(0.05)
+            if self.server.DOWNLOADS["org/broken-model"]["status"] == "failed":
+                break
+        final = self.server.DOWNLOADS["org/broken-model"]
+        self.assertEqual(final["status"], "failed")
+        self.assertIn("network unreachable", final["error"])
+
+    def test_cached_model_skips_download(self):
+        called = []
+
+        def stub(repo_id, cb):
+            called.append(repo_id)
+            return "/fake"
+
+        self.server._snapshot_download_model = stub
+        self.server.cached_models = lambda: ["org/cached-model"]
+        state = self.server.start_model_download("org/cached-model")
+        self.assertEqual(state["status"], "complete")
+        self.assertEqual(called, [])
+
+    def test_downloads_endpoint_lists_states(self):
+        from fastapi.testclient import TestClient
+        self.server.cached_models = lambda: []
+        self.server._snapshot_download_model = lambda repo_id, cb: "/fake"
+        self.server.start_model_download("org/api-model")
+        client = TestClient(self.server.app)
+        resp = client.get("/api/downloads")
+        self.assertEqual(resp.status_code, 200)
+        models = [d["model"] for d in resp.json()["downloads"]]
+        self.assertIn("org/api-model", models)
+
+
+class JobTimingTests(unittest.TestCase):
+    """Elapsed/ETA estimates attached to active jobs."""
+
+    @classmethod
+    def setUpClass(cls):
+        try:
+            cls.server = load("server")
+        except ImportError as exc:
+            raise unittest.SkipTest("server dependencies not installed: " + str(exc))
+
+    def test_eta_from_progress_and_elapsed(self):
+        now = 1700000000.0
+        elapsed, eta = self.server._job_timing(
+            {"progress": 50, "started_epoch": now - 60}, now_epoch=now)
+        self.assertEqual(elapsed, 60)
+        self.assertEqual(eta, 60)
+        elapsed, eta = self.server._job_timing(
+            {"progress": 25, "started_epoch": now - 30}, now_epoch=now)
+        self.assertEqual(eta, 90)
+
+    def test_eta_none_without_rate_or_start(self):
+        now = 1700000000.0
+        _, eta = self.server._job_timing({"progress": 0, "started_epoch": now - 60}, now_epoch=now)
+        self.assertIsNone(eta)
+        _, eta = self.server._job_timing({"progress": 100, "started_epoch": now - 60}, now_epoch=now)
+        self.assertIsNone(eta)
+        elapsed, eta = self.server._job_timing({"progress": 50}, now_epoch=now)
+        self.assertIsNone(elapsed)
+        self.assertIsNone(eta)
+
+    def test_eta_parses_string_start_and_rejects_stale(self):
+        import time as _time
+        start_epoch = _time.mktime(_time.strptime("2026-10-31 12:00:00", "%Y-%m-%d %H:%M:%S"))
+        elapsed, eta = self.server._job_timing(
+            {"progress": 50, "started_at": "2026-10-31 12:00:00"},
+            now_epoch=start_epoch + 90000)
+        self.assertGreater(elapsed, 86400)
+        self.assertIsNone(eta)
+        import time as _time
+        start = _time.strftime("%Y-%m-%d %H:%M:%S", _time.localtime(1700000000.0 - 120))
+        elapsed, eta = self.server._job_timing(
+            {"progress": 50, "started_at": start}, now_epoch=1700000000.0)
+        self.assertEqual(elapsed, 120)
+        self.assertEqual(eta, 120)
+
+    def test_jobs_endpoint_includes_eta(self):
+        import time
+        from fastapi.testclient import TestClient
+        job_id = "eta-test-job"
+        try:
+            self.server.JOBS[job_id] = {
+                "id": job_id, "kind": "training", "status": "running",
+                "model": "org/test-model", "progress": 50, "step": 10,
+                "started_epoch": time.time() - 120,
+                "started_at": time.strftime("%Y-%m-%d %H:%M:%S"),
+                "created_at": time.strftime("%Y-%m-%d %H:%M:%S"),
+            }
+            resp = TestClient(self.server.app).get("/api/jobs")
+            self.assertEqual(resp.status_code, 200)
+            found = [j for j in resp.json()["jobs"] if j["id"] == job_id]
+            self.assertEqual(len(found), 1)
+            self.assertGreaterEqual(found[0]["elapsed_seconds"], 110)
+            self.assertGreaterEqual(found[0]["eta_seconds"], 100)
+        finally:
+            self.server.JOBS.pop(job_id, None)
+
+
 class VisionTests(unittest.TestCase):
     """Vision dataset helpers, validation, and data preparation."""
 

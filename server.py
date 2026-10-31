@@ -1397,6 +1397,147 @@ def cache_cleanup() -> dict[str, Any]:
     return {"removed": removed}
 
 
+# --- Model downloads with progress -------------------------------------
+# Forge downloads models explicitly (Compute page) instead of only
+# noticing them after the fact in the cache listing, so the UI can show
+# "Model downloading X%" and a download-complete notification. Progress
+# state lives in memory only: a server restart clears in-flight entries,
+# and the cache listing remains the source of truth for what is cached.
+
+MODEL_ID_RE = re.compile(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+")
+DOWNLOADS: dict[str, dict[str, Any]] = {}
+
+
+def download_percent(downloaded: int, total: int | None) -> int:
+    if not total or total <= 0 or downloaded <= 0:
+        return 0
+    return max(0, min(100, round(100 * downloaded / total)))
+
+
+def _snapshot_download_model(repo_id: str, progress_cb) -> str:
+    """Download one HF repo, reporting (downloaded, total, filename).
+
+    Separated from the thread runner so tests can substitute a stub.
+    Raises RuntimeError when huggingface_hub is unavailable.
+    """
+    try:
+        from huggingface_hub import HfApi, snapshot_download
+        from tqdm import tqdm as _tqdm
+    except ImportError as exc:
+        raise RuntimeError(
+            "Model downloads need huggingface_hub, which comes with the MLX "
+            "dependencies. Install them from the Dependencies page first."
+        ) from exc
+    total_bytes: int | None = None
+    try:
+        tree = HfApi().list_repo_tree(repo_id, recursive=True)
+        sizes = [entry.size for entry in tree if getattr(entry, "size", None)]
+        if sizes:
+            total_bytes = sum(sizes)
+    except Exception:
+        total_bytes = None
+    downloaded = [0]
+    state_lock = threading.Lock()
+
+    class _ProgressTqdm(_tqdm):
+        def __init__(self, *args, **kwargs):
+            # Never let the bar disable itself (no TTY on a server) or
+            # write to the server logs: progress is reported via callback.
+            kwargs["disable"] = False
+            kwargs.setdefault("file", io.StringIO())
+            super().__init__(*args, **kwargs)
+            self._seen = 0
+
+        def update(self, n=1):
+            super().update(n)
+            delta = self.n - self._seen
+            self._seen = self.n
+            if delta > 0:
+                with state_lock:
+                    downloaded[0] += delta
+                progress_cb(downloaded[0], total_bytes, getattr(self, "desc", "") or "")
+
+    return str(snapshot_download(repo_id, tqdm_class=_ProgressTqdm))
+
+
+def _run_model_download(model_id: str) -> None:
+    def report(downloaded: int, total: int | None, current_file: str) -> None:
+        with LOCK:
+            state = DOWNLOADS.get(model_id)
+            if state is None or state["status"] != "downloading":
+                return
+            state["downloaded_bytes"] = downloaded
+            if total:
+                state["total_bytes"] = total
+            state["current_file"] = current_file
+            state["percent"] = download_percent(downloaded, state["total_bytes"])
+            state["updated_at"] = now()
+
+    try:
+        _snapshot_download_model(model_id, report)
+    except Exception as exc:
+        with LOCK:
+            state = DOWNLOADS.get(model_id)
+            if state is not None:
+                state["status"] = "failed"
+                state["error"] = str(exc) or exc.__class__.__name__
+                state["updated_at"] = now()
+        return
+    with LOCK:
+        state = DOWNLOADS.get(model_id)
+        if state is not None:
+            state["status"] = "complete"
+            state["percent"] = 100
+            if state["total_bytes"]:
+                state["downloaded_bytes"] = state["total_bytes"]
+            state["updated_at"] = now()
+
+
+def start_model_download(model_id: str) -> dict[str, Any]:
+    model_id = (model_id or "").strip()
+    if not MODEL_ID_RE.fullmatch(model_id):
+        raise HTTPException(400, "Enter a Hugging Face model id like org/model-name.")
+    with LOCK:
+        existing = DOWNLOADS.get(model_id)
+        if existing is not None and existing["status"] == "downloading":
+            raise HTTPException(409, "That model is already downloading.")
+        if model_id in cached_models():
+            state = {
+                "model": model_id, "status": "complete", "downloaded_bytes": 0,
+                "total_bytes": None, "percent": 100, "current_file": "",
+                "error": "", "started_at": now(), "updated_at": now(),
+            }
+            DOWNLOADS[model_id] = state
+            return dict(state)
+        state = {
+            "model": model_id, "status": "downloading", "downloaded_bytes": 0,
+            "total_bytes": None, "percent": 0, "current_file": "",
+            "error": "", "started_at": now(), "updated_at": now(),
+        }
+        DOWNLOADS[model_id] = state
+    threading.Thread(target=_run_model_download, args=(model_id,),
+                     name="forge-download-" + model_id.replace("/", "-"),
+                     daemon=True).start()
+    return dict(state)
+
+
+class DownloadRequest(BaseModel):
+    model_id: str
+
+
+@app.post("/api/models/download")
+def download_model(body: DownloadRequest) -> dict[str, Any]:
+    return start_model_download(body.model_id)
+
+
+@app.get("/api/downloads")
+def downloads() -> dict[str, Any]:
+    with LOCK:
+        items = [dict(state) for state in DOWNLOADS.values()]
+    items.sort(key=lambda item: item.get("started_at", ""), reverse=True)
+    return {"downloads": items}
+
+
 @app.get("/api/hub/models")
 def hub_models(q: str = "", limit: int = 12) -> dict[str, Any]:
     """Search public Hugging Face model repositories for the model picker."""
@@ -1934,6 +2075,49 @@ def autotrain(body: AutoTrainRequest) -> Any:
     return {"id": run_id, "status": started.get("status", "queued"), "autotrain": pipeline}
 
 
+def _job_timing(item: dict[str, Any], now_epoch: float | None = None) -> tuple[int | None, int | None]:
+    """(elapsed_seconds, eta_seconds) for a job, from its start time.
+
+    ETA assumes the current progress rate holds. It is None when progress
+    is 0 or 100+, the start time is unknown, or the job looks stale (over
+    a day old, e.g. a record left behind by a previous server run).
+    """
+    try:
+        progress = float(item.get("progress"))
+    except (TypeError, ValueError):
+        progress = None
+    start = item.get("started_epoch")
+    if start is None:
+        for key in ("started_at", "created_at"):
+            raw = item.get(key)
+            if isinstance(raw, str) and raw:
+                try:
+                    start = time.mktime(time.strptime(raw, "%Y-%m-%d %H:%M:%S"))
+                    break
+                except ValueError:
+                    continue
+    if start is None:
+        return None, None
+    now_epoch = time.time() if now_epoch is None else now_epoch
+    elapsed = max(0, int(now_epoch - float(start)))
+    if progress is None or progress <= 0 or progress >= 100 or elapsed > 86400:
+        return elapsed, None
+    return elapsed, int(elapsed * (100 - progress) / progress)
+
+
+def _with_job_timing(item: dict[str, Any]) -> dict[str, Any]:
+    """Copy of a job record with elapsed/eta fields for active jobs."""
+    timed = dict(item)
+    if timed.get("status") in {"queued", "running", "paused", "canceling"}:
+        elapsed, eta = _job_timing(timed)
+        timed["elapsed_seconds"] = elapsed
+        timed["eta_seconds"] = eta
+    else:
+        timed["elapsed_seconds"] = None
+        timed["eta_seconds"] = None
+    return timed
+
+
 @app.get("/api/jobs")
 def jobs() -> dict[str, Any]:
     with LOCK:
@@ -1966,7 +2150,7 @@ def jobs() -> dict[str, Any]:
                     items.append(record)
             except Exception:
                 pass
-        return {"jobs": sorted(items, key=lambda item: item.get("started_at", item.get("created_at", "")), reverse=True)}
+        return {"jobs": sorted((_with_job_timing(item) for item in items), key=lambda item: item.get("started_at", item.get("created_at", "")), reverse=True)}
 
 @app.post("/api/evaluations")
 def create_evaluation(body: EvaluationRequest) -> dict[str, Any]:
@@ -2186,13 +2370,13 @@ def get_job(job_id: str) -> dict[str, Any]:
     job_id = safe_id(job_id)
     with LOCK:
         if job_id in JOBS:
-            return dict(JOBS[job_id])
+            return _with_job_timing(JOBS[job_id])
     meta = RUNS / job_id / "run.json"
     if meta.exists():
-        return json.loads(meta.read_text(encoding="utf-8"))
+        return _with_job_timing(json.loads(meta.read_text(encoding="utf-8")))
     evaluation = EVALUATIONS / job_id / "evaluation.json"
     if evaluation.exists():
-        return json.loads(evaluation.read_text(encoding="utf-8"))
+        return _with_job_timing(json.loads(evaluation.read_text(encoding="utf-8")))
     raise HTTPException(404, "Job not found.")
 
 ADAPTER_WEIGHT_FILES = {
