@@ -198,6 +198,47 @@ class ForgeLog:
         self.callback = _Callback()
 
 
+def parameter_counts(model) -> tuple[int, int]:
+    """(total parameters, trainable parameters) of a loaded model.
+
+    Total counts every parameter object once, including frozen base
+    weights; trainable counts only parameters with gradients enabled,
+    which after PEFT wrapping are the adapter parameters.
+    """
+    total = 0
+    trainable = 0
+    for param in model.parameters():
+        count = int(param.numel())
+        total += count
+        if getattr(param, "requires_grad", False):
+            trainable += count
+    return total, trainable
+
+
+def write_parameter_count(output_dir: str, base_parameters: int, adapter_parameters: int) -> dict:
+    """Record the exact parameter counts next to the saved adapter.
+
+    The Forge server copies the whole adapter folder back over SCP, so
+    this file reaches the Mac with the adapter, and the server can report
+    the base count without ever downloading the base weights. The counts
+    are also printed as a FORGE_PARAMETER_COUNT line so they appear in
+    the run log. A failure to write the file must never fail training.
+    """
+    counts = {
+        "base_parameters": int(base_parameters),
+        "adapter_parameters": int(adapter_parameters),
+        "total_parameters": int(base_parameters) + int(adapter_parameters),
+        "source": "remote worker (transformers/PEFT parameter count)",
+    }
+    try:
+        pathlib.Path(output_dir).mkdir(parents=True, exist_ok=True)
+        (pathlib.Path(output_dir) / "parameter_count.json").write_text(json.dumps(counts, indent=2), encoding="utf-8")
+    except OSError as exc:
+        print("Warning: could not write parameter_count.json: " + str(exc), flush=True)
+    print("FORGE_PARAMETER_COUNT " + json.dumps(counts), flush=True)
+    return counts
+
+
 def training_arguments(args: argparse.Namespace, bf16: bool):
     from transformers import TrainingArguments
 
@@ -221,13 +262,16 @@ def train_text(args: argparse.Namespace, dtype, bf16: bool) -> None:
         tokenizer.pad_token = tokenizer.eos_token
     dataset = build_text_dataset(tokenizer, read_rows(args.data), args.max_seq_length)
     model = AutoModelForCausalLM.from_pretrained(args.model, torch_dtype=dtype, device_map="auto")
+    base_parameters, _ = parameter_counts(model)
     model = wrap_lora(model, args)
+    _, adapter_parameters = parameter_counts(model)
     training = training_arguments(args, bf16)
     log = ForgeLog(args.iters)
     trainer = Trainer(model=model, args=training, train_dataset=dataset, callbacks=[log.callback], data_collator=make_text_collator(tokenizer))
     trainer.train()
     trainer.save_model(args.output_dir)
     tokenizer.save_pretrained(args.output_dir)
+    write_parameter_count(args.output_dir, base_parameters, adapter_parameters)
     print("Forge adapter saved to " + args.output_dir, flush=True)
 
 
@@ -241,13 +285,16 @@ def train_vision(args: argparse.Namespace, dtype, bf16: bool) -> None:
     data_dir = pathlib.Path(args.data).parent
     features = build_vision_features(processor, read_rows(args.data), data_dir, args.max_seq_length)
     model = AutoModelForImageTextToText.from_pretrained(args.model, torch_dtype=dtype, device_map="auto")
+    base_parameters, _ = parameter_counts(model)
     model = wrap_lora(model, args)
+    _, adapter_parameters = parameter_counts(model)
     training = training_arguments(args, bf16)
     log = ForgeLog(args.iters)
     trainer = Trainer(model=model, args=training, train_dataset=features, callbacks=[log.callback], data_collator=make_vision_collator(tokenizer))
     trainer.train()
     trainer.save_model(args.output_dir)
     processor.save_pretrained(args.output_dir)
+    write_parameter_count(args.output_dir, base_parameters, adapter_parameters)
     print("Forge adapter saved to " + args.output_dir, flush=True)
 
 

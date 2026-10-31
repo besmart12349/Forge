@@ -40,6 +40,20 @@
     if (value === null || value === undefined || value === "" || isNaN(Number(value))) return "—";
     return Number(value).toFixed(digits === undefined ? 3 : digits);
   }
+  function fmtCount(n) {
+    return Number.isInteger(n) ? n.toLocaleString("en-US") : null;
+  }
+  function paramCountText(job) {
+    var total = fmtCount(job.total_parameters);
+    if (total) {
+      var base = fmtCount(job.base_parameters), adapter = fmtCount(job.adapter_parameters);
+      if (job.fine_tune_type === "full" && base) return "Model parameters: " + total + " · full fine-tune · base " + base;
+      if (base && adapter) return "Model parameters: " + total + " · base " + base + " + adapter " + adapter;
+      return "Model parameters: " + total;
+    }
+    if (job.status === "completed" && job.parameter_count_error) return "Parameter count unavailable: " + job.parameter_count_error;
+    return "";
+  }
   function duration(seconds) {
     if (seconds === null || seconds === undefined || !isFinite(seconds) || seconds < 0) return "—";
     var s = Math.round(seconds);
@@ -569,7 +583,9 @@
       var metrics = null;
       if (ACTIVE[job.status]) metrics = await api("/api/metrics?job_id=" + encodeURIComponent(id)).catch(function () { return null; });
       var nowMs = Date.now();
-      setStatus(job, [job.model, job.fine_tune_type, job.training_mode].filter(Boolean).join(" · ") + " · " + id);
+      var metaText = [job.model, job.fine_tune_type, job.training_mode].filter(Boolean).join(" · ") + " · " + id;
+      if (job.status === "completed") { var pc = paramCountText(job); if (pc) metaText += " · " + pc; }
+      setStatus(job, metaText);
       renderChartsFor(job, metrics, nowMs);
       renderRuntime(job, nowMs);
       renderPipeline(job);

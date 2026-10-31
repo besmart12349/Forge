@@ -68,7 +68,7 @@ CPT teaches a base model a new domain, vocabulary, or code style from raw text, 
 
 - **Dataset:** text, chat, prompt/completion, or Q+A — JSONL rows with a `text` field, `messages` with user/assistant roles, `prompt` + `completion`, or `user` + `assistant`. Chat, prompt/completion, and Q+A rows are converted to plain text first (question and answer together as one document), so loss covers the whole document. SFT is still the right mode for teaching answering behaviour, where loss is masked to the answer.
 - **Compute:** local Apple MLX only. Remote CUDA training stays SFT LoRA only.
-- **Loss:** on the full text sequence, with no chat template and no prompt masking. Default max sequence length is 2048 for CPT (configurable up to 16384).
+- **Loss:** on the full text sequence, with no chat template and no prompt masking. The training context window is selectable on the Train page: 32K, 64K, 128K, 200K, 500K, or 1M tokens (32K by default). When no value is supplied through the API, CPT still defaults to 2048. Larger windows need much more memory — use gradient checkpointing for 128K and above.
 - **Method and learning rate:** LoRA, DoRA, or full fine-tuning. For full CPT, Forge requires a learning rate of at most 0.00005 — higher rates are the fastest way to catastrophically forget the base model. Full CPT also enables `--grad-checkpoint` automatically, trading compute for memory on a 24 GB Mac. Mix in general-domain text if you can, to reduce forgetting.
 - **Text preparation:** TXT uploads are treated as a raw-text corpus rather than one example per physical line. Before training, Forge converts chat, prompt/completion, and Q+A rows to plain text, then chunks long documents into smaller examples in a run-specific folder, leaving the uploaded dataset unchanged. The chunk size is character-based and approximate because tokenizers differ; MLX-LM still applies the selected token context length.
 - **Loss:** Forge deliberately does *not* pass `--mask-prompt` for CPT. That flag restricts loss to a response, which CPT text rows do not have; passing it would train on almost nothing.
@@ -127,6 +127,8 @@ The Train page now exposes, in addition to steps, batch size, learning rate, met
 
 New controls are passed through to the remote CUDA worker where they apply (save frequency, seed, max sequence length); validation split is rejected for remote runs instead of being silently ignored.
 
+When a training run completes, Forge lists the exact number of model parameters — down to the single parameter, with thousands separators (for example `1,544,320,000`), never a rounded figure. The count is stored on the run record (`total_parameters`, with `base_parameters` and `adapter_parameters`) and shown in the Run output, the training monitors, the Fine-tuned models list, and the completion notification. LoRA and DoRA totals are base + adapter; a full fine-tune total is the base count, since its adapter file holds the full weights. The count is read from safetensors headers without loading weights; 4-bit and 8-bit MLX models are unpacked to their logical shape using the config's quantization bits/group size, so quantization never changes the count. Remote CUDA runs get their base count from the worker on the GPU host, which writes it next to the adapter it returns. If a count cannot be determined exactly — for example the base weights are not cached locally and no worker count came back — Forge says so plainly instead of estimating, and the completed status is unaffected.
+
 ## Notifications
 
 Forge keeps the 50 most recent notifications in the browser (🔔), with unread counts, clear history, and an accessible toast queue so a burst of status updates does not overwrite the previous message. Training, evaluation, export, and model-cache changes are recorded; the model list refreshes every 15 seconds to detect first-use downloads. **Enable browser alerts** to receive a system notification for events while the tab is in the background. Browser storage is treated as optional: malformed, unavailable, or full storage will not break the rest of the app.
@@ -159,6 +161,7 @@ setup_install.py   Explicit opt-in local runtime installer
 setup_avatar.py    Local profile image storage and validation
 benchmark_eval.py  Benchmark runner: loads datasets, generates, writes predictions and results
 bench_scoring.py   Pure scoring: answer parsing, numeric canonicalization, Wilson and McNemar statistics
+param_count.py     Exact parameter counts from safetensors headers (quantization-aware, no weight loading)
 engines.py          Inference engines: MLX, Transformers, Ollama, OpenAI-compatible
 local_chat.py       One-shot local chat worker (MLX or Transformers) in its own process
 remote_train.py    CUDA LoRA worker copied to remote SSH GPU hosts

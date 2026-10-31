@@ -118,12 +118,25 @@ class ServerTests(unittest.TestCase):
     def test_train_request_cpt_fields(self):
         req = self.server.TrainRequest(model="mlx-community/Qwen2.5-1.5B-4bit",
                                        dataset_id="abc123",
-                                       training_mode="cpt", max_seq_length=2048)
+                                       training_mode="cpt", max_seq_length=32768)
         self.assertEqual(req.training_mode, "cpt")
-        self.assertEqual(req.max_seq_length, 2048)
+        self.assertEqual(req.max_seq_length, 32768)
         default = self.server.TrainRequest(model="ml", dataset_id="abc123")
         self.assertEqual(default.training_mode, "sft")
         self.assertIsNone(default.max_seq_length)
+
+    def test_context_window_options(self):
+        from pydantic import ValidationError
+        for value in self.server.CONTEXT_WINDOW_OPTIONS:
+            req = self.server.TrainRequest(model="ml", dataset_id="abc123",
+                                           max_seq_length=value)
+            self.assertEqual(req.max_seq_length, value)
+        self.assertEqual(self.server.CONTEXT_WINDOW_OPTIONS,
+                         [32768, 65536, 131072, 200000, 500000, 1000000])
+        for bad in (128, 2048, 16384, 0, -1, 1000001):
+            with self.assertRaises(ValidationError):
+                self.server.TrainRequest(model="ml", dataset_id="abc123",
+                                         max_seq_length=bad)
 
 
     def test_cpt_text_stats(self):
@@ -480,6 +493,24 @@ class MultiDatasetTests(unittest.TestCase):
             import shutil
             for did in ids:
                 shutil.rmtree(Path(self.server.DATASETS) / did, ignore_errors=True)
+
+    def test_context_window_endpoint_validation(self):
+        from fastapi.testclient import TestClient
+        client = TestClient(self.server.app)
+        chat = '{"messages": [{"role": "user", "content": "q"}, {"role": "assistant", "content": "a"}]}'
+        did = self._upload(client, "a.jsonl", (chat + "\n") * 3)
+        try:
+            resp = client.post("/api/train", json={"model": "mlx-community/Qwen2.5-1.5B-Instruct-4bit",
+                                                  "dataset_id": did, "max_seq_length": 2048})
+            self.assertEqual(resp.status_code, 422, resp.text)
+            resp = client.post("/api/train", json={"model": "mlx-community/Qwen2.5-1.5B-Instruct-4bit",
+                                                  "dataset_id": did, "max_seq_length": 131072})
+            # On Linux the run stops at the Apple-silicon check, which proves
+            # the offered context window passed validation.
+            self.assertEqual(resp.status_code, 503, resp.text)
+        finally:
+            import shutil
+            shutil.rmtree(Path(self.server.DATASETS) / did, ignore_errors=True)
 
     def test_multi_dataset_mixed_formats_rejected(self):
         from fastapi.testclient import TestClient
