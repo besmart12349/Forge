@@ -1,3 +1,7 @@
+## Smaller training context windows (unreleased)
+
+- **2K, 4K, 8K, and 16K options added, and the default lowered to 2K.** The first version of the context-window setting offered 32K as its smallest size; a Qwen3.5-0.8B run on a 24 GB Mac then failed twice with a Metal out-of-memory error, and the 32K floor was the prime suspect (it could not be ruled out from the run record available). The six larger options are unchanged. The memory note now recommends gradient checkpointing from 32K up.
+
 ## Full notification system (unreleased)
 
 - **One lifecycle, end to end.** Starting training posts a persistent "Training started" notification that stays pinned in the panel (and as a system notification that waits for interaction) until the run finishes, fails, or is dismissed; the panel entry updates in place with step, progress, and a remaining-time estimate. A "Training halfway" notification fires once at 50% with the same estimate. Completion, failure, and cancellation replace the persistent entry with a final notification (training completions still include the exact parameter count).
@@ -7,7 +11,7 @@
 
 ## Configurable training context window (unreleased)
 
-- **The Train page now has a Context window setting** with 32K, 64K, 128K, 200K, 500K, and 1M tokens (32K selected by default), replacing the free-form max-sequence-length number field. The choice is sent as `max_seq_length` on every training run and applies to both SFT and CPT on local MLX, and to the remote CUDA worker, which receives the same `--max-seq-length` value.
+- **The Train page now has a Context window setting** with 32K, 64K, 128K, 200K, 500K, and 1M tokens (later extended with 2K–16K options and a 2K default; see "Smaller training context windows" above), replacing the free-form max-sequence-length number field. The choice is sent as `max_seq_length` on every training run and applies to both SFT and CPT on local MLX, and to the remote CUDA worker, which receives the same `--max-seq-length` value.
 - **Only the six offered values are accepted.** Requests carrying any other `max_seq_length` are rejected with a validation error. When no value is supplied (older API callers), the previous behaviour is unchanged: CPT defaults to 2048 and SFT passes no `--max-seq-length`.
 - **Larger windows need much more memory.** The form notes that gradient checkpointing should be turned on for 128K and above, and that the base model's own context limit may be smaller than the largest options. CPT document chunking is unchanged.
 

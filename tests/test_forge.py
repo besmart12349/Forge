@@ -132,8 +132,8 @@ class ServerTests(unittest.TestCase):
                                            max_seq_length=value)
             self.assertEqual(req.max_seq_length, value)
         self.assertEqual(self.server.CONTEXT_WINDOW_OPTIONS,
-                         [32768, 65536, 131072, 200000, 500000, 1000000])
-        for bad in (128, 2048, 16384, 0, -1, 1000001):
+                         [2048, 4096, 8192, 16384, 32768, 65536, 131072, 200000, 500000, 1000000])
+        for bad in (128, 100000, 0, -1, 1000001):
             with self.assertRaises(ValidationError):
                 self.server.TrainRequest(model="ml", dataset_id="abc123",
                                          max_seq_length=bad)
@@ -695,7 +695,7 @@ class MultiDatasetTests(unittest.TestCase):
         did = self._upload(client, "a.jsonl", (chat + "\n") * 3)
         try:
             resp = client.post("/api/train", json={"model": "mlx-community/Qwen2.5-1.5B-Instruct-4bit",
-                                                  "dataset_id": did, "max_seq_length": 2048})
+                                                  "dataset_id": did, "max_seq_length": 100000})
             self.assertEqual(resp.status_code, 422, resp.text)
             resp = client.post("/api/train", json={"model": "mlx-community/Qwen2.5-1.5B-Instruct-4bit",
                                                   "dataset_id": did, "max_seq_length": 131072})

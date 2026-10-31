@@ -1083,10 +1083,12 @@ def dependency_response(feature: str, needs: dict[str, Any]) -> JSONResponse:
 
 
 # Context windows offered for training, in tokens. The Train page
-# presents these as 32K / 64K / 128K / 200K / 500K / 1M; the request
-# field accepts exactly these values (or None for the legacy default).
-CONTEXT_WINDOW_OPTIONS = [32768, 65536, 131072, 200000, 500000, 1000000]
-CONTEXT_WINDOW_DEFAULT = 32768
+# presents these as 2K / 4K / 8K / 16K / 32K / 64K / 128K / 200K / 500K /
+# 1M; the request field accepts exactly these values (or None for the
+# legacy default). The small sizes exist because long windows exhaust a
+# 24 GB Mac's unified memory; 2K is the default.
+CONTEXT_WINDOW_OPTIONS = [2048, 4096, 8192, 16384, 32768, 65536, 131072, 200000, 500000, 1000000]
+CONTEXT_WINDOW_DEFAULT = 2048
 
 
 class TrainRequest(BaseModel):
