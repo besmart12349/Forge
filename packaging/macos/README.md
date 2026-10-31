@@ -38,3 +38,30 @@ right-click → Open, or System Settings → Privacy & Security → Open Anyway.
 
 Requires Python 3.11+ on the Mac. If it is missing, Forge shows a dialog
 pointing at python.org's installer.
+
+## Signing + notarizing (so Gatekeeper allows it)
+
+The unsigned app triggers "Apple could not verify Forge is free of
+malware" — that is Gatekeeper, not malware. The bypass is Control-click →
+Open, once. The permanent fix is Developer ID signing + notarization,
+which cannot be done from Linux and cannot be done without:
+
+- A paid Apple Developer Program account ($99/year). Under-18s cannot
+  enroll in their own name — a parent/guardian enrolls with their Apple
+  account and shares it under supervision.
+- A "Developer ID Application" certificate in the Mac's keychain
+  (Xcode → Settings → Accounts).
+- A notarytool keychain profile (see `sign-and-notarize.sh` header).
+
+Once those exist, on a Mac:
+
+```sh
+DEVELOPER_ID="Developer ID Application: <Name> (<TEAMID>)" \
+NOTARY_PROFILE="ForgeNotary" \
+sh packaging/macos/sign-and-notarize.sh
+```
+
+That signs the app with the hardened runtime + the entitlements in
+`entitlements.plist`, notarizes it, staples it, builds a signed DMG,
+notarizes and staples the DMG too. The resulting
+`Forge-0.3.0.dmg` opens on any Mac with no Gatekeeper bypass.
