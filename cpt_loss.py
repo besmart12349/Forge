@@ -117,16 +117,24 @@ def chunked_cpt_loss(model, batch, lengths, chunk_tokens=None):
     return total / ntoks, ntoks
 
 
-def install() -> None:
+def install() -> bool:
     """Make mlx-lm's LoRA/full trainer use the chunked CPT loss by default.
 
     mlx-lm binds `train` by name inside mlx_lm.lora, so both the trainer module
     and the lora module are patched. A loss passed explicitly still wins.
+    Returns False, with a log line, if this mlx-lm build lacks the names to
+    patch; the run then uses mlx-lm's standard loss.
     """
-    from mlx_lm import lora as lora_module
-    from mlx_lm.tuner import trainer as trainer_module
-
-    original_train = trainer_module.train
+    try:
+        from mlx_lm import lora as lora_module
+        from mlx_lm.tuner import trainer as trainer_module
+    except ImportError as exc:
+        print(f"Forge: chunked CPT loss unavailable ({exc}); using the standard loss.", flush=True)
+        return False
+    original_train = getattr(trainer_module, "train", None)
+    if original_train is None or not hasattr(lora_module, "train"):
+        print("Forge: this mlx-lm version has no train() to patch; using the standard loss.", flush=True)
+        return False
 
     def train_with_chunked_loss(*args, **kwargs):
         kwargs.setdefault("loss", chunked_cpt_loss)
@@ -134,3 +142,4 @@ def install() -> None:
 
     trainer_module.train = train_with_chunked_loss
     lora_module.train = train_with_chunked_loss
+    return True
