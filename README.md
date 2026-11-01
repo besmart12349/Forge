@@ -74,7 +74,7 @@ CPT teaches a base model a new domain, vocabulary, or code style from raw text, 
 - **Loss:** Forge deliberately does *not* pass `--mask-prompt` for CPT. That flag restricts loss to a response, which CPT text rows do not have; passing it would train on almost nothing.
 - **Workflow after CPT:** run SFT on instruction data, then evaluate, then export. A CPT adapter alone is not expected to chat well.
 
-CPT training itself runs through `mlx_lm lora` with `--max-seq-length`, so it needs an Apple silicon Mac with MLX installed, like all local Forge training. Full fine-tuning now explicitly targets all layers by default (MLX-LM otherwise defaults to the last 16), and the run record reports automatically enabled gradient checkpointing. Validate a run on Apple silicon before relying on hardware-specific performance or memory behaviour.
+CPT training runs through `cpt_train.py`, which is mlx-lm's `lora` trainer with the chunked CPT loss in `cpt_loss.py`. That loss computes cross-entropy over token chunks, with each chunk's logits recomputed in the backward pass, so the full `[batch, seq, vocab]` logits tensor is never held in memory. Set `FORGE_CPT_LOSS_CHUNK` (default 256 tokens) to trade speed for memory. It keeps `--max-seq-length`, so it needs an Apple silicon Mac with MLX installed, like all local Forge training. Full fine-tuning now explicitly targets all layers by default (MLX-LM otherwise defaults to the last 16), and the run record reports automatically enabled gradient checkpointing. Validate a run on Apple silicon before relying on hardware-specific performance or memory behaviour.
 
 
 ## Reasoning models: <think> training and visible thinking

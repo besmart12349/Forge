@@ -1,0 +1,136 @@
+"""Memory-lean loss for continued pretraining (CPT) on MLX.
+
+mlx-lm's default loss runs the whole model, producing a full logits tensor of
+shape [batch, seq, vocab], and then takes cross-entropy over it. Qwen-family
+models have 150k to 250k vocabulary entries, so that tensor, its softmax, and
+its gradient dominate peak memory. Gradient checkpointing only recomputes the
+transformer blocks; it never touches the logits.
+
+This loss computes the same quantity from the final hidden states in token
+chunks. Each chunk's logits are produced, reduced to a loss sum, and recomputed
+during the backward pass (mx.checkpoint), so only one chunk of logits is alive
+at a time. The approach follows Unsloth's chunked cross-entropy kernels, which
+are written in Triton for CUDA and cannot run on Metal, so this is a rewrite of
+the algorithm in MLX rather than a port of their kernels.
+
+Models whose LM head is not a plain float weight (quantized heads, biased
+heads, or unknown layouts) keep mlx-lm's default loss.
+"""
+
+import os
+
+import mlx.core as mx
+import mlx.nn as nn
+
+DEFAULT_CHUNK_TOKENS = 256
+_announced = False
+
+
+def chunk_tokens_from_env() -> int:
+    raw = os.environ.get("FORGE_CPT_LOSS_CHUNK", "").strip()
+    try:
+        value = int(raw) if raw else DEFAULT_CHUNK_TOKENS
+    except ValueError:
+        value = DEFAULT_CHUNK_TOKENS
+    return max(16, min(value, 65536))
+
+
+def head_and_backbone(model):
+    """Return (backbone, head_weight) for a plain float LM head, else None.
+
+    Handles the common mlx-lm layouts: a text model with `.model` and either
+    a tied `embed_tokens` or an untied `lm_head`; multimodal wrappers expose
+    the text model as `language_model`.
+    """
+    text = getattr(model, "language_model", model)
+    backbone = getattr(text, "model", None)
+    args = getattr(text, "args", None)
+    if backbone is None or args is None:
+        return None
+    if getattr(args, "tie_word_embeddings", False):
+        embed = getattr(backbone, "embed_tokens", None)
+        if type(embed) is not nn.Embedding:
+            return None
+        return backbone, embed.weight
+    head = getattr(text, "lm_head", None)
+    if type(head) is not nn.Linear or "bias" in head:
+        return None
+    return backbone, head.weight
+
+
+def _chunk_loss_fn(targets, mask):
+    """Checkpointed loss-sum for one chunk; only weight and hidden are differentiated.
+
+    Token ids and the mask are closed over rather than passed as arguments:
+    mx.checkpoint would otherwise try to differentiate the gather that reads
+    the logits at the target ids.
+    """
+
+    @mx.checkpoint
+    def chunk_loss_sum(weight, hidden):
+        logits = (hidden @ weight.T).astype(mx.float32)
+        ce = nn.losses.cross_entropy(logits, targets, reduction="none")
+        return (ce * mask).sum()
+
+    return chunk_loss_sum
+
+
+def chunked_cpt_loss(model, batch, lengths, chunk_tokens=None):
+    """Drop-in replacement for mlx_lm.tuner.trainer.default_loss.
+
+    Returns (mean loss over counted tokens, token count), the same contract as
+    the default loss, so mlx-lm's training and evaluation loops are unchanged.
+    """
+    global _announced
+    parts = head_and_backbone(model)
+    if parts is None:
+        if not _announced:
+            print("Forge: CPT loss fell back to the standard loss for this model layout.", flush=True)
+            _announced = True
+        from mlx_lm.tuner.trainer import default_loss
+        return default_loss(model, batch, lengths)
+    if not _announced:
+        print(f"Forge: chunked CPT loss enabled ({chunk_tokens or chunk_tokens_from_env()} tokens per chunk).", flush=True)
+        _announced = True
+
+    backbone, weight = parts
+    chunk = chunk_tokens or chunk_tokens_from_env()
+    inputs = batch[:, :-1]
+    targets = batch[:, 1:]
+    hidden = backbone(inputs)
+
+    batch_size, seq_len, width = hidden.shape
+    steps = mx.arange(1, seq_len + 1)
+    mask = mx.logical_and(steps >= lengths[:, 0:1], steps <= lengths[:, 1:])
+    ntoks = mask.sum()
+
+    rows = batch_size * seq_len
+    flat_hidden = hidden.reshape(rows, width)
+    flat_targets = targets.reshape(rows)
+    flat_mask = mask.reshape(rows).astype(mx.float32)
+
+    total = mx.array(0.0, dtype=mx.float32)
+    for start in range(0, rows, chunk):
+        end = min(start + chunk, rows)
+        chunk_loss = _chunk_loss_fn(flat_targets[start:end], flat_mask[start:end])
+        total = total + chunk_loss(weight, flat_hidden[start:end])
+    return total / ntoks, ntoks
+
+
+def install() -> None:
+    """Make mlx-lm's LoRA/full trainer use the chunked CPT loss by default.
+
+    mlx-lm binds `train` by name inside mlx_lm.lora, so both the trainer module
+    and the lora module are patched. A loss passed explicitly still wins.
+    """
+    from mlx_lm import lora as lora_module
+    from mlx_lm.tuner import trainer as trainer_module
+
+    original_train = trainer_module.train
+
+    def train_with_chunked_loss(*args, **kwargs):
+        kwargs.setdefault("loss", chunked_cpt_loss)
+        return original_train(*args, **kwargs)
+
+    trainer_module.train = train_with_chunked_loss
+    lora_module.train = train_with_chunked_loss

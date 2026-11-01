@@ -1,3 +1,9 @@
+## Lower memory for local continued pretraining (unreleased)
+
+- **Chunked CPT loss.** mlx-lm's default loss builds the full `[batch, seq, vocab]` logits tensor. For a 0.8B model with a large vocabulary that tensor, its softmax and its gradient dominate peak memory, and gradient checkpointing does not reduce it. Local CPT now runs through `cpt_train.py`, which uses `cpt_loss.py`: cross-entropy over token chunks, with each chunk recomputed in the backward pass. The maths is unchanged; the unit tests check loss and gradients against mlx-lm's default loss for tied and untied heads, and fall back to the default loss for unusual head layouts.
+- **Measured on CPU MLX, not on a Mac yet.** With a 50k vocabulary and 1,024 tokens, peak memory fell from about 1.76 GiB to about 1.0 GiB in a synthetic test. Validate peak memory on Apple silicon before relying on it.
+- **Scope.** Applies to local MLX CPT only; SFT, vision, and remote CUDA runs are unchanged. The Unsloth kernels that inspired this are Triton/CUDA and do not run on Metal, so this is a rewrite of the algorithm in MLX.
+
 ## Smaller training context windows (unreleased)
 
 - **2K, 4K, 8K, and 16K options added, and the default lowered to 2K.** The first version of the context-window setting offered 32K as its smallest size; a Qwen3.5-0.8B run on a 24 GB Mac then failed twice with a Metal out-of-memory error, and the 32K floor was the prime suspect (it could not be ruled out from the run record available). The six larger options are unchanged. The memory note now recommends gradient checkpointing from 32K up.

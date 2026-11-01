@@ -1923,6 +1923,10 @@ def train(body: TrainRequest) -> dict[str, Any]:
                    "--adapter-file", str(adapter_dir / "adapters.safetensors"), "--train-on-completions"]
     else:
         command = [sys.executable, "-m", "mlx_lm", "lora", "--model", body.model, "--train", "--data", str(data_dir), "--iters", str(body.iterations), "--learning-rate", str(body.learning_rate), "--batch-size", str(body.batch_size), "--fine-tune-type", body.fine_tune_type, "--adapter-path", str(adapter_dir), "--steps-per-report", str(body.steps_per_report)]
+        if body.training_mode == "cpt":
+            # Same mlx-lm trainer, but with the chunked CPT loss (cpt_loss.py) that never
+            # materialises the full [batch, seq, vocab] logits tensor.
+            command = [sys.executable, str(Path(__file__).resolve().parent / "cpt_train.py")] + command[4:]
     if not (is_vision and body.compute_target == "local"):
         # mlx-lm flags do not apply to the mlx-vlm training command above.
         if body.save_every:
