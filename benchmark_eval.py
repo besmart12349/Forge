@@ -592,8 +592,9 @@ def run_swebench_benchmark(request: dict, folder: Path, generate) -> dict:
         sys.executable, "-m", "swebench.harness.run_evaluation",
         "--dataset_name", dataset_name, "--split", "test",
         "--predictions_path", str(predictions_path),
+        "--instance_ids", *[str(row["instance_id"]) for row in examples],
         "--max_workers", "1", "--timeout", "1800",
-        "--run_id", run_id, "--clean", "True",
+        "--cache_level", "env", "--run_id", run_id,
     ]
     print("FORGE_PROGRESS 40 Running official SWE-bench issue tests (one worker)", flush=True)
     with harness_log.open("w", encoding="utf-8") as log:
