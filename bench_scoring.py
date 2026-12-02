@@ -35,6 +35,10 @@ _CHOICE_MARKER_RE = re.compile(
 )
 # A bare option letter on the final line, e.g. "B", "**C**", "(D)." (uppercase only).
 _BARE_LETTER_RE = re.compile(r"^[\(\[\*\s]*([A-J])[\)\]\*\.\s!]*$")
+_BOXED_CHOICE_RE = re.compile(r"\\boxed\s*\{\s*([A-J])\s*\}", re.IGNORECASE)
+_ANSWER_TAG_RE = re.compile(r"<answer>\s*([A-J])\s*</answer>", re.IGNORECASE)
+_JSON_CHOICE_RE = re.compile(r'"(?:answer|choice|label)"\s*:\s*"?([A-J])"?', re.IGNORECASE)
+
 _NUMBER = r"[-+]?\$?\d[\d,]*(?:\.\d+)?"
 _HASH_RE = re.compile(r"####\s*(" + _NUMBER + ")")
 _BOXED_RE = re.compile(r"\\boxed\{([^{}]*)\}")
@@ -71,6 +75,14 @@ def parse_choice(text: str, letters: str = "ABCD") -> ChoiceParse:
     if truncated:
         return ChoiceParse("", "truncated")
     valid = set(letters.upper())
+    explicit = []
+    for pattern in (_BOXED_CHOICE_RE, _ANSWER_TAG_RE, _JSON_CHOICE_RE):
+        explicit.extend((match.start(), match.group(1).upper()) for match in pattern.finditer(visible))
+    explicit = [(pos, letter) for pos, letter in explicit if letter in valid]
+    if explicit:
+        return ChoiceParse(max(explicit, key=lambda item: item[0])[1], "explicit")
+    visible = re.sub(r"<\\|[^|]+\\|>", "", visible).strip()
+    valid = set(letters.upper())
     last_marker = None
     for match in _CHOICE_MARKER_RE.finditer(visible):
         letter = match.group(1)
@@ -89,6 +101,12 @@ def parse_choice(text: str, letters: str = "ABCD") -> ChoiceParse:
         match = _BARE_LETTER_RE.fullmatch(lines[-1])
         if match and match.group(1) in valid:
             return ChoiceParse(match.group(1), "last_line")
+        final = re.fullmatch(
+            r"(?:final\s+answer\s*[:=–-]\s*)?[\(\[]?([A-J])[\)\].:](?:\s+.*)?",
+            lines[-1], re.IGNORECASE,
+        )
+        if final and final.group(1).upper() in valid:
+            return ChoiceParse(final.group(1).upper(), "final_line")
     return ChoiceParse("", "unparsed")
 
 

@@ -277,7 +277,11 @@ def run_qa_benchmark(request: dict, folder: Path, generate) -> dict:
     started = time.monotonic()
     items = load_examples(benchmark, limit)
     total = len(items)
+    if total == 0:
+        raise RuntimeError("The selected dataset split returned zero examples; no score was produced.")
     correct = errors = unparsed = truncated = consecutive = 0
+    parsed = empty_outputs = 0
+    parsed = empty_outputs = 0
     latencies: list[float] = []
     subjects: dict[str, dict[str, int]] = {}
     first_error = None
@@ -320,6 +324,10 @@ def run_qa_benchmark(request: dict, folder: Path, generate) -> dict:
                 unparsed += 1
             if graded["parse"] == "truncated":
                 truncated += 1
+            if graded["parse"] not in {"unparsed", "truncated", "error"}:
+                parsed += 1
+            if not output.strip():
+                empty_outputs += 1
             if example.subject is not None:
                 bucket = subjects.setdefault(example.subject, {"correct": 0, "total": 0})
                 bucket["total"] += 1
@@ -347,12 +355,18 @@ def run_qa_benchmark(request: dict, folder: Path, generate) -> dict:
         warnings.append(str(truncated) + " response(s) ended inside a <think> block. Raise max new tokens so reasoning can finish.")
     if errors:
         warnings.append(str(errors) + " request(s) failed and were scored as wrong.")
+    if empty_outputs:
+        warnings.append(str(empty_outputs) + " model response(s) were empty. Check the selected model/runtime response path.")
+    if total and parsed == 0:
+        warnings.append("No answers could be parsed. This score may reflect an output-format or chat-template mismatch rather than model accuracy.")
     result = {
         "benchmark": benchmark, "name": info["name"], "category": info.get("category"),
         "dataset": info["dataset"], "split": info["split"],
         "metric": info["metric"], "score": round(100 * correct / total, 2) if total else 0,
         "ci95_low": round(100 * lo, 2), "ci95_high": round(100 * hi, 2),
         "correct": correct, "total": total, "errors": errors, "unparsed": unparsed, "truncated": truncated,
+        "parsed": parsed, "parse_rate": round(100 * parsed / total, 2) if total else 0.0,
+        "empty_outputs": empty_outputs,
         "avg_latency_ms": round(sum(latencies) / len(latencies)) if latencies else None,
         "duration_seconds": round(time.monotonic() - started, 1),
         "requested_samples": limit, "seed": SHUFFLE_SEED, "decoding": "greedy", "max_new_tokens": max_new,

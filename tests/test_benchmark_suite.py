@@ -34,6 +34,20 @@ class ExpandedScoringTests(unittest.TestCase):
         self.assertEqual(example.gold, "A")
         self.assertTrue(self.runner.score_output(example, "A")["correct"])
 
+    def test_choice_parser_accepts_boxed_answer(self):
+        parsed = self.scoring.parse_choice(r"Reasoning omitted. Final: \\boxed{C}")
+        self.assertEqual(parsed.letter, "C")
+        self.assertEqual(parsed.method, "explicit")
+
+    def test_choice_parser_accepts_answer_tag(self):
+        parsed = self.scoring.parse_choice("<answer>D</answer>")
+        self.assertEqual(parsed.letter, "D")
+
+    def test_choice_parser_accepts_final_option_with_explanation(self):
+        parsed = self.scoring.parse_choice("The reasoning is complete.\\nA. This is the selected option.")
+        self.assertEqual(parsed.letter, "A")
+        self.assertEqual(parsed.method, "final_line")
+
     def test_text_normalizer_ignores_terminal_punctuation(self):
         self.assertEqual(self.scoring.normalize_text("The answer is A."), "a")
         self.assertEqual(self.scoring.normalize_text("Final answer: 3.14."), "3.14")
