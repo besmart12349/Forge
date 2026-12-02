@@ -22,7 +22,7 @@ import os
 import mlx.core as mx
 import mlx.nn as nn
 
-DEFAULT_CHUNK_TOKENS = 256
+DEFAULT_CHUNK_TOKENS = 64
 _announced = False
 
 
@@ -32,7 +32,7 @@ def chunk_tokens_from_env() -> int:
         value = int(raw) if raw else DEFAULT_CHUNK_TOKENS
     except ValueError:
         value = DEFAULT_CHUNK_TOKENS
-    return max(16, min(value, 65536))
+    return max(8, min(value, 4096))
 
 
 def head_and_backbone(model):

@@ -6,6 +6,9 @@ stops rather than allowing mlx-lm to silently truncate source documents.
 """
 import pathlib
 import sys
+import os
+
+from cpt_memory import low_memory_profile
 
 HERE = pathlib.Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
@@ -55,6 +58,8 @@ def fit_rows_to_context(argv: list[str]) -> None:
 
 
 if __name__ == "__main__":
+    sys.argv = [sys.argv[0], *low_memory_profile(sys.argv[1:])]
+    os.environ.setdefault("FORGE_CPT_LOSS_CHUNK", "64")
     fit_rows_to_context(sys.argv[1:])
     if not install():
         raise RuntimeError(

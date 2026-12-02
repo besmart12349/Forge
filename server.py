@@ -1047,7 +1047,7 @@ def plan_training_data(body: "TrainRequest", dataset_dirs: list[Path], is_vision
     Raises ValueError with a user-facing message.
     """
     fraction, seed = body.validation_fraction, body.seed
-    max_seq = body.max_seq_length or 2048
+    max_seq = body.max_seq_length or (CPT_CONTEXT_WINDOW_DEFAULT if body.training_mode == "cpt" else CONTEXT_WINDOW_DEFAULT)
     if body.training_mode == "cpt":
         sources: list[dict[str, Any]] = []
         for folder in dataset_dirs:
@@ -1082,13 +1082,12 @@ def dependency_response(feature: str, needs: dict[str, Any]) -> JSONResponse:
     return JSONResponse(status_code=409, content={"detail": "This needs " + labels + " before it can run.", "feature": feature, "needs": needs})
 
 
-# Context windows offered for training, in tokens. The Train page
-# presents these as 2K / 4K / 8K / 16K / 32K / 64K / 128K / 200K / 500K /
-# 1M; the request field accepts exactly these values (or None for the
-# legacy default). The small sizes exist because long windows exhaust a
-# 24 GB Mac's unified memory; 2K is the default.
-CONTEXT_WINDOW_OPTIONS = [2048, 4096, 8192, 16384, 32768, 65536, 131072, 200000, 500000, 1000000]
+# Small windows are available for memory-constrained CPT runs; long windows
+# can exhaust unified memory.
+CONTEXT_WINDOW_OPTIONS = [512, 1024, 2048, 4096, 8192, 16384, 32768, 65536, 131072, 200000, 500000, 1000000]
 CONTEXT_WINDOW_DEFAULT = 2048
+CPT_CONTEXT_WINDOW_DEFAULT = 1024
+CPT_BATCH_SIZE = 1
 
 
 class TrainRequest(BaseModel):
@@ -1933,7 +1932,7 @@ def train(body: TrainRequest) -> dict[str, Any]:
                    "--batch-size", str(body.batch_size),
                    "--adapter-file", str(adapter_dir / "adapters.safetensors"), "--train-on-completions"]
     else:
-        command = [sys.executable, "-m", "mlx_lm", "lora", "--model", body.model, "--train", "--data", str(data_dir), "--iters", str(body.iterations), "--learning-rate", str(body.learning_rate), "--batch-size", str(body.batch_size), "--fine-tune-type", body.fine_tune_type, "--adapter-path", str(adapter_dir), "--steps-per-report", str(body.steps_per_report)]
+        command = [sys.executable, "-m", "mlx_lm", "lora", "--model", body.model, "--train", "--data", str(data_dir), "--iters", str(body.iterations), "--learning-rate", str(body.learning_rate), "--batch-size", str(CPT_BATCH_SIZE if body.training_mode == "cpt" else body.batch_size), "--fine-tune-type", body.fine_tune_type, "--adapter-path", str(adapter_dir), "--steps-per-report", str(body.steps_per_report)]
         if body.training_mode == "cpt":
             # Same mlx-lm trainer, but with the chunked CPT loss (cpt_loss.py) that never
             # materialises the full [batch, seq, vocab] logits tensor.
@@ -1959,10 +1958,10 @@ def train(body: TrainRequest) -> dict[str, Any]:
         # would restrict loss to a "response" that CPT text rows do not have.
         # CPT trains with the selected context window. When the request
         # carries no value, the legacy 2048 default still applies.
-        command += ["--max-seq-length", str(body.max_seq_length or 2048)]
-        if body.fine_tune_type == "full":
-            # Full fine-tuning on a 24 GB Mac is the memory-critical case;
-            # gradient checkpointing trades compute for activation memory.
+        command += ["--max-seq-length", str(body.max_seq_length or CPT_CONTEXT_WINDOW_DEFAULT)]
+        # CPT is memory-constrained even with LoRA: keep micro-batches at one
+        # sequence and recompute transformer activations during backprop.
+        if "--grad-checkpoint" not in command:
             command += ["--grad-checkpoint"]
     elif body.max_seq_length:
         command += ["--max-seq-length", str(body.max_seq_length)]
@@ -1972,8 +1971,8 @@ def train(body: TrainRequest) -> dict[str, Any]:
         if body.resume_run_id and body.compute_target == "local":
             command += ["--resume-adapter-file", str(resume_file)]
     effective_num_layers = body.num_layers if body.num_layers is not None else (-1 if body.fine_tune_type == "full" else None)
-    effective_grad_checkpoint = body.grad_checkpoint or (body.training_mode == "cpt" and body.fine_tune_type == "full")
-    meta = {"id": run_id, "model": body.model, "dataset_id": dataset_id, "dataset_ids": dataset_ids, "dataset_formats": known_formats, "cpt_converted_to_text": body.training_mode == "cpt", "iterations": body.iterations, "learning_rate": body.learning_rate, "batch_size": body.batch_size, "fine_tune_type": body.fine_tune_type, "training_mode": body.training_mode, "reasoning_training": body.reasoning_training, "think_rows": think["think_rows"], "think_blocks": think["think_blocks"], "vision_rows": vstats["vision_rows"], "image_refs": vstats["image_refs"], "max_seq_length": body.max_seq_length or (2048 if body.training_mode == "cpt" else None), "save_every": body.save_every, "steps_per_report": body.steps_per_report, "seed": body.seed, "num_layers": effective_num_layers, "grad_checkpoint": effective_grad_checkpoint, "validation_fraction": body.validation_fraction, "steps_per_eval": body.steps_per_eval, "train_examples": train_examples, "valid_examples": valid_examples, "adapter_path": str(adapter_dir), "compute_target": body.compute_target, "status": "queued", "base_parameters": None, "adapter_parameters": None, "total_parameters": None, "parameter_count_source": None, "parameter_count_error": None, "created_at": now()}
+    effective_grad_checkpoint = body.grad_checkpoint or body.training_mode == "cpt"
+    meta = {"id": run_id, "model": body.model, "dataset_id": dataset_id, "dataset_ids": dataset_ids, "dataset_formats": known_formats, "cpt_converted_to_text": body.training_mode == "cpt", "iterations": body.iterations, "learning_rate": body.learning_rate, "batch_size": CPT_BATCH_SIZE if body.training_mode == "cpt" else body.batch_size, "fine_tune_type": body.fine_tune_type, "training_mode": body.training_mode, "reasoning_training": body.reasoning_training, "think_rows": think["think_rows"], "think_blocks": think["think_blocks"], "vision_rows": vstats["vision_rows"], "image_refs": vstats["image_refs"], "max_seq_length": body.max_seq_length or (CPT_CONTEXT_WINDOW_DEFAULT if body.training_mode == "cpt" else None), "save_every": body.save_every, "steps_per_report": body.steps_per_report, "seed": body.seed, "num_layers": effective_num_layers, "grad_checkpoint": effective_grad_checkpoint, "validation_fraction": body.validation_fraction, "steps_per_eval": body.steps_per_eval, "train_examples": train_examples, "valid_examples": valid_examples, "adapter_path": str(adapter_dir), "compute_target": body.compute_target, "status": "queued", "base_parameters": None, "adapter_parameters": None, "total_parameters": None, "parameter_count_source": None, "parameter_count_error": None, "created_at": now()}
     (run_dir / "run.json").write_text(json.dumps(meta, indent=2), encoding="utf-8")
     with LOCK:
         JOBS[run_id] = {**meta, "kind": "training", "status": "queued", "progress": 0, "step": 0, "loss": None, "logs": []}
