@@ -55,12 +55,30 @@ Forge binds to localhost. The browser UI talks to the local Python API; datasets
   - **OpenAI-compatible** endpoints: OpenAI, vLLM, llama.cpp, LM Studio.
 - **Test connection** checks a cloud or server endpoint: it lists the models, confirms your model is present, and sends a one-word test reply with timing. Keys are never echoed back.
 - Remote calls retry rate limits and server errors with backoff and report failures with the endpoint and status code.
-- Fuse adapters into MLX model folders, export GGUF where the base model type is supported by MLX-LM, or push to a Hugging Face repository.
+- Fuse adapters into standard MLX model folders, export GGUF where the base model type is supported by MLX-LM, or push to a Hugging Face repository.
+- Create an experimental **Forge Ternary** export after local CPT/LoRA fusion. It packs eligible matrices as 2-bit ternary codes with FP16 group scales and preserves embeddings/output heads by default.
 
-The first MLX use may download model weights. Hugging Face upload requires a write token. GGUF export is limited by MLX-LM support for the base model architecture. Native Metal GPU utilization is not exposed by MLX to this app, so Forge shows measured host/process CPU and memory and clearly labels GPU utilization as unavailable.
+The first MLX use may download model weights. Hugging Face upload requires a write token. GGUF export is limited by MLX-LM support for the base model architecture. Forge Ternary is a custom storage artifact, not a standard MLX-LM or Transformers checkpoint; direct ternary inference is not available yet. Keep the original checkpoint and benchmark the compressed artifact before relying on it. Native Metal GPU utilization is not exposed by MLX to this app, so Forge shows measured host/process CPU and memory and clearly labels GPU utilization as unavailable.
 
 For SSH cloud training, choose **Remote GPU · SSH / CUDA** under Train → Compute target. Set up SSH key access from this Mac, enter the host and working directory, then use **Prepare GPU worker**. Forge creates a virtual environment that reuses the remote host's CUDA PyTorch and installs Transformers, Datasets, PEFT, and Accelerate. Then start training; Forge transfers the validated dataset and worker, streams logs, and copies the adapter back.
 
+
+## Experimental Forge Ternary export
+
+The recommended initial workflow is **CPT/LoRA → fuse → Forge Ternary export → evaluate**. Compression happens after training, so the normal CPT and LoRA paths do not need to be changed.
+
+On the Export page, choose **Forge Ternary** and configure:
+
+- **Group size:** 64, 128, or 256 values per shared scale.
+- **Zero threshold:** a multiplier on each group's mean absolute weight; higher values generally produce more zeros and more approximation error.
+- **Preserve embeddings and output head:** enabled by default.
+- **Preserve vision/image layers:** enabled by default. Normalization weights, biases, and non-matrix tensors are always preserved.
+
+Forge stores four ternary codes per byte (2 bits per weight) and one FP16 scale per group. It supports both dense floating-point weights and standard MLX-LM quantized matrices by dequantizing one matrix at a time before ternarizing it. Vision/image tensors are retained in their original representation by default. The export works shard-by-shard to limit peak host memory.
+
+**Compatibility limitation:** Forge Ternary is currently a custom packed checkpoint format. It is not directly loadable by stock MLX-LM or Transformers. Native MLX ternary linear layers and a loader are a separate implementation stage. The artifact is useful for measuring storage reduction and developing that runtime, but it is not yet a drop-in inference model. Forge cannot run its normal task benchmarks against this custom artifact until the ternary loader/runtime is added. Retain the original fused model.
+
+This first implementation is post-training quantization (PTQ), not ternary-aware CPT/QAT, and it does not calibrate thresholds on a dataset. A future QAT path can train with ternary weights in the forward pass and higher-precision master weights for updates.
 
 ## Continued pretraining (CPT) on this Mac
 

@@ -1,3 +1,11 @@
+## Experimental Forge Ternary export (unreleased)
+
+- Added a Forge Ternary export option after local adapter fusion. It stores eligible matrix weights as four packed 2-bit ternary codes per byte plus FP16 per-group scales.
+- Added group-size, threshold, and embedding/output-head plus vision/image preservation controls. Normalization weights, biases, and non-matrix tensors remain unmodified.
+- Supports dense floating-point matrices and standard MLX-LM quantized matrices (dequantized one matrix at a time before ternarization); it processes weight shards sequentially.
+- The artifact is a custom packed storage format, not a standard MLX-LM/Transformers checkpoint. A native MLX ternary layer and loader are not included yet; standard task benchmarks cannot run against the packed artifact in this release.
+- Added focused tests for code packing, decoding, quantization shape, threshold validation, and protected tensor selection.
+
 ## Lower memory for local continued pretraining (unreleased)
 
 - **Chunked CPT loss.** mlx-lm's default loss builds the full `[batch, seq, vocab]` logits tensor. For a 0.8B model with a large vocabulary that tensor, its softmax and its gradient dominate peak memory, and gradient checkpointing does not reduce it. Local CPT now runs through `cpt_train.py`, which uses `cpt_loss.py`: cross-entropy over token chunks, with each chunk recomputed in the backward pass. The maths is unchanged; the unit tests check loss and gradients against mlx-lm's default loss for tied and untied heads, and fall back to the default loss for unusual head layouts.

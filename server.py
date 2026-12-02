@@ -1144,6 +1144,10 @@ class ExportRequest(BaseModel):
     output_name: str = Field(default="forge-export", min_length=1, max_length=100)
     repo_id: str | None = None
     hf_token: str | None = None
+    ternary_group_size: int = Field(default=128, ge=64, le=256)
+    ternary_threshold: float = Field(default=0.7, ge=0.25, le=1.5)
+    ternary_preserve_embeddings: bool = True
+    ternary_preserve_vision: bool = True
 
 class SSHTestRequest(BaseModel):
     host: str = Field(min_length=1, max_length=255)
@@ -2648,8 +2652,8 @@ def export_model(body: ExportRequest) -> dict[str, Any]:
     metal, message = cached_metal_status()
     if not metal:
         raise HTTPException(503, message)
-    if body.format not in {"mlx", "gguf", "huggingface"}:
-        raise HTTPException(400, "Choose MLX, GGUF, or Hugging Face export.")
+    if body.format not in {"mlx", "gguf", "huggingface", "ternary"}:
+        raise HTTPException(400, "Choose MLX, GGUF, Hugging Face, or Forge Ternary export.")
     adapter = _local_adapter(body.adapter_path, "mlx")
     run_record = adapter.parent / "run.json"
     if run_record.exists():
@@ -2660,20 +2664,48 @@ def export_model(body: ExportRequest) -> dict[str, Any]:
             raise HTTPException(400, "This adapter was trained on " + run["model"] + ". Export it with that base model, not " + body.model + ".")
     if body.format == "huggingface" and not re.fullmatch(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+", body.repo_id or ""):
         raise HTTPException(400, "Enter a Hugging Face repository as account/model.")
+    if body.format == "ternary":
+        if body.ternary_group_size not in {64, 128, 256}:
+            raise HTTPException(400, "Ternary group size must be 64, 128, or 256.")
+        if not 0.25 <= body.ternary_threshold <= 1.5:
+            raise HTTPException(400, "Ternary threshold must be between 0.25 and 1.5.")
+        needs = deps.check("mlx_training")
+        if not needs["ready"]:
+            return dependency_response("mlx_training", needs)
     name = re.sub(r"[^A-Za-z0-9_.-]+", "-", body.output_name).strip("-.")[:90] or "forge-export"
     export_id = uuid.uuid4().hex[:12]
     destination = MODELS / (name + "-" + export_id)
-    command = [sys.executable, "-m", "mlx_lm", "fuse", "--model", body.model, "--adapter-path", str(adapter), "--save-path", str(destination)]
     env = os.environ.copy()
-    if body.format == "gguf":
-        command += ["--export-gguf", "--gguf-path", str(MODELS / (name + "-" + export_id + ".gguf"))]
-    elif body.format == "huggingface":
-        command += ["--upload-repo", body.repo_id]
-        if body.hf_token:
-            env["HF_TOKEN"] = body.hf_token
+    if body.format == "ternary":
+        command = [
+            sys.executable, str(ROOT / "ternary_export.py"),
+            "--model", body.model,
+            "--adapter-path", str(adapter),
+            "--save-path", str(destination),
+            "--group-size", str(body.ternary_group_size),
+            "--threshold", str(body.ternary_threshold),
+        ]
+        if body.ternary_preserve_embeddings:
+            command.append("--preserve-embeddings")
+        if not body.ternary_preserve_vision:
+            command.append("--quantize-vision")
+    else:
+        command = [sys.executable, "-m", "mlx_lm", "fuse", "--model", body.model, "--adapter-path", str(adapter), "--save-path", str(destination)]
+        if body.format == "gguf":
+            command += ["--export-gguf", "--gguf-path", str(MODELS / (name + "-" + export_id + ".gguf"))]
+        elif body.format == "huggingface":
+            command += ["--upload-repo", body.repo_id]
+            if body.hf_token:
+                env["HF_TOKEN"] = body.hf_token
     export_dir = EXPORTS / export_id
     export_dir.mkdir(parents=True)
-    export_record = {"id": export_id, "kind": "export", "format": body.format, "model": body.model, "status": "queued", "progress": 0, "output": str(destination), "logs": [], "created_at": now()}
+    export_record = {
+        "id": export_id, "kind": "export", "format": body.format, "model": body.model,
+        "status": "queued", "progress": 0, "output": str(destination), "logs": [],
+        "ternary_group_size": body.ternary_group_size if body.format == "ternary" else None,
+        "ternary_threshold": body.ternary_threshold if body.format == "ternary" else None,
+        "created_at": now(),
+    }
     (export_dir / "export.json").write_text(json.dumps(export_record, indent=2), encoding="utf-8")
     with LOCK:
         JOBS[export_id] = dict(export_record)

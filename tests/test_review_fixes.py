@@ -670,6 +670,47 @@ class ExportGuardTests(unittest.TestCase):
         self.write_run(model="mlx-community/base", compute_target="local")
         self.assertEqual(self.export().status_code, 200)
 
+    def test_ternary_export_queues_experimental_pipeline(self):
+        self.write_run(model="mlx-community/base", compute_target="local")
+        captured = {}
+
+        def capture_start(job_id, command, env=None):
+            captured.update(job_id=job_id, command=command)
+
+        with mock.patch.object(self.server.deps, "check", return_value={"ready": True, "missing": []}), \
+             mock.patch.object(self.server, "start_job", side_effect=capture_start):
+            response = self.client.post("/api/export", json={
+                "model": "mlx-community/base",
+                "adapter_path": str(self.run_dir / "adapters"),
+                "format": "ternary",
+                "output_name": "ternary-test",
+                "ternary_group_size": 128,
+                "ternary_threshold": 0.7,
+                "ternary_preserve_embeddings": True,
+                "ternary_preserve_vision": True,
+            })
+
+        self.assertEqual(response.status_code, 200, response.text)
+        self.assertIn("ternary_export.py", captured["command"][1])
+        self.assertIn("--group-size", captured["command"])
+        self.assertIn("128", captured["command"])
+        self.assertIn("--preserve-embeddings", captured["command"])
+        self.assertNotIn("--quantize-vision", captured["command"])
+        job = self.server.JOBS[captured["job_id"]]
+        self.assertEqual(job["format"], "ternary")
+        self.assertEqual(job["ternary_group_size"], 128)
+
+    def test_ternary_export_rejects_unsupported_group_size(self):
+        self.write_run(model="mlx-community/base", compute_target="local")
+        response = self.client.post("/api/export", json={
+            "model": "mlx-community/base",
+            "adapter_path": str(self.run_dir / "adapters"),
+            "format": "ternary",
+            "ternary_group_size": 100,
+        })
+        self.assertEqual(response.status_code, 400)
+        self.assertIn("group size", response.json()["detail"])
+
 
 class CompareEndpointTests(unittest.TestCase):
     @classmethod
