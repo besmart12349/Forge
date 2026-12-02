@@ -393,7 +393,7 @@ def _ensure_humaneval_docker() -> None:
 def _human_eval_code(output: str, prompt: str) -> str:
     """Extract a Python completion, accepting either fenced or plain model output."""
     text = str(output or "").strip()
-    match = re.search(r"```(?:python)?\s*(.*?)\`\`\`", text, re.IGNORECASE | re.DOTALL)
+    match = re.search(r"```(?:python)?[ \t]*(?:\r?\n)?(.*?)```", text, re.IGNORECASE | re.DOTALL)
     if match:
         text = match.group(1)
     if text.startswith(prompt):

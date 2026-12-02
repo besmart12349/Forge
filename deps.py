@@ -275,7 +275,7 @@ FEATURES: dict[str, tuple[str, tuple[str, ...]]] = {
     "humaneval": ("HumanEval sandbox", ("docker", "docker_daemon", "datasets")),
     "benchmark_datasets": ("Public benchmark datasets", ("datasets",)),
     "mlx_training": ("MLX training", ("mlx_lm",)),
-    "mlx_vision": ("MLX vision", ("mlx_vlm", "datasets")),
+    "mlx_vision": ("MLX vision", ("mlx_vlm",)),
     "transformers": ("Transformers engine", ("torch", "transformers", "datasets", "peft")),
 }
 

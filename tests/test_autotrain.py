@@ -70,7 +70,7 @@ class BenchmarkListTests(unittest.TestCase):
         for expected in ("mmlu", "mmlu_pro", "arc_easy", "winogrande", "truthfulqa_mc1", "gsm8k", "swebench_verified"):
             self.assertIn(expected, ids)
         docker = {item["id"] for item in body["benchmarks"] if item["needs_docker"]}
-        self.assertEqual(docker, {"swebench_lite", "swebench_verified"})
+        self.assertEqual(docker, {"humaneval", "swebench_lite", "swebench_verified"})
 
     def test_evaluation_accepts_new_benchmarks_only_from_the_shared_list(self):
         bench = importlib.import_module("benchmark_eval")
