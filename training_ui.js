@@ -427,7 +427,7 @@
     rtHead.append(el("span", "", "Runtime and ETA"));
     runtime.append(rtHead);
     var tiles = el("div", "tiles");
-    [["Elapsed", "tElapsed"], ["Time left (ETA)", "tEta"], ["Step", "tStep"], ["Peak memory", "tPeak"]].forEach(function (pair) {
+    [["Elapsed", "tElapsed"], ["Time left (ETA)", "tEta"], ["Step", "tStep"], ["Peak memory", "tPeak"], ["RAM reserve", "tReserve"]].forEach(function (pair) {
       var tile = el("div", "tile");
       tile.append(el("span", "", pair[0]));
       var b = el("b", "", "—");
@@ -551,12 +551,19 @@
     $("tEta").textContent = job.status === "completed" ? "Done" : (eta === null ? "Estimating…" : duration(eta));
     $("tStep").textContent = total ? step + " / " + total : String(step);
     $("tPeak").textContent = job.peak_memory || "—";
+    $("tReserve").textContent = job.compute_target === "ssh_cuda" ? "Remote" : Number(job.memory_reserve_gb === undefined ? 4 : job.memory_reserve_gb).toFixed(1) + " GB";
     var progress = job.status === "completed" ? 100 : Math.max(0, Math.min(100, Number(job.progress || 0)));
     $("progressFill").style.width = progress + "%";
     $("progressBar").setAttribute("aria-valuenow", String(Math.round(progress)));
     var detail = [];
     if (job.learning_rate !== undefined) detail.push("Learning rate " + job.learning_rate);
     if (job.batch_size !== undefined) detail.push("batch " + job.batch_size);
+    if (job.memory_profile && job.memory_profile.micro_batch_size !== null && job.memory_profile.micro_batch_size !== undefined) {
+      detail.push("auto batch " + job.memory_profile.micro_batch_size);
+    }
+    if (job.memory_profile && job.memory_profile.max_seq_length) detail.push("auto context " + job.memory_profile.max_seq_length);
+    if (job.memory_guard && typeof job.memory_guard.mlx_limit_gb === "number") detail.push("MLX cap " + job.memory_guard.mlx_limit_gb.toFixed(1) + " GB");
+    if (job.memory_guard && job.memory_guard.pressure && job.memory_guard.pressure !== "normal") detail.push("RAM pressure " + job.memory_guard.pressure);
     if (job.current_stage) detail.push(job.current_stage);
     $("progressText").textContent = [Math.round(progress) + "%"].concat(detail).join(" · ");
   }

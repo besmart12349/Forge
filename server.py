@@ -156,6 +156,22 @@ def apply_log_line(job: dict[str, Any], raw: str) -> None:
         peak = PEAK_MEM_RE.search(line)
         if peak:
             job["peak_memory"] = peak.group(1) + " " + peak.group(2)
+    profile_match = re.search(r"FORGE_MEMORY_PROFILE\\s+(\\{.*\\})", line)
+    if profile_match:
+        try:
+            job["memory_profile"] = json.loads(profile_match.group(1))
+        except json.JSONDecodeError:
+            pass
+    memory_match = re.search(r"FORGE_MEMORY_GUARD\\s+(\\{.*\\})", line)
+    if memory_match:
+        try:
+            snapshot = json.loads(memory_match.group(1))
+            job["memory_guard"] = snapshot
+            job["memory_reserve_gb"] = snapshot.get("reserve_gb", 4.0)
+            job["memory_limit_gb"] = snapshot.get("mlx_limit_gb")
+            job["memory_pressure"] = snapshot.get("pressure", "normal")
+        except json.JSONDecodeError:
+            pass
     accuracy = ACCURACY_RE.search(line)
     if accuracy:
         job["live_accuracy"] = float(accuracy.group(1))
@@ -866,7 +882,23 @@ def start_job(job_id: str, command: list[str], env: dict[str, str] | None = None
             label = "benchmark evaluation" if JOBS[job_id].get("kind") == "evaluation" else "MLX process"
             JOBS[job_id]["logs"].append({"time": now(), "text": "Starting " + label + "…"})
         try:
-            process = subprocess.Popen(command, cwd=ROOT, env=env or os.environ.copy(), stdin=subprocess.PIPE if input_data is not None else None, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, encoding="utf-8", errors="replace", bufsize=1, start_new_session=True)
+            launch_command = command
+            launch_env = dict(env or os.environ.copy())
+            with LOCK:
+                current_job = JOBS[job_id]
+                local_training = current_job.get("kind") == "training" and current_job.get("compute_target") == "local"
+            if local_training:
+                # All local MLX training runs through the RAM governor. It starts
+                # before the trainer imports/loads the model, so the allocator
+                # ceiling is active during model loading as well as training.
+                launch_command = [sys.executable, str(ROOT / "memory_guard.py"), "--", *command[1:]]
+                launch_env["FORGE_MEMORY_RESERVE_GB"] = "4"
+                launch_env["FORGE_MEMORY_GUARD_INTERVAL"] = "2"
+                with LOCK:
+                    JOBS[job_id]["memory_guard_enabled"] = True
+                    JOBS[job_id]["memory_reserve_gb"] = 4.0
+                    JOBS[job_id]["memory_cap_strategy"] = "dynamic MLX allocation ceiling with a 4 GB host reserve"
+            process = subprocess.Popen(launch_command, cwd=ROOT, env=launch_env, stdin=subprocess.PIPE if input_data is not None else None, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, encoding="utf-8", errors="replace", bufsize=1, start_new_session=True)
             with LOCK:
                 PROCESSES[job_id] = process
                 JOBS[job_id]["pid"] = process.pid
@@ -908,7 +940,7 @@ def start_job(job_id: str, command: list[str], env: dict[str, str] | None = None
                     record_path = (RUNS / job_id / "run.json") if job.get("kind") == "training" else (EVALUATIONS / job_id / "evaluation.json") if job.get("kind") == "evaluation" else (EXPORTS / job_id / "export.json")
                     if record_path.exists():
                         record = json.loads(record_path.read_text(encoding="utf-8"))
-                        for key in ("status", "progress", "step", "loss", "val_loss", "current_stage", "ended_at", "error", *_PARAMETER_COUNT_KEYS, *_TRAINED_TOKEN_KEYS):
+                        for key in ("status", "progress", "step", "loss", "val_loss", "current_stage", "ended_at", "error", *_PARAMETER_COUNT_KEYS, *_TRAINED_TOKEN_KEYS, "memory_guard", "memory_profile", "memory_reserve_gb", "memory_limit_gb", "memory_pressure", "memory_guard_enabled", "memory_cap_strategy"):
                             if key in job:
                                 record[key] = job[key]
                         record_path.write_text(json.dumps(record, indent=2), encoding="utf-8")
@@ -924,7 +956,7 @@ def start_job(job_id: str, command: list[str], env: dict[str, str] | None = None
                 if record_path and record_path.exists():
                     record = json.loads(record_path.read_text(encoding="utf-8"))
                     record.update(status="failed", error=str(exc), ended_at=JOBS[job_id]["ended_at"])
-                    record.update({key: JOBS[job_id][key] for key in _TRAINED_TOKEN_KEYS if key in JOBS[job_id]})
+                    record.update({key: JOBS[job_id][key] for key in (*_TRAINED_TOKEN_KEYS, "memory_guard", "memory_profile", "memory_reserve_gb", "memory_limit_gb", "memory_pressure", "memory_guard_enabled", "memory_cap_strategy") if key in JOBS[job_id]})
                     record_path.write_text(json.dumps(record, indent=2), encoding="utf-8")
     threading.Thread(target=work, name="forge-" + job_id, daemon=True).start()
 
@@ -2090,7 +2122,7 @@ def train(body: TrainRequest) -> dict[str, Any]:
             command += ["--resume-adapter-file", str(resume_file)]
     effective_num_layers = body.num_layers if body.num_layers is not None else (-1 if body.fine_tune_type == "full" else None)
     effective_grad_checkpoint = body.grad_checkpoint or body.training_mode == "cpt"
-    meta = {"id": run_id, "model": body.model, "dataset_id": dataset_id, "dataset_ids": dataset_ids, "dataset_formats": known_formats, "cpt_converted_to_text": body.training_mode == "cpt", "iterations": body.iterations, "learning_rate": body.learning_rate, "batch_size": CPT_BATCH_SIZE if body.training_mode == "cpt" else body.batch_size, "fine_tune_type": body.fine_tune_type, "training_mode": body.training_mode, "reasoning_training": body.reasoning_training, "reasoning_emphasis": body.reasoning_emphasis, "think_rows": think["think_rows"], "think_blocks": think["think_blocks"], "reasoning_rows": think["reasoning_rows"], "reasoning_blocks": think["reasoning_blocks"], "reasoning_answer_rows": think["reasoning_answer_rows"], "reasoning_added_rows": plan.get("reasoning_added_rows", 0), "reasoning_train_percent": plan.get("reasoning_train_percent", 0.0), "vision_rows": vstats["vision_rows"], "image_refs": vstats["image_refs"], "max_seq_length": body.max_seq_length or (CPT_CONTEXT_WINDOW_DEFAULT if body.training_mode == "cpt" else None), "save_every": body.save_every or (50 if body.training_mode == "cpt" else None), "steps_per_report": body.steps_per_report, "seed": body.seed, "num_layers": effective_num_layers, "grad_checkpoint": effective_grad_checkpoint, "validation_fraction": body.validation_fraction, "steps_per_eval": body.steps_per_eval, "train_examples": train_examples, "valid_examples": valid_examples, "adapter_path": str(adapter_dir), "compute_target": body.compute_target, "status": "queued", "base_parameters": None, "adapter_parameters": None, "total_parameters": None, "parameter_count_source": None, "parameter_count_error": None, "trained_tokens": None, "trained_tokens_approximate": False, "trained_tokens_offset": resume_token_offset, "trained_tokens_offset_approximate": resume_token_offset_approximate, "created_at": now()}
+    meta = {"id": run_id, "model": body.model, "dataset_id": dataset_id, "dataset_ids": dataset_ids, "dataset_formats": known_formats, "cpt_converted_to_text": body.training_mode == "cpt", "iterations": body.iterations, "learning_rate": body.learning_rate, "batch_size": CPT_BATCH_SIZE if body.training_mode == "cpt" else body.batch_size, "fine_tune_type": body.fine_tune_type, "training_mode": body.training_mode, "reasoning_training": body.reasoning_training, "reasoning_emphasis": body.reasoning_emphasis, "think_rows": think["think_rows"], "think_blocks": think["think_blocks"], "reasoning_rows": think["reasoning_rows"], "reasoning_blocks": think["reasoning_blocks"], "reasoning_answer_rows": think["reasoning_answer_rows"], "reasoning_added_rows": plan.get("reasoning_added_rows", 0), "reasoning_train_percent": plan.get("reasoning_train_percent", 0.0), "vision_rows": vstats["vision_rows"], "image_refs": vstats["image_refs"], "max_seq_length": body.max_seq_length or (CPT_CONTEXT_WINDOW_DEFAULT if body.training_mode == "cpt" else None), "save_every": body.save_every or (50 if body.training_mode == "cpt" else None), "steps_per_report": body.steps_per_report, "seed": body.seed, "num_layers": effective_num_layers, "grad_checkpoint": effective_grad_checkpoint, "validation_fraction": body.validation_fraction, "steps_per_eval": body.steps_per_eval, "train_examples": train_examples, "valid_examples": valid_examples, "adapter_path": str(adapter_dir), "compute_target": body.compute_target, "memory_guard_enabled": body.compute_target == "local", "memory_reserve_gb": 4.0 if body.compute_target == "local" else None, "memory_cap_strategy": "dynamic MLX allocation ceiling with a 4 GB host reserve" if body.compute_target == "local" else None, "status": "queued", "base_parameters": None, "adapter_parameters": None, "total_parameters": None, "parameter_count_source": None, "parameter_count_error": None, "trained_tokens": None, "trained_tokens_approximate": False, "trained_tokens_offset": resume_token_offset, "trained_tokens_offset_approximate": resume_token_offset_approximate, "created_at": now()}
     (run_dir / "run.json").write_text(json.dumps(meta, indent=2), encoding="utf-8")
     with LOCK:
         JOBS[run_id] = {**meta, "kind": "training", "status": "queued", "progress": 0, "step": 0, "loss": None, "logs": []}
@@ -2437,6 +2469,13 @@ def metrics(job_id: str | None = None) -> dict[str, Any]:
     vm = psutil.virtual_memory()
     host_memory_percent = round(vm.used * 100 / vm.total, 1) if vm.total else 0.0
     result: dict[str, Any] = {"host_cpu_percent": psutil.cpu_percent(interval=0.15), "host_memory_used": vm.used, "host_memory_total": vm.total, "host_memory_percent": host_memory_percent, "accelerator": "Apple Metal" if platform.system() == "Darwin" and platform.machine() == "arm64" else "CPU", "gpu": "Utilization unavailable from local MLX runtime"}
+    memory_reserve = 4 * 1024 ** 3
+    result.update({
+        "host_memory_available": vm.available,
+        "memory_reserve_bytes": memory_reserve,
+        "available_after_reserve_bytes": max(0, vm.available - memory_reserve),
+        "device_memory_ceiling_bytes": max(0, vm.total - memory_reserve),
+    })
     active = None
     if job_id:
         with LOCK:
