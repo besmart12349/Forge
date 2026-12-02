@@ -23,7 +23,7 @@ from dataclasses import dataclass, field
 from decimal import Decimal, InvalidOperation
 from typing import Any, Sequence
 
-PROMPT_VERSION = "2"
+PROMPT_VERSION = "3"
 LETTERS = "ABCDEFGHIJ"
 THINK_BLOCK_RE = re.compile(r"<(?:think|thinking)>.*?</(?:think|thinking)>", re.DOTALL)
 THINK_OPEN_RE = re.compile(r"<(?:think|thinking)>")
@@ -151,6 +151,47 @@ def normalize_number(text: str) -> str:
 def numbers_equal(predicted: str, expected: str) -> bool:
     left, right = canonical_number(predicted), canonical_number(expected)
     return bool(left) and left == right
+
+def normalize_text(text: str) -> str:
+    """Normalize a short free-form answer without rewarding explanatory prose."""
+    visible, truncated = visible_answer(str(text or ""))
+    if truncated:
+        return ""
+    lines = [line.strip() for line in visible.splitlines() if line.strip()]
+    if not lines:
+        return ""
+    candidate = lines[-1].strip()
+    marker = re.search(r"(?:final\s+answer|answer)\s*[:=]\s*(.+)$", candidate, re.IGNORECASE)
+    if marker:
+        candidate = marker.group(1)
+    candidate = re.sub(r"^the\s+answer\s+is\s+", "", candidate, flags=re.IGNORECASE)
+    candidate = candidate.strip().strip("`'\"*_()[]{}")
+    candidate = re.sub(r"[.,;:!?]+$", "", candidate)
+    candidate = re.sub(r"[^\w\s.+-]", " ", candidate, flags=re.UNICODE)
+    return re.sub(r"\s+", " ", candidate).strip().casefold()
+
+
+def text_answers_equal(predicted: str, expected: str) -> bool:
+    """Exact normalized text match, with numeric equivalence for chart/QA answers."""
+    if numbers_equal(predicted, expected):
+        return True
+    left, right = normalize_text(predicted), normalize_text(expected)
+    return bool(left) and left == right
+
+
+def relaxed_numeric_equal(predicted: str, expected: str, tolerance: str = "0.05") -> bool:
+    """ChartQA-style relaxed numeric match using a five-percent relative tolerance."""
+    left, right = canonical_number(predicted), canonical_number(expected)
+    if not left or not right:
+        return False
+    try:
+        actual, target = Decimal(left), Decimal(right)
+        if target == 0:
+            return actual == target
+        return abs(actual - target) <= abs(target) * Decimal(tolerance)
+    except InvalidOperation:
+        return False
+
 
 
 # ---- Prompts and gold answers --------------------------------------------
@@ -281,6 +322,26 @@ def prepare_example(benchmark: str, row: dict[str, Any]) -> Example:
         prompt = ("Solve the math problem. Show enough work to reach an answer, then end with '#### ' followed by the final answer.\n\n"
                   + str(row["question"]))
         return Example(prompt, gold, "number")
+    if benchmark == "boolq":
+        answer = bool(row["answer"])
+        prompt = ("Answer the yes-or-no question using only A for yes or B for no.\n\n"
+                  "Passage: " + str(row["passage"]) + "\nQuestion: " + str(row["question"]) + "\nAnswer:")
+        return Example(prompt, "A" if answer else "B", "choice", options=2)
+    if benchmark.startswith("bbh_"):
+        task = benchmark.removeprefix("bbh_").replace("_", " ")
+        prompt = ("Solve this reasoning task. Give the final answer only, preserving any required ordering or formatting.\n\n"
+                  + str(row["input"]) + "\nFinal answer:")
+        return Example(prompt, str(row["target"]).strip(), "text", extra={"task": task})
+    if benchmark == "chartqa":
+        labels = row.get("label") or []
+        if isinstance(labels, str):
+            labels = [labels]
+        labels = [str(value).strip() for value in labels if str(value).strip()]
+        if not labels:
+            raise ValueError("ChartQA example has no accepted answer labels.")
+        prompt = ("Read the chart and answer the question. Be concise. For numeric answers, give the value and unit only.\n\n"
+                  + str(row["query"]) + "\nAnswer:")
+        return Example(prompt, labels[0], "text", extra={"accepted_answers": labels, "image": row["image"], "relaxed_numeric": True})
     raise ValueError("Unknown public benchmark: " + benchmark)
 
 

@@ -1170,6 +1170,17 @@ class EvaluationRequest(BaseModel):
     cost_limit: float = Field(default=0.5, ge=0, le=100)
     max_new_tokens: int | None = Field(default=None, ge=16, le=8192)
 
+
+class EvaluationSuiteRequest(BaseModel):
+    benchmarks: list[str] = Field(min_length=1, max_length=20)
+    model: str = Field(min_length=2, max_length=240)
+    runtime: str = "mlx"
+    adapter_path: str | None = None
+    endpoint: str | None = None
+    api_key: str | None = None
+    max_samples: int = Field(default=100, ge=1, le=5000)
+    max_new_tokens: int | None = Field(default=None, ge=16, le=8192)
+
 @app.get("/")
 def index() -> FileResponse:
     return FileResponse(ROOT / "index.html")
@@ -1982,7 +1993,11 @@ class AutoTrainRequest(BaseModel):
 
 @app.get("/api/benchmarks")
 def list_benchmarks() -> dict[str, Any]:
-    return {"benchmarks": [{"id": key, "name": spec["name"], "metric": spec["metric"], "dataset": spec["dataset"], "needs_docker": key.startswith("swebench_")} for key, spec in BENCHMARKS.items()]}
+    return {"benchmarks": [{
+        "id": key, "name": spec["name"], "metric": spec["metric"],
+        "dataset": spec["dataset"], "category": spec.get("category"),
+        "needs_docker": key.startswith("swebench_") or key == "humaneval",
+    } for key, spec in BENCHMARKS.items()]}
 
 
 def _save_autotrain(run_id: str) -> None:
@@ -2176,6 +2191,18 @@ def create_evaluation(body: EvaluationRequest) -> dict[str, Any]:
         _local_adapter(body.adapter_path, body.runtime)
     if body.runtime == "transformers" and body.benchmark.startswith("swebench_"):
         raise HTTPException(400, "SWE-bench runs need MLX, Ollama, or an OpenAI-compatible endpoint. The Transformers engine is not supported for agent runs yet.")
+    if not body.benchmark.startswith("swebench_"):
+        needs = deps.check("benchmark_datasets")
+        if not needs["ready"]:
+            return dependency_response("benchmark_datasets", needs)
+    if body.benchmark == "humaneval":
+        needs = deps.check("humaneval")
+        if not needs["ready"]:
+            return dependency_response("humaneval", needs)
+    if body.benchmark == "chartqa" and body.runtime == "mlx":
+        needs = deps.check("mlx_vision")
+        if not needs["ready"]:
+            return dependency_response("mlx_vision", needs)
     if body.benchmark.startswith("swebench_"):
         needs = deps.check("swebench")
         if not needs["ready"]:
@@ -2193,6 +2220,71 @@ def create_evaluation(body: EvaluationRequest) -> dict[str, Any]:
     request_data = {"id": eval_id, "benchmark": body.benchmark, "model": body.model, "runtime": body.runtime, "adapter_path": (str(_local_adapter(body.adapter_path, body.runtime)) if body.adapter_path else None) if body.runtime in {"mlx", "transformers"} else None, "endpoint": body.endpoint, "api_key": body.api_key, "max_samples": body.max_samples, "cost_limit": body.cost_limit, "max_new_tokens": body.max_new_tokens, "output": str(folder / "evaluation.json")}
     start_job(eval_id, [sys.executable, str(ROOT / "benchmark_eval.py")], input_data=json.dumps(request_data))
     return {"id": eval_id, "status": "queued"}
+
+@app.post("/api/evaluations/suite")
+def create_evaluation_suite(body: EvaluationSuiteRequest) -> Any:
+    """Queue a sequential multi-benchmark run, reusing one runtime/model adapter."""
+    benchmarks = list(dict.fromkeys(body.benchmarks))
+    if not benchmarks:
+        raise HTTPException(400, "Choose at least one benchmark.")
+    unknown = [key for key in benchmarks if key not in SUPPORTED_BENCHMARKS]
+    if unknown:
+        raise HTTPException(400, "Unknown benchmark: " + ", ".join(unknown) + ".")
+    if any(key.startswith("swebench_") for key in benchmarks):
+        raise HTTPException(400, "SWE-bench must be run on its own. It launches a separate coding agent and Docker grader.")
+
+    if body.runtime not in ENGINES:
+        raise HTTPException(400, "Choose one of: " + ", ".join(ENGINES) + ".")
+    if body.runtime in REMOTE_ENGINES:
+        if body.runtime == "openai_compatible" and not body.endpoint:
+            raise HTTPException(400, "Add an endpoint URL in connection settings first.")
+        try:
+            validate_endpoint(body.endpoint or DEFAULT_OLLAMA)
+        except ValueError as exc:
+            raise HTTPException(400, str(exc)) from exc
+    else:
+        _local_ready(body.runtime)
+        _local_adapter(body.adapter_path, body.runtime)
+
+    needs = deps.check("benchmark_datasets")
+    if not needs["ready"]:
+        return dependency_response("benchmark_datasets", needs)
+    if "humaneval" in benchmarks:
+        needs = deps.check("humaneval")
+        if not needs["ready"]:
+            return dependency_response("humaneval", needs)
+    if "chartqa" in benchmarks:
+        if body.runtime == "mlx":
+            needs = deps.check("mlx_vision")
+            if not needs["ready"]:
+                return dependency_response("mlx_vision", needs)
+
+    eval_id = uuid.uuid4().hex[:12]
+    folder = EVALUATIONS / eval_id
+    folder.mkdir(parents=True)
+    meta = {
+        "id": eval_id, "kind": "evaluation", "benchmark": "suite",
+        "benchmarks": benchmarks, "model": body.model, "runtime": body.runtime,
+        "adapter_path": body.adapter_path if body.runtime in {"mlx", "transformers"} else None,
+        "max_samples": body.max_samples, "max_new_tokens": body.max_new_tokens,
+        "status": "queued", "progress": 0, "step": 0,
+        "iterations": len(benchmarks), "created_at": now(), "logs": [],
+    }
+    (folder / "evaluation.json").write_text(json.dumps(meta, indent=2), encoding="utf-8")
+    with LOCK:
+        JOBS[eval_id] = meta
+    request_data = {
+        "id": eval_id, "benchmark": "suite", "benchmarks": benchmarks,
+        "model": body.model, "runtime": body.runtime,
+        "adapter_path": (str(_local_adapter(body.adapter_path, body.runtime)) if body.adapter_path else None)
+            if body.runtime in {"mlx", "transformers"} else None,
+        "endpoint": body.endpoint, "api_key": body.api_key,
+        "max_samples": body.max_samples, "max_new_tokens": body.max_new_tokens,
+        "output": str(folder / "evaluation.json"),
+    }
+    start_job(eval_id, [sys.executable, str(ROOT / "benchmark_eval.py")], input_data=json.dumps(request_data))
+    return {"id": eval_id, "status": "queued", "benchmarks": benchmarks}
+
 
 def _evaluation_record(eval_id: str) -> dict[str, Any]:
     path = EVALUATIONS / safe_id(eval_id) / "evaluation.json"
@@ -2221,6 +2313,8 @@ def compare_evaluations(a: str, b: str) -> dict[str, Any]:
     and McNemar's exact test says whether the difference is larger than noise.
     """
     first, second = _evaluation_record(a), _evaluation_record(b)
+    if first.get("benchmark") == "suite" or second.get("benchmark") == "suite":
+        raise HTTPException(400, "Paired comparison is available for individual benchmark runs. Compare each benchmark separately.")
     if first.get("benchmark") != second.get("benchmark"):
         raise HTTPException(400, "Compare two evaluations of the same benchmark.")
     if first.get("max_samples") != second.get("max_samples"):

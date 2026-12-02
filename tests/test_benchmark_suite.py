@@ -1,0 +1,119 @@
+"""Offline regression tests for Forge's expanded benchmark suite."""
+import importlib.util
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import patch
+
+ROOT = Path(__file__).resolve().parent.parent
+if str(ROOT) not in sys.path:
+    sys.path.insert(0, str(ROOT))
+
+
+def load(name):
+    spec = importlib.util.spec_from_file_location(name, ROOT / (name + ".py"))
+    module = importlib.util.module_from_spec(spec)
+    sys.modules[name] = module
+    spec.loader.exec_module(module)
+    return module
+
+
+class ExpandedScoringTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.scoring = load("bench_scoring")
+        cls.runner = load("benchmark_eval")
+
+    def test_boolq_maps_yes_no_to_choice_labels(self):
+        example = self.scoring.prepare_example("boolq", {
+            "passage": "Water freezes at zero degrees Celsius.",
+            "question": "Does water freeze at 0 C?",
+            "answer": True,
+        })
+        self.assertEqual(example.gold, "A")
+        self.assertTrue(self.runner.score_output(example, "A")["correct"])
+
+    def test_text_normalizer_ignores_terminal_punctuation(self):
+        self.assertEqual(self.scoring.normalize_text("The answer is A."), "a")
+        self.assertEqual(self.scoring.normalize_text("Final answer: 3.14."), "3.14")
+
+    def test_bbh_uses_normalized_final_text(self):
+        example = self.scoring.prepare_example("bbh_logical_deduction", {
+            "input": "A is before B. B is before C. Who is first?",
+            "target": "A",
+        })
+        self.assertEqual(example.answer_type, "text")
+        self.assertTrue(self.runner.score_output(example, "The answer is A.")["correct"])
+
+    def test_chartqa_accepts_five_percent_numeric_tolerance(self):
+        example = self.scoring.prepare_example("chartqa", {
+            "query": "What is the approximate value?",
+            "label": ["100"],
+            "image": object(),
+        })
+        self.assertTrue(self.runner.score_output(example, "105")["correct"])
+        self.assertFalse(self.runner.score_output(example, "106")["correct"])
+        self.assertEqual(example.extra["accepted_answers"], ["100"])
+
+    def test_suite_runs_selected_benchmarks_and_keeps_scores_separate(self):
+        rows = {
+            "boolq": [{
+                "passage": "A short passage.",
+                "question": "Is this a passage?",
+                "answer": True,
+            }],
+            "bbh_logical_deduction": [{
+                "input": "A is first.",
+                "target": "A",
+            }],
+        }
+
+        def fake_generate(messages, max_tokens, image=None):
+            prompt = messages[0]["content"]
+            return "A" if prompt.startswith("Answer the yes-or-no") else "The answer is A."
+
+        with tempfile.TemporaryDirectory() as temp, patch.object(
+            self.runner, "load_examples", side_effect=lambda benchmark, limit: rows[benchmark]
+        ):
+            result = self.runner.run_suite({
+                "benchmarks": ["boolq", "bbh_logical_deduction"],
+                "max_samples": 10,
+                "runtime": "ollama",
+                "model": "test-model",
+            }, Path(temp), generate=fake_generate)
+
+            self.assertEqual(result["completed"], 2)
+            self.assertEqual(result["failed"], 0)
+            self.assertEqual([row["score"] for row in result["benchmarks"]], [100.0, 100.0])
+            self.assertTrue((Path(temp) / "predictions" / "boolq.jsonl").exists())
+            self.assertTrue((Path(temp) / "predictions" / "bbh_logical_deduction.jsonl").exists())
+
+    def test_humaneval_extracts_python_fences(self):
+        fence = chr(96) * 3
+        output = fence + "python\n    return 7\n" + fence
+        code = self.runner._human_eval_code(output, "def f():\n")
+        self.assertEqual(code, "    return 7")
+
+    def test_humaneval_uses_restricted_docker_flags(self):
+        row = {
+            "prompt": "def f():\n",
+            "test": "def check(candidate):\n    assert candidate() == 7",
+            "entry_point": "f",
+        }
+        fake = SimpleNamespace(returncode=0, stdout="", stderr="")
+        with patch.object(self.runner.subprocess, "run", return_value=fake) as run:
+            passed, _ = self.runner._run_humaneval_test(row, "    return 7")
+        self.assertTrue(passed)
+        command = run.call_args.args[0]
+        self.assertIn("--network", command)
+        self.assertIn("none", command)
+        self.assertIn("--read-only", command)
+        self.assertIn("--cap-drop", command)
+        self.assertIn("--memory", command)
+        self.assertNotIn("shell", command)
+
+
+if __name__ == "__main__":
+    unittest.main()

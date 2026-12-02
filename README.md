@@ -200,3 +200,12 @@ This build is a web harness served on the same Mac that owns its files and MLX r
 ## Foundation mark
 
 `assets/foundation-mark.png` is cropped from the supplied Foundation logo image, preserving the provided symbol and transparent background.
+
+## Benchmark evaluation
+
+Forge's evaluation page supports individual runs and sequential suites. Suites reuse the selected runtime adapter, keep item-level predictions under each evaluation's `predictions/` directory, and report scores separately rather than combining unlike benchmark metrics.
+
+Coverage includes general knowledge and science (MMLU, MMLU-Pro, GPQA, ARC), mathematical reasoning (GSM8K), commonsense and reading comprehension (HellaSwag, Winogrande, BoolQ), structured reasoning (BBH logical deduction, temporal sequences, and word sorting), chart/image question answering (ChartQA), and code generation (HumanEval and SWE-bench).
+
+HumanEval runs generated Python only inside a Docker container with networking disabled, a read-only root filesystem, dropped Linux capabilities, and CPU, memory, and process limits. SWE-bench remains a separate agent-driven run. ChartQA needs a vision-capable model/runtime; model compatibility still determines whether a selected suite can cover both text and image tasks.
+

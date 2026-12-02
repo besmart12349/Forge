@@ -10,8 +10,27 @@ the current (prompt, image) order is tried first and the legacy
 import base64
 import os
 import tempfile
+import threading
 import urllib.request
 from pathlib import Path
+from typing import Any
+
+
+_VISION_LOCK = threading.RLock()
+_VISION_CACHE: dict[str, Any] = {"key": None, "model": None, "processor": None}
+
+
+def _load_vision_model(model_id: str, adapter_path: str | None):
+    """Keep one MLX-VLM model resident for a whole benchmark suite."""
+    from mlx_vlm import load
+
+    key = model_id + "|" + (adapter_path or "")
+    with _VISION_LOCK:
+        if _VISION_CACHE["key"] == key:
+            return _VISION_CACHE["model"], _VISION_CACHE["processor"]
+        model, processor = load(model_id, adapter_path=adapter_path)
+        _VISION_CACHE.update(key=key, model=model, processor=processor)
+        return model, processor
 
 
 def save_chat_image(image: str) -> tuple[Path, bool]:
@@ -49,11 +68,11 @@ def _discard(path: Path, temporary: bool) -> None:
 
 
 def mlx_vision_generate(model_id: str, adapter_path: str | None, messages: list[dict], image: str, max_tokens: int, temperature: float, top_p: float) -> str:
-    from mlx_vlm import apply_chat_template, generate, load
+    from mlx_vlm import apply_chat_template, generate
 
     path, temporary = save_chat_image(image)
     try:
-        model, processor = load(model_id, adapter_path=adapter_path)
+        model, processor = _load_vision_model(model_id, adapter_path)
         prompt = apply_chat_template(processor, model.config, messages, num_images=1)
         try:
             return generate(model, processor, prompt, str(path), max_tokens=max_tokens, temperature=temperature, verbose=False)
@@ -71,7 +90,7 @@ def mlx_vision_stream(model_id: str, adapter_path: str | None, messages: list[di
     stream_generate. Once any text has streamed, an error is raised instead of
     falling back, so the reply is never emitted twice.
     """
-    from mlx_vlm import apply_chat_template, load
+    from mlx_vlm import apply_chat_template
 
     path, temporary = save_chat_image(image)
     try:
@@ -82,7 +101,7 @@ def mlx_vision_stream(model_id: str, adapter_path: str | None, messages: list[di
         if stream_generate is None:
             yield mlx_vision_generate(model_id, adapter_path, messages, image, max_tokens, temperature, top_p)
             return
-        model, processor = load(model_id, adapter_path=adapter_path)
+        model, processor = _load_vision_model(model_id, adapter_path)
         prompt = apply_chat_template(processor, model.config, messages, num_images=1)
         for chunk in stream_generate(model, processor, prompt, str(path), max_tokens=max_tokens, temperature=temperature, verbose=False):
             text = getattr(chunk, "text", "") or ""
