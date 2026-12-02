@@ -81,7 +81,7 @@ def parse_choice(text: str, letters: str = "ABCD") -> ChoiceParse:
     explicit = [(pos, letter) for pos, letter in explicit if letter in valid]
     if explicit:
         return ChoiceParse(max(explicit, key=lambda item: item[0])[1], "explicit")
-    visible = re.sub(r"<\\|[^|]+\\|>", "", visible).strip()
+    visible = re.sub(r"<\|[^|]+\|>", "", visible).strip()
     valid = set(letters.upper())
     last_marker = None
     for match in _CHOICE_MARKER_RE.finditer(visible):

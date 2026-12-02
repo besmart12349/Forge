@@ -281,7 +281,6 @@ def run_qa_benchmark(request: dict, folder: Path, generate) -> dict:
         raise RuntimeError("The selected dataset split returned zero examples; no score was produced.")
     correct = errors = unparsed = truncated = consecutive = 0
     parsed = empty_outputs = 0
-    parsed = empty_outputs = 0
     latencies: list[float] = []
     subjects: dict[str, dict[str, int]] = {}
     first_error = None
