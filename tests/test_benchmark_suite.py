@@ -97,8 +97,8 @@ class ExpandedScoringTests(unittest.TestCase):
 
     def test_humaneval_runs_in_local_restricted_python(self):
         row = {
-            "prompt": "def f():\\n",
-            "test": "def check(candidate):\\n    assert candidate() == 7",
+            "prompt": "def f():\n",
+            "test": "def check(candidate):\n    assert candidate() == 7",
             "entry_point": "f",
         }
         passed, detail = self.runner._run_humaneval_test(row, "    return 7")
@@ -106,11 +106,11 @@ class ExpandedScoringTests(unittest.TestCase):
 
     def test_humaneval_blocks_unsafe_imports(self):
         row = {
-            "prompt": "def f():\\n",
-            "test": "def check(candidate):\\n    assert candidate() == 7",
+            "prompt": "def f():\n",
+            "test": "def check(candidate):\n    assert candidate() == 7",
             "entry_point": "f",
         }
-        passed, detail = self.runner._run_humaneval_test(row, "    import os\\n    return 7")
+        passed, detail = self.runner._run_humaneval_test(row, "    import os\n    return 7")
         self.assertFalse(passed)
         self.assertIn("not allowed", detail)
 

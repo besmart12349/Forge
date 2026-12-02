@@ -387,7 +387,7 @@ def _run_humaneval_test(row: dict, completion: str, timeout: int = 15) -> tuple[
         "locals", "vars", "getattr", "setattr", "delattr", "help", "dir",
     }
     try:
-        tree = ast.parse("def forge_candidate():\\n" + (completion or "    pass"))
+        tree = ast.parse("def forge_candidate():\n" + (completion or "    pass"))
         for node in ast.walk(tree):
             if isinstance(node, ast.Name) and (node.id.startswith("_") or node.id in blocked_names):
                 return False, "Rejected unsafe identifier: " + node.id
@@ -406,8 +406,8 @@ def _run_humaneval_test(row: dict, completion: str, timeout: int = 15) -> tuple[
         return False, "Generated code has a syntax error: " + str(exc)
 
     source = (
-        str(row["prompt"]) + completion + "\\n\\n" + str(row["test"])
-        + "\\ncheck(" + str(row["entry_point"]) + ")\\n"
+        str(row["prompt"]) + completion + "\n\n" + str(row["test"])
+        + "\ncheck(" + str(row["entry_point"]) + ")\n"
     )
     runner = r"""
 import builtins, importlib, sys
