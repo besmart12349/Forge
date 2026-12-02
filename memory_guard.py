@@ -123,7 +123,12 @@ def apply_local_training_profile(argv: list[str], total_memory_bytes: int) -> tu
         profile["micro_batch_size"] = 1
 
     if is_text:
-        context_ceiling = 512 if total_gib <= 16 else 1024 if total_gib <= 24 else 2048 if total_gib <= 32 else 4096
+        if is_cpt:
+            # CPT retains activations and computes a large vocabulary projection.
+            # Use a stricter context ceiling than ordinary LoRA/SFT on the same Mac.
+            context_ceiling = 256 if total_gib <= 16 else 512 if total_gib <= 24 else 1024 if total_gib <= 32 else 2048
+        else:
+            context_ceiling = 512 if total_gib <= 16 else 1024 if total_gib <= 24 else 2048 if total_gib <= 32 else 4096
         current = None
         for index, item in enumerate(args):
             if item == "--max-seq-length" and index + 1 < len(args):
@@ -203,9 +208,10 @@ class MemoryGuard:
             self._last_cache = cache_limit
 
         level = pressure_level(vm.available, self.reserve_bytes)
-        if level != self._last_pressure and level != "normal":
-            # Return cached (inactive) buffers before they compete with the OS
-            # for the reserved headroom.
+        # On high/critical pressure, proactively return inactive MLX buffers.
+        # Do not wait for a pressure-level transition: other apps can consume
+        # memory while Forge remains at the same pressure level.
+        if level in {"high", "critical"} and cache > 0:
             mx.clear_cache()
             cache = max(0, int(mx.get_cache_memory()))
         self._last_pressure = level
@@ -279,6 +285,14 @@ def main(argv: list[str] | None = None) -> int:
     except ValueError:
         interval = 2.0
 
+    # CPT starts with the smallest safe logits chunk for the installed RAM.
+    # The watcher can lower/raise it dynamically as system headroom changes.
+    if profile.get("target") == "cpt":
+        total_gib = total_memory / GIB
+        initial_chunk = 8 if total_gib <= 24 else 16 if total_gib <= 32 else 32
+        os.environ["FORGE_CPT_LOSS_CHUNK"] = str(initial_chunk)
+        profile["initial_cpt_loss_chunk_tokens"] = initial_chunk
+        print("FORGE_MEMORY_PROFILE " + __import__("json").dumps(profile, separators=(",", ":")), flush=True)
     guard = MemoryGuard(reserve_bytes=reserve, interval=interval)
     if not guard.start():
         raise RuntimeError("Forge could not activate its MLX RAM governor. Training was stopped rather than running without the 4 GB system-memory reserve.")

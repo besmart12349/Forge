@@ -63,6 +63,18 @@ class LocalTrainingProfileTests(unittest.TestCase):
         self.assertIn("--grad-checkpoint", args)
         self.assertEqual(profile["max_seq_length"], 1024)
 
+    def test_cpt_24_gib_gets_more_conservative_512_context(self):
+        argv = ["cpt_train.py", "--batch-size", "1", "--max-seq-length", "4096"]
+        args, profile = apply_local_training_profile(argv, 24 * GIB)
+        self.assertEqual(args[args.index("--max-seq-length") + 1], "512")
+        self.assertTrue(profile["gradient_checkpointing"])
+        self.assertEqual(profile["target"], "cpt")
+
+    def test_cpt_16_gib_gets_256_context(self):
+        argv = ["cpt_train.py", "--max-seq-length", "2048"]
+        args, _ = apply_local_training_profile(argv, 16 * GIB)
+        self.assertEqual(args[args.index("--max-seq-length") + 1], "256")
+
     def test_vision_training_does_not_receive_unsupported_flags(self):
         argv = ["-m", "mlx_vlm.train", "--batch-size", "4"]
         args, _ = apply_local_training_profile(argv, 24 * GIB)
