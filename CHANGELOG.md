@@ -1,3 +1,11 @@
+## Reasoning preservation and effort controls (unreleased)
+
+- Added dataset recognition for inline think spans, assistant reasoning fields, and analysis/reasoning channels.
+- Added reasoning-aware SFT validation and bounded Preserve/Low/Medium/High/Ultra training-data emphasis. Rebalancing is deterministic, train-split-only, capped per source example, and recorded in run metadata. Analysis-only examples are not oversampled; reasoning examples must also contain a final assistant answer.
+- Structured reasoning in prompt/completion and Q+A rows is promoted into assistant messages in run-specific copies; the uploaded dataset remains unchanged. Remote Transformers training refuses to silently fall back when a model template cannot render structured reasoning.
+- Added Auto/Low/Medium/High/Ultra inference effort. Model chat templates receive only declared `reasoning_effort` or `enable_thinking` controls; unsupported templates retain defaults. OpenAI-compatible endpoints receive the optional effort field; generic Ollama runs retain model defaults.
+- Added regression tests for reasoning detection, train-only emphasis, structured-row normalization, and template-aware effort fallbacks.
+
 ## Experimental Forge Ternary export (unreleased)
 
 - Added a Forge Ternary export option after local adapter fusion. It stores eligible matrix weights as four packed 2-bit ternary codes per byte plus FP16 per-group scales.

@@ -232,16 +232,38 @@ class ServerTests(unittest.TestCase):
 
     def test_reasoning_training_validation(self):
         v = self.server.validate_reasoning_training
-        self.assertIsNone(v("chat", {"think_rows": 5, "think_blocks": 5}))
-        self.assertIsNotNone(v("text", {"think_rows": 5, "think_blocks": 5}))
-        self.assertIsNotNone(v("chat", {"think_rows": 0, "think_blocks": 0}))
-        self.assertIsNotNone(v(None, {"think_rows": 5, "think_blocks": 5}))
+        self.assertIsNone(v("chat", {"think_rows": 5, "think_blocks": 5, "reasoning_rows": 5, "reasoning_answer_rows": 5}))
+        self.assertIsNone(v("chat", {"reasoning_rows": 5, "reasoning_blocks": 5, "reasoning_answer_rows": 5}))
+        self.assertIsNone(v("completion", {"reasoning_rows": 2, "reasoning_blocks": 2, "reasoning_answer_rows": 2}))
+        self.assertIsNone(v("qa", {"reasoning_rows": 2, "reasoning_blocks": 2, "reasoning_answer_rows": 2}))
+        self.assertIsNotNone(v("text", {"think_rows": 5, "think_blocks": 5, "reasoning_rows": 5, "reasoning_answer_rows": 5}))
+        self.assertIsNotNone(v("chat", {"think_rows": 0, "think_blocks": 0, "reasoning_rows": 0, "reasoning_answer_rows": 0}))
+        self.assertIsNotNone(v(None, {"think_rows": 5, "think_blocks": 5, "reasoning_rows": 5, "reasoning_answer_rows": 5}))
+        self.assertIsNotNone(v("chat", {"reasoning_rows": 2, "think_rows": 1, "unclosed_think": 1}))
 
-    def test_train_request_reasoning_field(self):
+    def test_structured_reasoning_rows_validate(self):
+        rows = [{"messages": [
+            {"role": "assistant", "channel": "analysis", "content": "Check both cases."},
+            {"role": "assistant", "channel": "final", "content": "The result is 8."},
+        ]}]
+        kind, _ = self.server.validate_rows(rows)
+        self.assertEqual(kind, "chat")
+        stats = self.server.think_stats(rows)
+        self.assertEqual(stats["reasoning_rows"], 1)
+        self.assertEqual(stats["think_rows"], 0)
+
+    def test_train_and_chat_reasoning_controls(self):
         default = self.server.TrainRequest(model="ml", dataset_id="abc123")
         self.assertFalse(default.reasoning_training)
-        req = self.server.TrainRequest(model="ml", dataset_id="abc123", reasoning_training=True)
+        self.assertEqual(default.reasoning_emphasis, "preserve")
+        req = self.server.TrainRequest(model="ml", dataset_id="abc123",
+                                       reasoning_training=True, reasoning_emphasis="ultra")
         self.assertTrue(req.reasoning_training)
+        self.assertEqual(req.reasoning_emphasis, "ultra")
+        chat = self.server.ChatRequest(model="ml", message="Solve this.", reasoning_effort="high")
+        self.assertEqual(chat.reasoning_effort, "high")
+        with self.assertRaises(Exception):
+            self.server.ChatRequest(model="ml", message="Solve this.", reasoning_effort="maximum")
 
 
 

@@ -16,6 +16,10 @@ from benchmark_eval import BENCHMARKS, SUPPORTED_BENCHMARKS
 import deps
 from engines import DEFAULT_OLLAMA, ENGINES, REMOTE_ENGINES, THINK_RE, EngineError, remote_engine, split_thinking, test_connection, transformers_status, validate_endpoint
 from param_count import count_model_parameters, count_summary
+from reasoning import (
+    REASONING_EMPHASIS, REASONING_EFFORTS, apply_reasoning_emphasis,
+    normalize_structured_reasoning_rows, reasoning_stats,
+)
 
 ROOT = Path(__file__).resolve().parent
 DATA = Path(os.environ["FORGE_DATA_DIR"]).expanduser() if os.environ.get("FORGE_DATA_DIR") else ROOT / "forge-data"  # tests point this at a temp folder
@@ -223,28 +227,8 @@ def vision_stats(rows: list[dict[str, Any]]) -> dict[str, int]:
 
 
 def think_stats(rows: list[dict[str, Any]]) -> dict[str, int]:
-    """Count <think> usage in a dataset: rows and blocks, plus unclosed blocks.
-
-    Assistant turns in chat rows and completions in prompt/completion rows
-    are scanned. Think tags are never stripped or rewritten by Forge: they
-    are ordinary assistant text that the model is trained to emit.
-    """
-    rows_with = blocks = unclosed = 0
-    for row in rows:
-        texts: list[str] = []
-        if isinstance(row.get("messages"), list):
-            texts = [message_text(m) for m in row["messages"] if isinstance(m, dict) and m.get("role") == "assistant"]
-        elif isinstance(row.get("completion"), str):
-            texts = [row["completion"]]
-        combined = "\n".join(texts)
-        found = len(THINK_RE.findall(combined))
-        open_count = combined.count(THINK_OPEN) + combined.count(THINKING_OPEN)
-        if open_count:
-            rows_with += 1
-            blocks += found
-        if open_count > found:
-            unclosed += open_count - found
-    return {"think_rows": rows_with, "think_blocks": blocks, "unclosed_think": unclosed}
+    """Count legacy think tags and structured reasoning metadata without mutating rows."""
+    return reasoning_stats(rows)
 
 
 def validate_rows(rows: list[dict[str, Any]]) -> tuple[str, list[str]]:
@@ -262,6 +246,14 @@ def validate_rows(rows: list[dict[str, Any]]) -> tuple[str, list[str]]:
                 if not isinstance(m, dict) or not m.get("role"):
                     raise ValueError("Example " + str(i) + ": messages need role and content")
                 content = m.get("content")
+                reasoning_values = [m.get(key) for key in ("reasoning_content", "analysis", "reasoning", "thinking")]
+                if any(value is not None and not isinstance(value, str) for value in reasoning_values):
+                    raise ValueError("Example " + str(i) + ": reasoning_content, analysis, reasoning, and thinking fields must be strings")
+                channel = m.get("channel")
+                if channel is not None and not isinstance(channel, str):
+                    raise ValueError("Example " + str(i) + ": message channel must be a string")
+                has_reasoning_field = any(isinstance(value, str) and value.strip() for value in reasoning_values)
+                analysis_channel = str(channel or "").lower() in {"analysis", "reasoning", "thinking", "thought"}
                 if isinstance(content, str):
                     pass
                 elif isinstance(content, list) and content and all(isinstance(b, dict) for b in content):
@@ -276,8 +268,10 @@ def validate_rows(rows: list[dict[str, Any]]) -> tuple[str, list[str]]:
                             raise ValueError("Example " + str(i) + ": image blocks need a string image path or URL")
                         elif block.get("type") not in {"text", "image_url", "image"}:
                             raise ValueError("Example " + str(i) + ": unknown content block type " + str(block.get("type")))
+                elif m.get("role") == "assistant" and (has_reasoning_field or analysis_channel):
+                    pass
                 else:
-                    raise ValueError("Example " + str(i) + ": messages need string content or a list of text/image blocks")
+                    raise ValueError("Example " + str(i) + ": messages need string content, text/image blocks, or an assistant reasoning field")
                 if m.get("role") == "assistant" and isinstance(content, list):
                     raise ValueError("Example " + str(i) + ": assistant turns must be plain text in Forge vision datasets; images belong in user turns")
             for m in messages:
@@ -358,12 +352,13 @@ def dataset_format_for(dataset_dir: Path) -> str | None:
 def think_stats_for(dataset_dir: Path) -> dict[str, int]:
     """Return think stats for a stored dataset, or zeros if it cannot be read."""
     train_file = dataset_dir / "train.jsonl"
+    zeros = {"think_rows": 0, "think_blocks": 0, "unclosed_think": 0, "reasoning_rows": 0, "reasoning_blocks": 0, "reasoning_answer_rows": 0}
     if not train_file.exists():
-        return {"think_rows": 0, "think_blocks": 0, "unclosed_think": 0}
+        return zeros
     try:
         rows = [json.loads(line) for line in train_file.read_text(encoding="utf-8").split("\n") if line.strip()]
     except Exception:
-        return {"think_rows": 0, "think_blocks": 0, "unclosed_think": 0}
+        return zeros
     return think_stats(rows)
 
 
@@ -493,20 +488,15 @@ def prepare_vision_data(rows: list[dict[str, Any]], dataset_dir: Path, out_dir: 
 
 
 def validate_reasoning_training(dataset_format: str | None, stats: dict[str, int]) -> str | None:
-    """Validate a reasoning-training run. Returns an error string, or None if ok.
-
-    Reasoning training is SFT on chat data whose assistant turns contain
-    <think> blocks. mlx-lm needs no special flag for this: the think block
-    is part of the assistant response, so it gets loss like the rest of the
-    answer, and the trained model learns to emit <think>...</think> before
-    answering. It is rejected for CPT (raw text, no assistant turns) and
-    for datasets with no think rows at all, because that would just be
-    ordinary SFT under a reasoning label.
-    """
-    if dataset_format != "chat":
-        return "Reasoning training needs a chat dataset (messages with assistant turns). CPT text and prompt/completion data cannot carry <think> rows."
-    if stats.get("think_rows", 0) == 0:
-        return "Reasoning training needs a dataset with <think> rows. Upload chat data whose assistant turns contain <think>...</think> blocks first."
+    """Require explicit reasoning examples for reasoning-focused SFT."""
+    if dataset_format not in {"chat", "completion", "qa"}:
+        return "Reasoning-aware SFT needs chat, prompt/completion, or Q+A data with assistant reasoning. CPT does not preserve assistant-turn boundaries."
+    if stats.get("reasoning_rows", stats.get("think_rows", 0)) == 0:
+        return "Reasoning-aware SFT needs examples with <think>...</think>, reasoning_content, or an assistant analysis channel."
+    if stats.get("reasoning_answer_rows", 0) == 0:
+        return "Reasoning examples must include a final assistant answer as well as the reasoning trace. Analysis-only examples are not sufficient."
+    if stats.get("unclosed_think", 0):
+        return "Reasoning data contains unclosed <think> blocks. Close every reasoning block before training."
     return None
 
 
@@ -537,15 +527,29 @@ def row_to_cpt_text(row: dict[str, Any], row_index: int = 1) -> str:
             if not isinstance(message, dict):
                 continue
             content = message_text(message).strip()
-            if not content:
-                continue
             role = str(message.get("role") or "user").strip().capitalize()
-            parts.append(f"{role}: {content}")
+            channel = str(message.get("channel") or "").strip().lower()
+            reasoning_parts = [
+                str(message.get(key)).strip()
+                for key in ("reasoning_content", "analysis", "reasoning", "thinking")
+                if isinstance(message.get(key), str) and str(message.get(key)).strip()
+            ]
+            channel_is_reasoning = channel in {"analysis", "reasoning", "thinking", "thought"}
+            if channel_is_reasoning and content:
+                parts.append(f"{role} reasoning: {content}")
+            else:
+                if content:
+                    parts.append(f"{role}: {content}")
+            parts.extend(f"{role} reasoning: {part}" for part in reasoning_parts if part not in content)
         if parts:
             return "\n\n".join(parts)
         raise ValueError(f"CPT example {row_index}: text must not be empty.")
     if isinstance(row.get("prompt"), str) and isinstance(row.get("completion"), str):
         parts = [p.strip() for p in (row["prompt"], row["completion"]) if p.strip()]
+        for key in ("reasoning_content", "analysis", "reasoning", "thinking"):
+            value = row.get(key)
+            if isinstance(value, str) and value.strip() and value.strip() not in parts:
+                parts.insert(max(1, len(parts) - 1), "Reasoning: " + value.strip())
         if parts:
             return "\n\n".join(parts)
         raise ValueError(f"CPT example {row_index}: text must not be empty.")
@@ -553,6 +557,10 @@ def row_to_cpt_text(row: dict[str, Any], row_index: int = 1) -> str:
         parts = []
         if row["user"].strip():
             parts.append(f"User: {row['user'].strip()}")
+        for key in ("reasoning_content", "analysis", "reasoning", "thinking"):
+            value = row.get(key)
+            if isinstance(value, str) and value.strip():
+                parts.append("Assistant reasoning: " + value.strip())
         if row["assistant"].strip():
             parts.append(f"Assistant: {row['assistant'].strip()}")
         if parts:
@@ -1039,43 +1047,106 @@ def dataset_example_count(folder: Path) -> int:
 
 
 def plan_training_data(body: "TrainRequest", dataset_dirs: list[Path], is_vision: bool) -> dict[str, Any]:
-    """Compute the train and validation examples for a run, without writing files.
+    """Plan train/validation rows, preserving reasoning and rebalancing only SFT train data.
 
-    Validation splits are taken BEFORE CPT chunking. Chunking first would put
-    pieces of one document on both sides of the split, so the validation loss
-    would measure memorised text rather than generalisation.
-    Raises ValueError with a user-facing message.
+    Split validation first, then apply bounded reasoning emphasis only to the
+    training side. Structured top-level reasoning fields in prompt/completion
+    and QA rows are moved into assistant messages in run-specific copies so
+    the model's chat template can render them.
     """
     fraction, seed = body.validation_fraction, body.seed
     max_seq = body.max_seq_length or (CPT_CONTEXT_WINDOW_DEFAULT if body.training_mode == "cpt" else CONTEXT_WINDOW_DEFAULT)
+    empty_emphasis = {
+        "reasoning_source_rows": 0, "reasoning_added_rows": 0,
+        "reasoning_train_rows": 0, "reasoning_train_examples": 0,
+        "reasoning_train_percent": 0.0,
+    }
+
+    def finish_sft(train_items: list[Any], valid_items: list[Any] | None, train_count: int | None) -> dict[str, Any]:
+        balanced, emphasis_stats = apply_reasoning_emphasis(train_items, body.reasoning_emphasis, seed)
+        normalized, normalized_count = normalize_structured_reasoning_rows(balanced)
+        return {
+            "train": normalized,
+            "valid": valid_items,
+            "train_count": train_count if normalized_count == 0 and not emphasis_stats["reasoning_added_rows"] else (len(normalized) if valid_items is None else None),
+            "force_materialize": normalized_count > 0,
+            **emphasis_stats,
+        }
+
     if body.training_mode == "cpt":
         sources: list[dict[str, Any]] = []
         for folder in dataset_dirs:
             sources += read_dataset_rows(folder)
         if fraction > 0:
             source_train, source_valid = split_rows(sources, fraction, seed)
-            return {"train": chunk_cpt_rows(source_train, max_seq), "valid": chunk_cpt_rows(source_valid, max_seq), "train_count": None}
+            return {
+                "train": chunk_cpt_rows(source_train, max_seq),
+                "valid": chunk_cpt_rows(source_valid, max_seq),
+                "train_count": None,
+                "force_materialize": False,
+                **empty_emphasis,
+            }
         chunks = chunk_cpt_rows(sources, max_seq)
-        return {"train": chunks, "valid": None, "train_count": len(chunks)}
+        return {
+            "train": chunks, "valid": None, "train_count": len(chunks),
+            "force_materialize": False, **empty_emphasis,
+        }
+
     if is_vision:
         pairs: list[tuple[dict[str, Any], Path]] = []
         for folder in dataset_dirs:
             pairs += [(row, folder) for row in read_dataset_rows(folder)]
         if fraction > 0:
             train_pairs, valid_pairs = split_rows(pairs, fraction, seed)
-            return {"train": train_pairs, "valid": valid_pairs, "train_count": None}
-        return {"train": pairs, "valid": None, "train_count": len(pairs)}
-    if len(dataset_dirs) == 1 and fraction == 0:
-        # Plain single-dataset SFT streams from the shared folder; only count it here.
-        return {"train": None, "valid": None, "train_count": dataset_example_count(dataset_dirs[0])}
+            return finish_sft(train_pairs, valid_pairs, None)
+        return finish_sft(pairs, None, len(pairs))
+
+    if len(dataset_dirs) == 1 and fraction == 0 and body.reasoning_emphasis == "preserve":
+        # Plain single-dataset SFT streams directly unless a completion/QA row
+        # carries side-channel reasoning that needs a run-specific chat rewrite.
+        stats = think_stats_for(dataset_dirs[0])
+        source_format = dataset_format_for(dataset_dirs[0])
+        if source_format not in {"completion", "qa"} or stats["reasoning_rows"] == 0:
+            examples = dataset_example_count(dataset_dirs[0])
+            return {
+                "train": None, "valid": None, "train_count": examples,
+                "force_materialize": False,
+                "reasoning_source_rows": stats["reasoning_rows"],
+                "reasoning_added_rows": 0,
+                "reasoning_train_rows": stats["reasoning_rows"],
+                "reasoning_train_examples": examples,
+                "reasoning_train_percent": round(100 * stats["reasoning_rows"] / max(1, examples), 2),
+            }
+        source_rows = read_dataset_rows(dataset_dirs[0])
+        normalized, normalized_count = normalize_structured_reasoning_rows(source_rows)
+        if normalized_count:
+            return {
+                "train": normalized, "valid": None, "train_count": len(normalized),
+                "force_materialize": True,
+                "reasoning_source_rows": stats["reasoning_rows"],
+                "reasoning_added_rows": 0,
+                "reasoning_train_rows": stats["reasoning_rows"],
+                "reasoning_train_examples": len(normalized),
+                "reasoning_train_percent": round(100 * stats["reasoning_rows"] / max(1, len(normalized)), 2),
+            }
+        examples = dataset_example_count(dataset_dirs[0])
+        return {
+            "train": None, "valid": None, "train_count": examples,
+            "force_materialize": False,
+            "reasoning_source_rows": stats["reasoning_rows"],
+            "reasoning_added_rows": 0,
+            "reasoning_train_rows": stats["reasoning_rows"],
+            "reasoning_train_examples": examples,
+            "reasoning_train_percent": round(100 * stats["reasoning_rows"] / max(1, examples), 2),
+        }
+
     rows: list[dict[str, Any]] = []
     for folder in dataset_dirs:
         rows += read_dataset_rows(folder)
     if fraction > 0:
         train_rows, valid_rows = split_rows(rows, fraction, seed)
-        return {"train": train_rows, "valid": valid_rows, "train_count": None}
-    return {"train": rows, "valid": None, "train_count": len(rows)}
-
+        return finish_sft(train_rows, valid_rows, None)
+    return finish_sft(rows, None, len(rows))
 
 def dependency_response(feature: str, needs: dict[str, Any]) -> JSONResponse:
     labels = ", ".join(item["label"] for item in needs.get("missing", [])) or "required tools"
@@ -1100,8 +1171,16 @@ class TrainRequest(BaseModel):
     fine_tune_type: str = "lora"
     training_mode: str = "sft"
     reasoning_training: bool = False
+    reasoning_emphasis: str = "preserve"
     max_seq_length: int | None = Field(default=None)
     save_every: int | None = Field(default=None, ge=1, le=100000)
+
+    @field_validator("reasoning_emphasis")
+    @classmethod
+    def check_reasoning_emphasis(cls, value: str) -> str:
+        if value not in REASONING_EMPHASIS:
+            raise ValueError("reasoning_emphasis must be one of: " + ", ".join(REASONING_EMPHASIS))
+        return value
 
     @field_validator("max_seq_length")
     @classmethod
@@ -1136,6 +1215,14 @@ class ChatRequest(BaseModel):
     temperature: float = Field(default=0.7, ge=0, le=2)
     top_p: float = Field(default=0.9, gt=0, le=1)
     repetition_penalty: float = Field(default=1.0, ge=1, le=2)
+    reasoning_effort: str = "auto"
+
+    @field_validator("reasoning_effort")
+    @classmethod
+    def check_reasoning_effort(cls, value: str) -> str:
+        if value not in REASONING_EFFORTS:
+            raise ValueError("reasoning_effort must be one of: " + ", ".join(REASONING_EFFORTS))
+        return value
 
 class ExportRequest(BaseModel):
     model: str = Field(min_length=2, max_length=240)
@@ -1614,7 +1701,7 @@ def write_validated_rows(rows_iter, out_path: Path) -> tuple[int, str, list[str]
     kind: str | None = None
     fields: list[str] = []
     count = 0
-    think = {"think_rows": 0, "think_blocks": 0, "unclosed_think": 0}
+    think = {"think_rows": 0, "think_blocks": 0, "unclosed_think": 0, "reasoning_rows": 0, "reasoning_blocks": 0, "reasoning_answer_rows": 0}
     vision = {"vision_rows": 0, "image_refs": 0, "url_images": 0, "local_images": 0}
     with out_path.open("w", encoding="utf-8") as out:
         for row in rows_iter:
@@ -1771,7 +1858,8 @@ async def upload_dataset(file: UploadFile = File(...)) -> dict[str, Any]:
             raise HTTPException(507, "Could not store the dataset (disk full?): " + str(exc)) from exc
         record = {"id": dataset_id, "name": filename, "examples": count, "format": kind, "fields": fields, "bytes": size, "created_at": now(),
                   "think_rows": stats["think_rows"], "think_blocks": stats["think_blocks"],
-                  "vision_rows": vstats["vision_rows"], "image_refs": vstats["image_refs"]}
+                  "reasoning_rows": stats["reasoning_rows"], "reasoning_blocks": stats["reasoning_blocks"],
+                  "reasoning_answer_rows": stats["reasoning_answer_rows"], "vision_rows": vstats["vision_rows"], "image_refs": vstats["image_refs"]}
         (folder / "dataset.json").write_text(json.dumps(record, indent=2), encoding="utf-8")
         return record
     finally:
@@ -1812,16 +1900,26 @@ def train(body: TrainRequest) -> dict[str, Any]:
     controls_error = validate_training_controls(body.num_layers, body.validation_fraction, body.compute_target)
     if controls_error:
         raise HTTPException(400, controls_error)
-    think = {"think_rows": 0, "think_blocks": 0, "unclosed_think": 0}
+    think = {"think_rows": 0, "think_blocks": 0, "unclosed_think": 0, "reasoning_rows": 0, "reasoning_blocks": 0, "reasoning_answer_rows": 0}
     for d in dataset_dirs:
         stats = think_stats_for(d)
-        think["think_rows"] += stats["think_rows"]
-        think["think_blocks"] += stats["think_blocks"]
-        think["unclosed_think"] += stats["unclosed_think"]
+        for key in think:
+            think[key] += stats[key]
     if body.reasoning_training:
+        if body.training_mode == "cpt":
+            raise HTTPException(400, "Reasoning-aware training uses SFT so assistant reasoning and final-answer roles stay distinct. CPT trains raw text without role masking.")
         reasoning_error = validate_reasoning_training(combined_format, think)
         if reasoning_error:
             raise HTTPException(400, reasoning_error)
+    if body.reasoning_emphasis != "preserve":
+        if body.training_mode == "cpt":
+            raise HTTPException(400, "Low/Medium/High/Ultra reasoning emphasis is an SFT-only control. Use SFT to preserve assistant reasoning structure; CPT trains raw text without role masking.")
+        if think["reasoning_rows"] == 0:
+            raise HTTPException(400, "Reasoning emphasis requires <think> spans, reasoning_content fields, or assistant analysis-channel examples in the selected dataset.")
+        if think["reasoning_answer_rows"] == 0:
+            raise HTTPException(400, "Reasoning examples must include final assistant answers as well as reasoning traces. Analysis-only examples cannot be emphasized.")
+        if think["unclosed_think"]:
+            raise HTTPException(400, "Reasoning data contains unclosed <think> blocks. Close every reasoning block before training.")
     vstats = {"vision_rows": 0, "image_refs": 0, "url_images": 0, "local_images": 0}
     for d in dataset_dirs:
         stats = vision_stats_for(d)
@@ -1897,7 +1995,7 @@ def train(body: TrainRequest) -> dict[str, Any]:
         plan = plan_training_data(body, dataset_dirs, is_vision)
     except ValueError as exc:
         raise HTTPException(400, str(exc)) from exc
-    needs_run_data = is_vision or body.training_mode == "cpt" or multi or body.validation_fraction > 0
+    needs_run_data = is_vision or body.training_mode == "cpt" or multi or body.validation_fraction > 0 or body.reasoning_emphasis != "preserve" or plan.get("force_materialize", False)
     data_dir = dataset_dir
     run_dir.mkdir(parents=True)
     try:
@@ -1976,7 +2074,7 @@ def train(body: TrainRequest) -> dict[str, Any]:
             command += ["--resume-adapter-file", str(resume_file)]
     effective_num_layers = body.num_layers if body.num_layers is not None else (-1 if body.fine_tune_type == "full" else None)
     effective_grad_checkpoint = body.grad_checkpoint or body.training_mode == "cpt"
-    meta = {"id": run_id, "model": body.model, "dataset_id": dataset_id, "dataset_ids": dataset_ids, "dataset_formats": known_formats, "cpt_converted_to_text": body.training_mode == "cpt", "iterations": body.iterations, "learning_rate": body.learning_rate, "batch_size": CPT_BATCH_SIZE if body.training_mode == "cpt" else body.batch_size, "fine_tune_type": body.fine_tune_type, "training_mode": body.training_mode, "reasoning_training": body.reasoning_training, "think_rows": think["think_rows"], "think_blocks": think["think_blocks"], "vision_rows": vstats["vision_rows"], "image_refs": vstats["image_refs"], "max_seq_length": body.max_seq_length or (CPT_CONTEXT_WINDOW_DEFAULT if body.training_mode == "cpt" else None), "save_every": body.save_every, "steps_per_report": body.steps_per_report, "seed": body.seed, "num_layers": effective_num_layers, "grad_checkpoint": effective_grad_checkpoint, "validation_fraction": body.validation_fraction, "steps_per_eval": body.steps_per_eval, "train_examples": train_examples, "valid_examples": valid_examples, "adapter_path": str(adapter_dir), "compute_target": body.compute_target, "status": "queued", "base_parameters": None, "adapter_parameters": None, "total_parameters": None, "parameter_count_source": None, "parameter_count_error": None, "created_at": now()}
+    meta = {"id": run_id, "model": body.model, "dataset_id": dataset_id, "dataset_ids": dataset_ids, "dataset_formats": known_formats, "cpt_converted_to_text": body.training_mode == "cpt", "iterations": body.iterations, "learning_rate": body.learning_rate, "batch_size": CPT_BATCH_SIZE if body.training_mode == "cpt" else body.batch_size, "fine_tune_type": body.fine_tune_type, "training_mode": body.training_mode, "reasoning_training": body.reasoning_training, "reasoning_emphasis": body.reasoning_emphasis, "think_rows": think["think_rows"], "think_blocks": think["think_blocks"], "reasoning_rows": think["reasoning_rows"], "reasoning_blocks": think["reasoning_blocks"], "reasoning_answer_rows": think["reasoning_answer_rows"], "reasoning_added_rows": plan.get("reasoning_added_rows", 0), "reasoning_train_percent": plan.get("reasoning_train_percent", 0.0), "vision_rows": vstats["vision_rows"], "image_refs": vstats["image_refs"], "max_seq_length": body.max_seq_length or (CPT_CONTEXT_WINDOW_DEFAULT if body.training_mode == "cpt" else None), "save_every": body.save_every, "steps_per_report": body.steps_per_report, "seed": body.seed, "num_layers": effective_num_layers, "grad_checkpoint": effective_grad_checkpoint, "validation_fraction": body.validation_fraction, "steps_per_eval": body.steps_per_eval, "train_examples": train_examples, "valid_examples": valid_examples, "adapter_path": str(adapter_dir), "compute_target": body.compute_target, "status": "queued", "base_parameters": None, "adapter_parameters": None, "total_parameters": None, "parameter_count_source": None, "parameter_count_error": None, "created_at": now()}
     (run_dir / "run.json").write_text(json.dumps(meta, indent=2), encoding="utf-8")
     with LOCK:
         JOBS[run_id] = {**meta, "kind": "training", "status": "queued", "progress": 0, "step": 0, "loss": None, "logs": []}
@@ -2507,7 +2605,7 @@ def chat(body: ChatRequest) -> dict[str, Any]:
         messages = ([{"role": "system", "content": body.system}] if body.system else []) + [{"role": "user", "content": body.message}]
         try:
             engine = remote_engine(body.runtime, body.endpoint, body.model, body.api_key)
-            text = engine.generate(messages, max_tokens=body.max_tokens, temperature=body.temperature, top_p=body.top_p, repetition_penalty=body.repetition_penalty, image=body.image)
+            text = engine.generate(messages, max_tokens=body.max_tokens, temperature=body.temperature, top_p=body.top_p, repetition_penalty=body.repetition_penalty, image=body.image, reasoning_effort=body.reasoning_effort)
         except ValueError as exc:
             raise HTTPException(400, str(exc)) from exc
         except EngineError as exc:
@@ -2516,7 +2614,7 @@ def chat(body: ChatRequest) -> dict[str, Any]:
         return {"response": text, "thinking": thinking, "answer": answer, "model": body.model, "runtime": body.runtime}
     _local_ready(body.runtime)
     adapter = _local_adapter(body.adapter_path, body.runtime)
-    request_data = {"runtime": body.runtime, "model": body.model, "message": body.message, "system": body.system, "image": body.image, "adapter_path": str(adapter) if adapter else None, "max_tokens": body.max_tokens, "temperature": body.temperature, "top_p": body.top_p, "repetition_penalty": body.repetition_penalty}
+    request_data = {"runtime": body.runtime, "model": body.model, "message": body.message, "system": body.system, "image": body.image, "adapter_path": str(adapter) if adapter else None, "max_tokens": body.max_tokens, "temperature": body.temperature, "top_p": body.top_p, "repetition_penalty": body.repetition_penalty, "reasoning_effort": body.reasoning_effort}
     helper = ROOT / "local_chat.py"
     try:
         result = subprocess.run([sys.executable, str(helper)], input=json.dumps(request_data), text=True, capture_output=True, timeout=900)
@@ -2546,18 +2644,19 @@ def chat_stream(body: ChatRequest) -> StreamingResponse:
 
     def events():
         full = ""
+        reasoning_control = None
         try:
             if body.runtime in REMOTE_ENGINES:
                 messages = ([{"role": "system", "content": body.system}] if body.system else []) + [{"role": "user", "content": body.message}]
                 engine = remote_engine(body.runtime, body.endpoint, body.model, body.api_key)
-                for delta in engine.generate_stream(messages, max_tokens=body.max_tokens, temperature=body.temperature, top_p=body.top_p, repetition_penalty=body.repetition_penalty, image=body.image):
+                for delta in engine.generate_stream(messages, max_tokens=body.max_tokens, temperature=body.temperature, top_p=body.top_p, repetition_penalty=body.repetition_penalty, image=body.image, reasoning_effort=body.reasoning_effort):
                     if delta:
                         full += delta
                         yield "data: " + json.dumps({"delta": delta}, ensure_ascii=False) + "\n\n"
             else:
                 _local_ready(body.runtime)
                 adapter = _local_adapter(body.adapter_path, body.runtime)
-                request_data = {"runtime": body.runtime, "model": body.model, "message": body.message, "system": body.system, "image": body.image, "adapter_path": str(adapter) if adapter else None, "max_tokens": body.max_tokens, "temperature": body.temperature, "top_p": body.top_p, "repetition_penalty": body.repetition_penalty}
+                request_data = {"runtime": body.runtime, "model": body.model, "message": body.message, "system": body.system, "image": body.image, "adapter_path": str(adapter) if adapter else None, "max_tokens": body.max_tokens, "temperature": body.temperature, "top_p": body.top_p, "repetition_penalty": body.repetition_penalty, "reasoning_effort": body.reasoning_effort}
                 # Read the helper's stdout line by line so tokens reach
                 # the browser as they are generated, not after the run ends.
                 # stderr goes to a temp file, not a pipe: a pipe that is
@@ -2592,6 +2691,8 @@ def chat_stream(body: ChatRequest) -> StreamingResponse:
                             chunk = json.loads(line)
                         except Exception:
                             continue
+                        if chunk.get("reasoning_control"):
+                            reasoning_control = chunk["reasoning_control"]
                         if chunk.get("delta"):
                             full += chunk["delta"]
                             yield "data: " + json.dumps({"delta": chunk["delta"]}, ensure_ascii=False) + "\n\n"
@@ -2617,7 +2718,7 @@ def chat_stream(body: ChatRequest) -> StreamingResponse:
             yield "data: " + json.dumps({"error": str(exc)}, ensure_ascii=False) + "\n\n"
             return
         thinking, answer = split_thinking(full)
-        yield "data: " + json.dumps({"done": True, "thinking": thinking, "answer": answer, "response": full}, ensure_ascii=False) + "\n\n"
+        yield "data: " + json.dumps({"done": True, "thinking": thinking, "answer": answer, "response": full, "reasoning_control": reasoning_control}, ensure_ascii=False) + "\n\n"
 
     return StreamingResponse(events(), media_type="text/event-stream")
 

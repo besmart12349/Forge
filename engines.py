@@ -21,6 +21,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 from typing import Any
+from reasoning import format_chat_prompt
 
 ENGINES = ("mlx", "transformers", "ollama", "openai_compatible")
 REMOTE_ENGINES = ("ollama", "openai_compatible")
@@ -179,13 +180,20 @@ class OpenAICompatible:
         data = _request("GET", self.base + "/models", None, _auth(self.api_key), 15)
         return sorted(str(item["id"]) for item in data.get("data", []) if isinstance(item, dict) and "id" in item)
 
-    def generate(self, messages: list[dict[str, str]], *, max_tokens: int, temperature: float, top_p: float, repetition_penalty: float = 1.0, image: str | None = None) -> str:
+    def generate(self, messages: list[dict[str, str]], *, max_tokens: int, temperature: float, top_p: float, repetition_penalty: float = 1.0, image: str | None = None, reasoning_effort: str = "auto") -> str:
         payload: dict[str, Any] = {"model": self.model, "messages": self._with_image(messages, image), "max_tokens": max_tokens, "temperature": temperature, "top_p": top_p, "stream": False}
         if repetition_penalty != 1.0:
             payload["repetition_penalty"] = repetition_penalty
+        if reasoning_effort != "auto":
+            payload["reasoning_effort"] = "high" if reasoning_effort == "ultra" else reasoning_effort
         data = _request("POST", self.base + "/chat/completions", payload, _auth(self.api_key), self.timeout)
         try:
-            return str(data["choices"][0]["message"]["content"] or "")
+            message = data["choices"][0]["message"]
+            content = str(message.get("content") or "")
+            reasoning = message.get("reasoning_content") or message.get("reasoning")
+            if isinstance(reasoning, str) and reasoning.strip():
+                return "<think>" + reasoning.strip() + "</think>" + ("\n" + content if content else "")
+            return content
         except (KeyError, IndexError, TypeError) as exc:
             raise EngineError("The endpoint returned a response without a chat message.") from exc
 
@@ -200,11 +208,13 @@ class OpenAICompatible:
                 break
         return copied
 
-    def generate_stream(self, messages: list[dict[str, str]], *, max_tokens: int, temperature: float, top_p: float, repetition_penalty: float = 1.0, image: str | None = None):
-        """Yield text deltas from the endpoint's native SSE stream."""
+    def generate_stream(self, messages: list[dict[str, str]], *, max_tokens: int, temperature: float, top_p: float, repetition_penalty: float = 1.0, image: str | None = None, reasoning_effort: str = "auto"):
+        """Yield text and reasoning deltas from the endpoint's native SSE stream."""
         payload: dict[str, Any] = {"model": self.model, "messages": self._with_image(messages, image), "max_tokens": max_tokens, "temperature": temperature, "top_p": top_p, "stream": True}
         if repetition_penalty != 1.0:
             payload["repetition_penalty"] = repetition_penalty
+        if reasoning_effort != "auto":
+            payload["reasoning_effort"] = "high" if reasoning_effort == "ultra" else reasoning_effort
         req = urllib.request.Request(self.base + "/chat/completions", data=json.dumps(payload).encode("utf-8"),
                                      headers={"Accept": "text/event-stream", "Content-Type": "application/json", **_auth(self.api_key)}, method="POST")
         try:
@@ -215,15 +225,37 @@ class OpenAICompatible:
             raise EngineError("Could not reach " + self.base + ": " + str(exc)) from exc
         with response:
             try:
+                reasoning_open = False
                 for raw in response:
                     line = raw.decode("utf-8", errors="replace")
                     if line.strip().startswith("data:") and '"error"' in line:
                         raise EngineError("The endpoint reported an error mid-stream: " + line.strip()[5:300])
-                    delta = openai_stream_delta(line)
-                    if delta is None:
+                    if not line.strip().startswith("data:"):
+                        continue
+                    data = line.strip()[5:].strip()
+                    if data == "[DONE]":
+                        if reasoning_open:
+                            yield "</think>"
+                            reasoning_open = False
                         break
-                    if delta:
-                        yield delta
+                    try:
+                        delta_obj = json.loads(data)["choices"][0]["delta"]
+                    except (json.JSONDecodeError, KeyError, IndexError, TypeError):
+                        continue
+                    reasoning = delta_obj.get("reasoning_content") or delta_obj.get("reasoning")
+                    content = delta_obj.get("content")
+                    if isinstance(reasoning, str) and reasoning:
+                        if not reasoning_open:
+                            yield "<think>"
+                            reasoning_open = True
+                        yield reasoning
+                    if isinstance(content, str) and content:
+                        if reasoning_open:
+                            yield "</think>"
+                            reasoning_open = False
+                        yield content
+                if reasoning_open:
+                    yield "</think>"
             except (OSError, TimeoutError) as exc:
                 raise EngineError("The stream from " + self.base + " was interrupted: " + str(exc)) from exc
 
@@ -240,7 +272,7 @@ class Ollama:
         data = _request("GET", self.base + "/api/tags", None, {}, 15)
         return sorted(str(item["name"]) for item in data.get("models", []) if isinstance(item, dict) and "name" in item)
 
-    def generate(self, messages: list[dict[str, str]], *, max_tokens: int, temperature: float, top_p: float, repetition_penalty: float = 1.0, image: str | None = None) -> str:
+    def generate(self, messages: list[dict[str, str]], *, max_tokens: int, temperature: float, top_p: float, repetition_penalty: float = 1.0, image: str | None = None, reasoning_effort: str = "auto") -> str:
         payload = {
             "model": self.model,
             "messages": self._with_image(messages, image),
@@ -267,8 +299,11 @@ class Ollama:
                 break
         return copied
 
-    def generate_stream(self, messages: list[dict[str, str]], *, max_tokens: int, temperature: float, top_p: float, repetition_penalty: float = 1.0, image: str | None = None):
-        """Yield text deltas from Ollama's newline-delimited JSON stream."""
+    def generate_stream(self, messages: list[dict[str, str]], *, max_tokens: int, temperature: float, top_p: float, repetition_penalty: float = 1.0, image: str | None = None, reasoning_effort: str = "auto"):
+        """Yield text deltas from Ollama's newline-delimited JSON stream.
+
+        No universal effort field is sent to Ollama; model defaults remain in effect.
+        """
         payload = {
             "model": self.model,
             "messages": self._with_image(messages, image),
@@ -378,14 +413,11 @@ def load_transformers(model_id: str, adapter_path: str | None = None):
         return model, tokenizer, device
 
 
-def transformers_generate(model_id: str, adapter_path: str | None, messages: list[dict[str, str]], *, max_tokens: int, temperature: float, top_p: float, repetition_penalty: float = 1.0) -> str:
+def transformers_generate(model_id: str, adapter_path: str | None, messages: list[dict[str, str]], *, max_tokens: int, temperature: float, top_p: float, repetition_penalty: float = 1.0, reasoning_effort: str = "auto") -> str:
     import torch
 
     model, tokenizer, device = load_transformers(model_id, adapter_path)
-    if getattr(tokenizer, "chat_template", None):
-        prompt = tokenizer.apply_chat_template(messages, tokenize=False, add_generation_prompt=True)
-    else:
-        prompt = "\n\n".join(m["role"].capitalize() + ": " + m["content"] for m in messages) + "\n\nAssistant:"
+    prompt, _reasoning_control = format_chat_prompt(tokenizer, messages, reasoning_effort)
     inputs = tokenizer(prompt, return_tensors="pt").to(device)
     kwargs: dict[str, Any] = {"max_new_tokens": max_tokens, "repetition_penalty": repetition_penalty, "pad_token_id": tokenizer.eos_token_id or tokenizer.pad_token_id}
     if temperature > 0:
@@ -447,20 +479,16 @@ def load_vision_transformers(model_id: str, adapter_path: str | None = None):
         return model, processor, device
 
 
-def _vision_prompt(processor: Any, messages: list[dict[str, str]]) -> str:
-    if getattr(processor, "chat_template", None):
-        try:
-            return processor.apply_chat_template(messages, tokenize=False, add_generation_prompt=True)
-        except (ValueError, TypeError, KeyError):
-            pass
-    return "\n\n".join(m["role"].capitalize() + ": " + m["content"] for m in messages) + "\n\nAssistant:"
+def _vision_prompt(processor: Any, messages: list[dict[str, str]], reasoning_effort: str = "auto") -> str:
+    prompt, _reasoning_control = format_chat_prompt(processor, messages, reasoning_effort)
+    return prompt
 
 
-def transformers_vision_generate(model_id: str, adapter_path: str | None, messages: list[dict[str, str]], image: str, *, max_tokens: int, temperature: float, top_p: float, repetition_penalty: float = 1.0) -> str:
+def transformers_vision_generate(model_id: str, adapter_path: str | None, messages: list[dict[str, str]], image: str, *, max_tokens: int, temperature: float, top_p: float, repetition_penalty: float = 1.0, reasoning_effort: str = "auto") -> str:
     import torch
 
     model, processor, device = load_vision_transformers(model_id, adapter_path)
-    prompt = _vision_prompt(processor, messages)
+    prompt = _vision_prompt(processor, messages, reasoning_effort)
     pil = load_image_pil(image)
     inputs = processor(text=prompt, images=pil, return_tensors="pt").to(device)
     kwargs: dict[str, Any] = {"max_new_tokens": max_tokens, "repetition_penalty": repetition_penalty}
@@ -470,17 +498,18 @@ def transformers_vision_generate(model_id: str, adapter_path: str | None, messag
         kwargs["do_sample"] = False
     with torch.no_grad():
         output = model.generate(**inputs, **kwargs)
-    return processor.batch_decode(output[:, inputs["input_ids"].shape[1]:], skip_special_tokens=True)[0]
+    decoded = processor.batch_decode(output[:, inputs["input_ids"].shape[1]:], skip_special_tokens=False)[0]
+    return strip_end_markers(decoded)
 
 
-def transformers_vision_generate_stream(model_id: str, adapter_path: str | None, messages: list[dict[str, str]], image: str, *, max_tokens: int, temperature: float, top_p: float, repetition_penalty: float = 1.0):
+def transformers_vision_generate_stream(model_id: str, adapter_path: str | None, messages: list[dict[str, str]], image: str, *, max_tokens: int, temperature: float, top_p: float, repetition_penalty: float = 1.0, reasoning_effort: str = "auto"):
     from transformers import TextIteratorStreamer
 
     model, processor, device = load_vision_transformers(model_id, adapter_path)
-    prompt = _vision_prompt(processor, messages)
+    prompt = _vision_prompt(processor, messages, reasoning_effort)
     pil = load_image_pil(image)
     inputs = processor(text=prompt, images=pil, return_tensors="pt").to(device)
-    streamer = TextIteratorStreamer(processor, skip_prompt=True, skip_special_tokens=True)
+    streamer = TextIteratorStreamer(processor, skip_prompt=True, skip_special_tokens=False)
     kwargs: dict[str, Any] = {"max_new_tokens": max_tokens, "repetition_penalty": repetition_penalty, "streamer": streamer}
     if temperature > 0:
         kwargs.update(do_sample=True, temperature=temperature, top_p=top_p)
@@ -489,12 +518,13 @@ def transformers_vision_generate_stream(model_id: str, adapter_path: str | None,
     thread = threading.Thread(target=lambda: model.generate(**inputs, **kwargs), daemon=True)
     thread.start()
     for chunk in streamer:
-        if chunk:
-            yield chunk
+        cleaned = strip_end_markers(chunk)
+        if cleaned:
+            yield cleaned
     thread.join()
 
 
-def transformers_generate_stream(model_id: str, adapter_path: str | None, messages: list[dict[str, str]], *, max_tokens: int, temperature: float, top_p: float, repetition_penalty: float = 1.0):
+def transformers_generate_stream(model_id: str, adapter_path: str | None, messages: list[dict[str, str]], *, max_tokens: int, temperature: float, top_p: float, repetition_penalty: float = 1.0, reasoning_effort: str = "auto"):
     """Yield text deltas from a Transformers model via TextIteratorStreamer.
 
     skip_special_tokens is off so <think> blocks survive streaming (they
@@ -504,10 +534,7 @@ def transformers_generate_stream(model_id: str, adapter_path: str | None, messag
     from transformers import TextIteratorStreamer
 
     model, tokenizer, device = load_transformers(model_id, adapter_path)
-    if getattr(tokenizer, "chat_template", None):
-        prompt = tokenizer.apply_chat_template(messages, tokenize=False, add_generation_prompt=True)
-    else:
-        prompt = "\n\n".join(m["role"].capitalize() + ": " + m["content"] for m in messages) + "\n\nAssistant:"
+    prompt, _reasoning_control = format_chat_prompt(tokenizer, messages, reasoning_effort)
     inputs = tokenizer(prompt, return_tensors="pt").to(device)
     streamer = TextIteratorStreamer(tokenizer, skip_prompt=True, skip_special_tokens=False)
     kwargs: dict[str, Any] = {"max_new_tokens": max_tokens, "repetition_penalty": repetition_penalty,

@@ -25,6 +25,7 @@ if request.get("image"):
         response = transformers_vision_generate(
             request["model"], request.get("adapter_path") or None, messages, request["image"],
             max_tokens=max_tokens, temperature=temperature, top_p=top_p, repetition_penalty=repetition_penalty,
+            reasoning_effort=request.get("reasoning_effort", "auto"),
         )
     elif runtime == "mlx":
         from vision_local import mlx_vision_generate
@@ -41,16 +42,15 @@ elif runtime == "transformers":
     response = transformers_generate(
         request["model"], request.get("adapter_path") or None, messages,
         max_tokens=max_tokens, temperature=temperature, top_p=top_p, repetition_penalty=repetition_penalty,
+        reasoning_effort=request.get("reasoning_effort", "auto"),
     )
 elif runtime == "mlx":
     from mlx_lm import generate, load
     from mlx_lm.sample_utils import make_logits_processors, make_sampler
 
     model, tokenizer = load(request["model"], adapter_path=request.get("adapter_path") or None)
-    if getattr(tokenizer, "chat_template", None):
-        prompt = tokenizer.apply_chat_template(messages, tokenize=False, add_generation_prompt=True)
-    else:
-        prompt = "\n\n".join(item["role"].capitalize() + ": " + item["content"] for item in messages) + "\n\nAssistant:"
+    from reasoning import format_chat_prompt
+    prompt, reasoning_control = format_chat_prompt(tokenizer, messages, request.get("reasoning_effort", "auto"))
     response = generate(
         model,
         tokenizer,
@@ -63,4 +63,5 @@ elif runtime == "mlx":
 else:
     raise SystemExit("Unsupported local runtime: " + runtime)
 
-print(json.dumps({"response": response or "", "model": request["model"], "runtime": runtime}, ensure_ascii=False))
+print(json.dumps({"response": response or "", "model": request["model"], "runtime": runtime,
+                   **({"reasoning_control": reasoning_control} if runtime == "mlx" and not request.get("image") else {})}, ensure_ascii=False))

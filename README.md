@@ -41,11 +41,12 @@ Forge binds to localhost. The browser UI talks to the local Python API; datasets
 
 - Upload and validate JSONL, JSON, CSV, and TXT datasets. Supported MLX-LM rows include chat `messages`, `prompt` + `completion`, and `text`.
 - Start real LoRA, DoRA, or full fine-tuning through `mlx_lm.lora`; resume training from a saved adapter checkpoint.
+- Train reasoning-capable models with reasoning-aware SFT, preserving inline `<think>` spans, structured `reasoning_content` fields, and assistant analysis channels when the model's chat template supports them. Optional Low/Medium/High/Ultra emphasis uses bounded rebalancing of reasoning-rich examples; Preserve is the default.
 - Start real LoRA fine-tuning on an NVIDIA cloud machine over SSH/SCP. The remote worker uses PyTorch, Transformers, Datasets, and PEFT, streams its logs back, and copies the finished adapter into the local Forge workspace.
 - Stream subprocess logs, reported iteration/loss/token speed, and real host CPU, host memory, and Forge process readings into the live system monitor. NVIDIA GPU utilization and VRAM are queried from the remote worker; MLX GPU utilization is reported as unavailable rather than estimated.
 - Pause, resume, and stop active local runs; remote NVIDIA jobs receive matching process signals over SSH.
 - Run real local inference with one of four engines (see below), with an optional Forge adapter where the engine supports it.
-- Control maximum output tokens, temperature, top-p, repetition penalty, system prompt, model, runtime, and fine-tuned adapter in the full-screen Run chat.
+- Control maximum output tokens, temperature, top-p, repetition penalty, system prompt, model, runtime, and fine-tuned adapter in the full-screen Run chat. Select Auto/Low/Medium/High/Ultra reasoning effort when the model template or endpoint supports it.
 - Evaluate models on ARC-Challenge, ARC-Easy, HellaSwag, GSM8K, MMLU, MMLU-Pro, Winogrande, TruthfulQA (MC1), GPQA Diamond, HumanEval, ChartQA, BoolQ, and BBH reasoning tasks. Evaluation runs through Forge's built-in runner using local MLX, Transformers, Ollama, or an OpenAI-compatible endpoint with greedy (temperature 0) decoding. The standard benchmark dependency is the Hugging Face `datasets` package, installed with Forge's Python requirements. Each run reports accuracy with a 95% Wilson interval, error and unparsed counts, per-subject results for MMLU, and a `predictions.jsonl` file per item. Two runs of the same benchmark can be compared as paired samples with an exact McNemar p-value (`GET /api/evaluations/compare`). Results and progress are stored under `forge-data/evaluations/`.
 - Run HumanEval directly through Forge's local Python subprocess runner. Generated completions are AST-checked, restricted to a small standard-library import and builtins allowlist, and run with CPU, memory, file-size, and wall-clock limits. No Docker Desktop or external sandbox image is needed. SWE-bench Lite and Verified remain visible as unavailable because their official grading requires building and testing repository-specific environments; Forge does not present a lightweight substitute as an official SWE-bench score.
 - Chat and evaluate with four engines:
@@ -61,6 +62,28 @@ Forge binds to localhost. The browser UI talks to the local Python API; datasets
 The first MLX use may download model weights. Hugging Face upload requires a write token. GGUF export is limited by MLX-LM support for the base model architecture. Forge Ternary is a custom storage artifact, not a standard MLX-LM or Transformers checkpoint; direct ternary inference is not available yet. Keep the original checkpoint and benchmark the compressed artifact before relying on it. Native Metal GPU utilization is not exposed by MLX to this app, so Forge shows measured host/process CPU and memory and clearly labels GPU utilization as unavailable.
 
 For SSH cloud training, choose **Remote GPU · SSH / CUDA** under Train → Compute target. Set up SSH key access from this Mac, enter the host and working directory, then use **Prepare GPU worker**. Forge creates a virtual environment that reuses the remote host's CUDA PyTorch and installs Transformers, Datasets, PEFT, and Accelerate. Then start training; Forge transfers the validated dataset and worker, streams logs, and copies the adapter back.
+
+
+## Reasoning preservation and effort controls
+
+Forge separates **training-data preservation** from **inference-time reasoning effort**.
+
+### Training
+
+- The default **Preserve** emphasis leaves the original training mix unchanged. Forge recognizes inline `<think>` / `<thinking>` spans, assistant `reasoning_content` / `analysis` / `reasoning` / `thinking` fields, and assistant analysis/reasoning channels.
+- **Low / Medium / High / Ultra** optionally rebalance only the SFT training split by repeating reasoning-rich examples. The targets are approximate (20%, 35%, 50%, and 65%); per-example repetition is capped, and Forge records the achieved share. Small datasets may not reach the target, and aggressive emphasis can overfit.
+- Validation examples are split before rebalancing and are never duplicated. Uploaded datasets are never rewritten. For prompt/completion and Q+A data with top-level reasoning fields, Forge creates a run-specific chat-message copy so the assistant template can see the reasoning field.
+- Forge does not convert every model family into generic `<think>` tags. The model's tokenizer/chat template must know how to render its structured reasoning fields. On remote Transformers training, Forge stops rather than silently dropping structured reasoning when the template does not declare a compatible field.
+- Reasoning emphasis only samples rows that include both a reasoning trace and a final assistant answer. Analysis-only examples are counted for diagnostics but are not repeated.
+- Reasoning-aware SFT requires explicit reasoning examples. CPT remains raw-sequence training; it does not preserve assistant-vs-final-answer boundaries, so reasoning emphasis is disabled for CPT. A common workflow is CPT for domain knowledge, followed by reasoning-aware SFT for answer structure.
+
+### Inference
+
+- **Auto** leaves the model's default behavior unchanged.
+- On a template exposing `reasoning_effort`, Forge passes Low/Medium/High; Ultra maps to High for templates with that three-level scale.
+- On templates exposing only `enable_thinking`, Low disables thinking and Medium/High/Ultra enable it. Those higher settings are not distinct effort levels in that template.
+- Unsupported templates keep their defaults and report that no override was applied. OpenAI-compatible endpoints receive a `reasoning_effort` field when a non-Auto setting is selected; the endpoint must support that extension. The generic Ollama API has no universal effort field, so Forge leaves Ollama defaults unchanged.
+- Reasoning effort is a request-time control, not a guarantee of more accurate reasoning. Use benchmark comparisons and task-specific checks to assess quality.
 
 
 ## Experimental Forge Ternary export

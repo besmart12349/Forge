@@ -642,6 +642,7 @@
       num_layers: $("numLayers").value ? Number($("numLayers").value) : null,
       grad_checkpoint: $("gradCheckpoint").checked,
       reasoning_training: $("reasoningTraining").checked,
+      reasoning_emphasis: $("reasoningEmphasis").value || "preserve",
       validation_fraction: Number($("validationFraction").value) || 0,
       steps_per_eval: $("stepsPerEval").value ? Number($("stepsPerEval").value) : null,
       compute_target: $("computeTarget").value,

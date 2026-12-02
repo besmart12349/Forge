@@ -61,12 +61,38 @@ def read_rows(path: str) -> list[dict]:
 
 
 def render_chat(tokenizer, messages: list[dict]) -> str:
-    """Render chat messages with the model's template, or a plain role-prefixed fallback."""
-    if getattr(tokenizer, "chat_template", None):
+    """Render chat with its native template; never silently drop structured reasoning."""
+    template = getattr(tokenizer, "chat_template", None)
+    template_source = "\n".join(str(value) for value in template.values() if value) if isinstance(template, dict) else str(template or "")
+    structured_reasoning = any(
+        isinstance(message, dict)
+        and str(message.get("role", "")).lower() == "assistant"
+        and any(isinstance(message.get(key), str) and message[key].strip()
+                for key in ("reasoning_content", "analysis", "reasoning", "thinking"))
+        for message in messages
+    )
+    renders_reasoning = any(field in template_source for field in ("reasoning_content", "thinking", "analysis", "reasoning"))
+    if structured_reasoning and not renders_reasoning:
+        raise ValueError(
+            "This model's chat template does not declare a structured reasoning field. "
+            "Forge refused to train rather than silently discard reasoning_content/analysis. "
+            "Use a compatible tokenizer template or provide the model-native reasoning tokens in assistant content."
+        )
+    if template:
         try:
             return tokenizer.apply_chat_template(messages, tokenize=False)
         except (ValueError, TypeError, KeyError) as exc:
+            if structured_reasoning:
+                raise ValueError(
+                    "The model chat template could not render structured reasoning; Forge stopped to avoid dropping it: "
+                    + str(exc).splitlines()[0]
+                ) from exc
             print("Warning: tokenizer chat template could not be applied; using role-prefixed text instead (" + str(exc).splitlines()[0] + ")", flush=True)
+    if structured_reasoning:
+        raise ValueError(
+            "Structured reasoning data requires a model tokenizer chat template. "
+            "Forge refused to flatten or discard the reasoning fields."
+        )
     return "\n".join(str(m.get("role", "user")) + ": " + str(m.get("content", "")) for m in messages)
 
 

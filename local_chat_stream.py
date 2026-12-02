@@ -27,6 +27,7 @@ if request.get("image"):
         for delta in transformers_vision_generate_stream(
             request["model"], request.get("adapter_path") or None, messages, request["image"],
             max_tokens=max_tokens, temperature=temperature, top_p=top_p, repetition_penalty=repetition_penalty,
+            reasoning_effort=request.get("reasoning_effort", "auto"),
         ):
             print(json.dumps({"delta": delta}, ensure_ascii=False), flush=True)
     elif runtime == "mlx":
@@ -45,6 +46,7 @@ elif runtime == "transformers":
     for delta in transformers_generate_stream(
         request["model"], request.get("adapter_path") or None, messages,
         max_tokens=max_tokens, temperature=temperature, top_p=top_p, repetition_penalty=repetition_penalty,
+        reasoning_effort=request.get("reasoning_effort", "auto"),
     ):
         print(json.dumps({"delta": delta}, ensure_ascii=False), flush=True)
 elif runtime == "mlx":
@@ -54,10 +56,8 @@ elif runtime == "mlx":
     from mlx_lm.sample_utils import make_logits_processors, make_sampler
 
     model, tokenizer = load(request["model"], adapter_path=request.get("adapter_path") or None)
-    if getattr(tokenizer, "chat_template", None):
-        prompt = tokenizer.apply_chat_template(messages, tokenize=False, add_generation_prompt=True)
-    else:
-        prompt = "\n\n".join(item["role"].capitalize() + ": " + item["content"] for item in messages) + "\n\nAssistant:"
+    from reasoning import format_chat_prompt
+    prompt, reasoning_control = format_chat_prompt(tokenizer, messages, request.get("reasoning_effort", "auto"))
     for response in stream_generate(
         model,
         tokenizer,
@@ -72,4 +72,4 @@ elif runtime == "mlx":
 else:
     raise SystemExit("Unsupported local runtime: " + runtime)
 
-print(json.dumps({"done": True}, ensure_ascii=False), flush=True)
+print(json.dumps({"done": True, "reasoning_control": locals().get("reasoning_control")}, ensure_ascii=False), flush=True)
