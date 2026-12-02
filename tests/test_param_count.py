@@ -11,6 +11,7 @@ import struct
 import sys
 import tempfile
 import unittest
+from unittest import mock
 from pathlib import Path
 
 if not _os.environ.get("FORGE_DATA_DIR"):  # never write test data into the real workspace
@@ -336,6 +337,39 @@ class RemoteWorkerCountTests(unittest.TestCase):
             self.assertEqual(stored["base_parameters"], 2000)
             self.assertEqual(stored["adapter_parameters"], 50)
 
+    def test_remote_training_log_reports_cumulative_input_tokens(self):
+        import contextlib
+        import io
+        import types
+
+        fake_transformers = types.ModuleType("transformers")
+        fake_transformers.TrainerCallback = object
+        with mock.patch.dict(sys.modules, {"transformers": fake_transformers}):
+            logger = self.worker.ForgeLog(10)
+
+        state = types.SimpleNamespace(global_step=4, num_input_tokens_seen=1234)
+        output = io.StringIO()
+        with contextlib.redirect_stdout(output):
+            logger.callback.on_log(None, state, None, logs={"loss": 1.25})
+        self.assertIn("Trained Tokens 1234", output.getvalue())
+
+    def test_training_arguments_count_non_padding_tokens(self):
+        import types
+
+        captured = {}
+
+        class FakeTrainingArguments:
+            def __init__(self, include_num_input_tokens_seen="no", **kwargs):
+                captured["include_num_input_tokens_seen"] = include_num_input_tokens_seen
+
+        fake_transformers = types.ModuleType("transformers")
+        fake_transformers.TrainingArguments = FakeTrainingArguments
+        args = types.SimpleNamespace(output_dir="/tmp/forge-run", iters=10, batch_size=2, learning_rate=0.001,
+                                     save_every=None, seed=None)
+        with mock.patch.dict(sys.modules, {"transformers": fake_transformers}):
+            self.worker.training_arguments(args, bf16=False)
+        self.assertEqual(captured["include_num_input_tokens_seen"], "non_padding")
+
 
 class ServerFinalizeTests(unittest.TestCase):
     """The completion helper attaches counts to the job without changing status."""
@@ -398,17 +432,19 @@ class ServerFinalizeTests(unittest.TestCase):
             "status": "queued", "progress": 0, "step": 0, "loss": None, "logs": [],
         }
         try:
-            self.server.start_job(job_id, [sys.executable, "-c", "print('done')"])
+            self.server.start_job(job_id, [sys.executable, "-c", "print('Iter 5: Train loss 1.0, Trained Tokens 1,234')"])
             deadline = time.time() + 10
             while time.time() < deadline and self.server.JOBS[job_id]["status"] not in {"completed", "failed"}:
                 time.sleep(0.05)
             job = self.server.JOBS[job_id]
             self.assertEqual(job["status"], "completed")
             self.assertEqual(job["total_parameters"], 1050)
+            self.assertEqual(job["trained_tokens"], 1234)
             record = json.loads((run_dir / "run.json").read_text(encoding="utf-8"))
             self.assertEqual(record["total_parameters"], 1050)
             self.assertEqual(record["base_parameters"], 1000)
             self.assertEqual(record["adapter_parameters"], 50)
+            self.assertEqual(record["trained_tokens"], 1234)
             self.assertTrue(any("Model parameters: 1,050" in row["text"] for row in job["logs"]))
         finally:
             self.server.JOBS.pop(job_id, None)

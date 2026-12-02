@@ -376,7 +376,15 @@ class LogParserTests(unittest.TestCase):
         self.server.apply_log_line(job, "Iter 10: Train loss 2.345, Learning Rate 1.000e-05, It/sec 0.512, Tokens/sec 456.789, Trained Tokens 1234, Peak mem 4.5 GB")
         self.assertEqual((job["step"], job["loss"], job["progress"]), (10, "2.345", 10))
         self.assertAlmostEqual(job["tokens_per_second"], 456.789)
+        self.assertEqual(job["trained_tokens"], 1234)
+        self.assertFalse(job["trained_tokens_approximate"])
         self.assertEqual(job["peak_memory"], "4.5 GB")
+
+    def test_resume_token_count_includes_the_parent_run(self):
+        job = self.job(trained_tokens_offset=500, trained_tokens_offset_approximate=False)
+        self.server.apply_log_line(job, "Iter 10: Train loss 2.345, Trained Tokens 1,234")
+        self.assertEqual(job["trained_tokens"], 1734)
+        self.assertFalse(job["trained_tokens_approximate"])
 
     def test_legacy_validation_loss_does_not_overwrite_train_loss(self):
         job = self.job(loss="2.000")
@@ -391,6 +399,8 @@ class LogParserTests(unittest.TestCase):
         # Progress stays at 99 until the process exits; the finished state sets 100.
         self.assertEqual((job["step"], job["loss"], job["progress"]), (100, "2.345", 99))
         self.assertEqual(job["tokens_per_second"], 1234.0)
+        self.assertEqual(job["trained_tokens"], 12300)
+        self.assertTrue(job["trained_tokens_approximate"])
         self.server.apply_log_line(job, "  200    val 1.901    1.23s")
         self.assertEqual((job["step"], job["val_loss"]), (200, "1.901"))
 

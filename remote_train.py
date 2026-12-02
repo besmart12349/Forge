@@ -208,7 +208,7 @@ def lora_config(args: argparse.Namespace):
 
 
 class ForgeLog:
-    """Print the line the Forge server parses for step and loss. (Trainer dict logs are not parseable.)"""
+    """Print parseable step, loss, and cumulative token progress for the Forge server."""
 
     def __init__(self, total: int):
         from transformers import TrainerCallback
@@ -219,7 +219,11 @@ class ForgeLog:
         class _Callback(TrainerCallback):
             def on_log(self, args, state, control, logs=None, **kwargs):
                 if logs and "loss" in logs:
-                    print("Iter " + str(state.global_step) + "/" + str(outer.total) + " loss=" + str(round(float(logs["loss"]), 4)), flush=True)
+                    line = "Iter " + str(state.global_step) + "/" + str(outer.total) + " loss=" + str(round(float(logs["loss"]), 4))
+                    tokens = getattr(state, "num_input_tokens_seen", None)
+                    if isinstance(tokens, int) and tokens > 0:
+                        line += " Trained Tokens " + str(tokens)
+                    print(line, flush=True)
 
         self.callback = _Callback()
 
@@ -266,9 +270,13 @@ def write_parameter_count(output_dir: str, base_parameters: int, adapter_paramet
 
 
 def training_arguments(args: argparse.Namespace, bf16: bool):
+    import inspect
     from transformers import TrainingArguments
 
     checkpoint_dir = args.output_dir.rstrip("/") + "-checkpoints"
+    token_count_option = {}
+    if "include_num_input_tokens_seen" in inspect.signature(TrainingArguments).parameters:
+        token_count_option["include_num_input_tokens_seen"] = "non_padding"
     return TrainingArguments(
         output_dir=checkpoint_dir, max_steps=args.iters, per_device_train_batch_size=args.batch_size,
         learning_rate=args.learning_rate, logging_steps=1, save_strategy="steps",
@@ -277,6 +285,7 @@ def training_arguments(args: argparse.Namespace, bf16: bool):
         bf16=bf16, fp16=not bf16, gradient_checkpointing=True,
         gradient_accumulation_steps=1, remove_unused_columns=False,
         gradient_checkpointing_kwargs={"use_reentrant": False},
+        **token_count_option,
     )
 
 
