@@ -106,7 +106,7 @@ class AutoTrainValidationTests(unittest.TestCase):
     def test_swebench_is_rejected_from_native_autotrain(self):
         resp = self.client.post("/api/autotrain", json=self.body(benchmarks=["swebench_verified"]))
         self.assertEqual(resp.status_code, 400)
-        self.assertIn("Unknown benchmark", resp.json()["detail"])
+        self.assertIn("separate repository test environment", resp.json()["detail"])
 
 
 class AutoTrainPipelineTests(unittest.TestCase):
