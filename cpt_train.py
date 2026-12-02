@@ -1,17 +1,9 @@
-"""Forge's entry point for local continued pretraining (CPT) on MLX.
+"""Strict entry point for local continued pretraining (CPT) on MLX.
 
-Runs mlx-lm's LoRA/full trainer, as `python -m mlx_lm lora` does, with two
-safeguards for CPT:
-
-1. Rows are re-checked with the model's tokenizer and split so none is
-   silently truncated to the context window (cpt_data.py).
-2. The chunked CPT loss (cpt_loss.py) replaces the full-logits loss.
-
-Every safeguard fails soft: if it cannot be applied, the run continues with
-mlx-lm's standard behaviour and says so in the log. Arguments are the same as
-mlx_lm lora's.
+Before training, every row is checked with the selected model tokenizer. If
+Forge cannot prove that all rows fit the configured context window, training
+stops rather than allowing mlx-lm to silently truncate source documents.
 """
-
 import pathlib
 import sys
 
@@ -23,40 +15,51 @@ from cpt_loss import install  # noqa: E402
 
 
 def fit_rows_to_context(argv: list[str]) -> None:
-    """Split any CPT row the model's tokenizer counts above --max-seq-length."""
+    """Token-exactly fit every train/validation row or fail the CPT run."""
     try:
         from mlx_lm import lora
         args = lora.build_parser().parse_args(argv)
     except SystemExit:
-        return  # argparse reports bad arguments itself when lora.main runs
+        raise
     except Exception as exc:
-        print(f"Forge: could not read the training arguments ({exc}); rows are used as prepared.", flush=True)
-        return
+        raise RuntimeError(f"Forge CPT could not read training arguments: {exc}") from exc
     if not args.train or not args.data:
-        return
+        raise RuntimeError("Forge CPT requires --train and --data.")
     files = [pathlib.Path(args.data) / name for name in ("train.jsonl", "valid.jsonl")]
-    files = [f for f in files if f.exists()]
-    if not files:
-        return
+    files = [path for path in files if path.exists()]
+    if not (pathlib.Path(args.data) / "train.jsonl").exists():
+        raise RuntimeError("Forge CPT could not find train.jsonl in the prepared run data.")
     try:
         from mlx_lm.utils import load_tokenizer
         tokenizer = load_tokenizer(args.model)
     except Exception as exc:
-        print(f"Forge: could not load the tokenizer to check context length ({exc}); rows are used as prepared.", flush=True)
-        return
+        raise RuntimeError(
+            f"Forge CPT cannot verify the selected model tokenizer; refusing to train "
+            f"with possible silent truncation ({exc})."
+        ) from exc
     budget = int(args.max_seq_length)
+    if budget < 1:
+        raise RuntimeError("Forge CPT context length must be at least one token.")
     for path in files:
         try:
             before, after = refit_jsonl(path, lambda text: len(tokenizer.encode(text)), budget)
         except Exception as exc:
-            print(f"Forge: could not check {path.name} against the context window ({exc}); rows are used as prepared.", flush=True)
-            continue
-        if after != before:
-            print(f"Forge: split {path.name} from {before} to {after} rows to fit {budget} tokens.", flush=True)
+            raise RuntimeError(
+                f"Forge CPT could not safely prepare {path.name}; training was stopped: {exc}"
+            ) from exc
+        print(
+            f"Forge CPT verified {path.name}: {before} source rows -> {after} token-safe rows "
+            f"(max {budget} tokens per row).",
+            flush=True,
+        )
 
 
 if __name__ == "__main__":
     fit_rows_to_context(sys.argv[1:])
-    install()
+    if not install():
+        raise RuntimeError(
+            "Forge CPT's memory-efficient loss could not be installed for this mlx-lm version; "
+            "training was stopped rather than unexpectedly allocating full vocabulary logits."
+        )
     from mlx_lm import lora
     lora.main()

@@ -212,7 +212,7 @@
     var model = $("trainModel").value || "";
     if (id === "qlora" && !/4bit/i.test(model)) notes.push("Your base model name has no 4bit, so pick a 4-bit model ID to get the memory savings.");
     if (id === "full") notes.push("Learning rate is capped at 0.00005 for full fine-tuning.");
-    if (id === "cpt") notes.push("CPT uses raw text with no chat template. Use a text dataset.");
+    if (id === "cpt") notes.push("CPT converts supported text/chat/Q+A rows to raw text, then verifies every chunk with the model tokenizer before training. If tokenization or the memory-efficient loss is unavailable, the run stops rather than silently truncating documents.");
     picker.hint.textContent = notes.join(" ");
   }
 

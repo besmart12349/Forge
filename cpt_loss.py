@@ -84,11 +84,10 @@ def chunked_cpt_loss(model, batch, lengths, chunk_tokens=None):
     global _announced
     parts = head_and_backbone(model)
     if parts is None:
-        if not _announced:
-            print("Forge: CPT loss fell back to the standard loss for this model layout.", flush=True)
-            _announced = True
-        from mlx_lm.tuner.trainer import default_loss
-        return default_loss(model, batch, lengths)
+        raise RuntimeError(
+            "Forge CPT cannot use its memory-efficient chunked loss with this model's LM-head layout. "
+            "Training stopped to avoid allocating the full sequence-by-vocabulary logits tensor."
+        )
     if not _announced:
         print(f"Forge: chunked CPT loss enabled ({chunk_tokens or chunk_tokens_from_env()} tokens per chunk).", flush=True)
         _announced = True
