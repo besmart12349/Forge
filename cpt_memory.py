@@ -18,7 +18,7 @@ def low_memory_profile(argv: list[str]) -> list[str]:
 
     set_option("batch-size", "1")
     if not any(item == "--max-seq-length" or item.startswith("--max-seq-length=") for item in args):
-        set_option("max-seq-length", "1024")
+        set_option("max-seq-length", "512")
     if "--grad-checkpoint" not in args:
         args.append("--grad-checkpoint")
     return args
