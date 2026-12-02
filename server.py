@@ -1055,6 +1055,7 @@ def plan_training_data(body: "TrainRequest", dataset_dirs: list[Path], is_vision
     the model's chat template can render them.
     """
     fraction, seed = body.validation_fraction, body.seed
+    reasoning_emphasis = getattr(body, "reasoning_emphasis", "preserve")
     max_seq = body.max_seq_length or (CPT_CONTEXT_WINDOW_DEFAULT if body.training_mode == "cpt" else CONTEXT_WINDOW_DEFAULT)
     empty_emphasis = {
         "reasoning_source_rows": 0, "reasoning_added_rows": 0,
@@ -1063,7 +1064,7 @@ def plan_training_data(body: "TrainRequest", dataset_dirs: list[Path], is_vision
     }
 
     def finish_sft(train_items: list[Any], valid_items: list[Any] | None, train_count: int | None) -> dict[str, Any]:
-        balanced, emphasis_stats = apply_reasoning_emphasis(train_items, body.reasoning_emphasis, seed)
+        balanced, emphasis_stats = apply_reasoning_emphasis(train_items, reasoning_emphasis, seed)
         normalized, normalized_count = normalize_structured_reasoning_rows(balanced)
         return {
             "train": normalized,
@@ -1101,7 +1102,7 @@ def plan_training_data(body: "TrainRequest", dataset_dirs: list[Path], is_vision
             return finish_sft(train_pairs, valid_pairs, None)
         return finish_sft(pairs, None, len(pairs))
 
-    if len(dataset_dirs) == 1 and fraction == 0 and body.reasoning_emphasis == "preserve":
+    if len(dataset_dirs) == 1 and fraction == 0 and reasoning_emphasis == "preserve":
         # Plain single-dataset SFT streams directly unless a completion/QA row
         # carries side-channel reasoning that needs a run-specific chat rewrite.
         stats = think_stats_for(dataset_dirs[0])

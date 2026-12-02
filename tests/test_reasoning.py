@@ -54,7 +54,8 @@ class ReasoningDatasetTests(unittest.TestCase):
             {"prompt": "Solve this.", "completion": "<think>unfinished"},
             {"messages": [{"role": "assistant", "content": "Ordinary answer."}]},
         ]
-        self.assertTrue(all(row_has_reasoning(row) for row in rows[:4]))
+        self.assertTrue(all(row_has_reasoning(row) for row in rows[:3]))
+        self.assertFalse(row_has_reasoning(rows[3]))  # An unclosed, analysis-only trace is not a complete training example.
         self.assertFalse(row_has_reasoning(rows[4]))
         stats = reasoning_stats(rows)
         self.assertEqual(stats["think_rows"], 2)
@@ -154,7 +155,8 @@ class ReasoningDatasetTests(unittest.TestCase):
         converted, count = normalize_structured_reasoning_rows([row])
         self.assertEqual(count, 1)
         self.assertEqual(converted[0]["messages"][-1]["reasoning_content"], "Check the inputs first.")
-        self.assertNotIn("reasoning_content", row)
+        self.assertNotIn("reasoning_content", converted[0])
+        self.assertEqual(row["reasoning_content"], "Check the inputs first.")
 
 
 class ReasoningEffortTests(unittest.TestCase):
