@@ -35,7 +35,7 @@ class ExpandedScoringTests(unittest.TestCase):
         self.assertTrue(self.runner.score_output(example, "A")["correct"])
 
     def test_choice_parser_accepts_boxed_answer(self):
-        parsed = self.scoring.parse_choice(r"Reasoning omitted. Final: \\boxed{C}")
+        parsed = self.scoring.parse_choice(r"Reasoning omitted. Final: \boxed{C}")
         self.assertEqual(parsed.letter, "C")
         self.assertEqual(parsed.method, "explicit")
 
