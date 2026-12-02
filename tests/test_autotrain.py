@@ -64,13 +64,14 @@ class BenchmarkListTests(unittest.TestCase):
         from fastapi.testclient import TestClient
         cls.client = TestClient(cls.server.app)
 
-    def test_lists_every_supported_benchmark_with_docker_flag(self):
+    def test_lists_native_benchmarks_without_docker_flags(self):
         body = self.client.get("/api/benchmarks").json()
         ids = {item["id"] for item in body["benchmarks"]}
-        for expected in ("mmlu", "mmlu_pro", "arc_easy", "winogrande", "truthfulqa_mc1", "gsm8k", "swebench_verified"):
+        for expected in ("mmlu", "mmlu_pro", "arc_easy", "winogrande", "truthfulqa_mc1", "gsm8k", "humaneval", "chartqa"):
             self.assertIn(expected, ids)
-        docker = {item["id"] for item in body["benchmarks"] if item["needs_docker"]}
-        self.assertEqual(docker, {"humaneval", "swebench_lite", "swebench_verified"})
+        self.assertFalse(any("needs_docker" in item for item in body["benchmarks"]))
+        self.assertNotIn("swebench_lite", ids)
+        self.assertNotIn("swebench_verified", ids)
 
     def test_evaluation_accepts_new_benchmarks_only_from_the_shared_list(self):
         bench = importlib.import_module("benchmark_eval")
@@ -104,12 +105,10 @@ class AutoTrainValidationTests(unittest.TestCase):
         self.assertEqual(resp.status_code, 400)
         self.assertIn("This Mac", resp.json()["detail"])
 
-    def test_swebench_without_docker_returns_dependency_prompt(self):
-        not_ready = {"feature": "swebench", "ready": False, "missing": [{"id": "docker", "label": "Docker", "auto": False}]}
-        with mock.patch.object(self.server.deps, "check", lambda feature: not_ready):
-            resp = self.client.post("/api/autotrain", json=self.body(benchmarks=["swebench_verified"]))
-        self.assertEqual(resp.status_code, 409)
-        self.assertEqual(resp.json()["needs"]["feature"], "swebench")
+    def test_swebench_is_rejected_from_native_autotrain(self):
+        resp = self.client.post("/api/autotrain", json=self.body(benchmarks=["swebench_verified"]))
+        self.assertEqual(resp.status_code, 400)
+        self.assertIn("Unknown benchmark", resp.json()["detail"])
 
 
 class AutoTrainPipelineTests(unittest.TestCase):

@@ -132,7 +132,7 @@ class ServerTests(unittest.TestCase):
                                            max_seq_length=value)
             self.assertEqual(req.max_seq_length, value)
         self.assertEqual(self.server.CONTEXT_WINDOW_OPTIONS,
-                         [2048, 4096, 8192, 16384, 32768, 65536, 131072, 200000, 500000, 1000000])
+                         [512, 1024, 2048, 4096, 8192, 16384, 32768, 65536, 131072, 200000, 500000, 1000000])
         for bad in (128, 100000, 0, -1, 1000001):
             with self.assertRaises(ValidationError):
                 self.server.TrainRequest(model="ml", dataset_id="abc123",
