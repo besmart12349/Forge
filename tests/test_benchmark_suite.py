@@ -89,6 +89,20 @@ class ExpandedScoringTests(unittest.TestCase):
             self.assertTrue((Path(temp) / "predictions" / "boolq.jsonl").exists())
             self.assertTrue((Path(temp) / "predictions" / "bbh_logical_deduction.jsonl").exists())
 
+    def test_swebench_registry_includes_lite_and_verified(self):
+        self.assertIn("swebench_lite", self.runner.SUPPORTED_BENCHMARKS)
+        self.assertIn("swebench_verified", self.runner.SUPPORTED_BENCHMARKS)
+        self.assertEqual(self.runner.BENCHMARKS["swebench_lite"]["max_samples"], 300)
+        self.assertEqual(self.runner.BENCHMARKS["swebench_verified"]["max_samples"], 500)
+
+    def test_swebench_patch_extractor_handles_fenced_diff(self):
+        patch = "diff --git a/example.py b/example.py\n--- a/example.py\n+++ b/example.py\n@@ -1 +1 @@\n-a\n+b"
+        fence = chr(96) * 3
+        self.assertEqual(self.runner._swebench_patch(fence + "diff\n" + patch + "\n" + fence), patch)
+
+    def test_swebench_patch_extractor_rejects_non_patch_text(self):
+        self.assertEqual(self.runner._swebench_patch("Here is the fix in prose."), "")
+
     def test_humaneval_extracts_python_fences(self):
         fence = chr(96) * 3
         output = fence + "python\n    return 7\n" + fence

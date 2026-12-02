@@ -37,6 +37,16 @@ DEFAULT_MAX_NEW_TOKENS = {"choice": 256, "number": 768, "text": 512}
 SCORER_NAME = "bench_scoring v" + PROMPT_VERSION
 
 BENCHMARKS = {
+    "swebench_lite": {
+        "name": "SWE-bench Lite", "dataset": "princeton-nlp/SWE-bench_Lite",
+        "split": "test", "metric": "Resolved issues (%)", "runner": "swebench", "category": "coding",
+        "max_samples": 300,
+    },
+    "swebench_verified": {
+        "name": "SWE-bench Verified", "dataset": "princeton-nlp/SWE-bench_Verified",
+        "split": "test", "metric": "Resolved issues (%)", "runner": "swebench", "category": "coding",
+        "max_samples": 500,
+    },
     "humaneval": {
         "name": "HumanEval", "dataset": "openai/openai_humaneval · openai_humaneval",
         "split": "test", "metric": "pass@1", "runner": "code", "category": "coding",
@@ -321,10 +331,11 @@ def run_qa_benchmark(request: dict, folder: Path, generate) -> dict:
             if example.subject is not None:
                 record["subject"] = example.subject
             sink.write(json.dumps(record, ensure_ascii=False) + "\n")
-            sink.flush()
+            if done % 10 == 0 or done == total:
+                sink.flush()
             if consecutive >= MAX_CONSECUTIVE_ERRORS:
                 raise RuntimeError("Stopped after " + str(MAX_CONSECUTIVE_ERRORS) + " failed requests in a row. First error: " + str(first_error))
-            if done == 1 or done % 5 == 0 or done == total:
+            if done == 1 or done % 10 == 0 or done == total:
                 print("Iter " + str(done) + "/" + str(total) + " · accuracy " + str(round(100 * correct / done, 2))
                       + "% · errors " + str(errors), flush=True)
     lo, hi = wilson_interval(correct, total)
@@ -490,7 +501,9 @@ def run_humaneval_benchmark(request: dict, folder: Path, generate) -> dict:
                 "parse": "pass" if correct else "fail", "error": error,
                 "detail": detail, "output": output[:6000],
             }, ensure_ascii=False) + "\n")
-            if index == 0 or (index + 1) % 5 == 0 or index + 1 == len(examples):
+            if (index + 1) % 10 == 0 or index + 1 == len(examples):
+                sink.flush()
+            if index == 0 or (index + 1) % 10 == 0 or index + 1 == len(examples):
                 print("Iter " + str(index + 1) + "/" + str(len(examples)) + " · pass@1 "
                       + str(round(100 * passed / (index + 1), 2)) + "%", flush=True)
     total = len(examples)
@@ -508,6 +521,109 @@ def run_humaneval_benchmark(request: dict, folder: Path, generate) -> dict:
         "finished_at": time.strftime("%Y-%m-%d %H:%M:%S"),
         "sandbox": "Local Python subprocess · AST/import allowlist · CPU/memory/file limits",
     }
+
+
+
+def _swebench_patch(output: str) -> str:
+    """Extract a unified diff without altering its patch contents."""
+    text = str(output or "").strip()
+    tick = chr(96) * 3
+    if text.startswith(tick):
+        first_newline = text.find("\n")
+        last_fence = text.rfind(tick)
+        if first_newline >= 0 and last_fence > first_newline:
+            text = text[first_newline + 1:last_fence].strip()
+    marker = text.find("diff --git ")
+    if marker < 0:
+        marker = text.find("--- a/")
+    return text[marker:].strip() if marker >= 0 else ""
+
+
+def run_swebench_benchmark(request: dict, folder: Path, generate) -> dict:
+    """Generate SWE-bench patches, then grade them with the official SWE-bench Docker harness."""
+    import shutil
+
+    benchmark = request["benchmark"]
+    info = BENCHMARKS[benchmark]
+    dataset_name = info["dataset"]
+    limit = min(int(request.get("max_samples", 25)), int(info["max_samples"]))
+    started = time.monotonic()
+    started_at = time.strftime("%Y-%m-%d %H:%M:%S")
+    if not shutil.which("docker"):
+        raise RuntimeError("SWE-bench needs a Docker-compatible container runtime. Install and start one, then retry.")
+    try:
+        import docker
+        from datasets import load_dataset
+        docker.from_env().ping()
+    except Exception as exc:
+        raise RuntimeError("SWE-bench setup is incomplete. Install the optional swebench package and datasets, and start a reachable Docker-compatible runtime. " + str(exc)[:300]) from exc
+
+    rows = load_dataset(dataset_name, split="test").shuffle(seed=SHUFFLE_SEED)
+    examples = [dict(row) for row in rows.select(range(min(limit, len(rows))))]
+    predictions_path = folder / "swebench_predictions.jsonl"
+    max_new = int(request.get("max_new_tokens") or 4096)
+    model_name = str(request.get("model") or "Forge-model").replace("/", "__")
+    with predictions_path.open("w", encoding="utf-8") as sink:
+        for index, row in enumerate(examples):
+            instance_id = str(row["instance_id"])
+            issue = str(row.get("problem_statement") or "").strip()
+            prompt = (
+                "You are solving a real software maintenance issue. Produce a minimal, correct unified git diff "
+                "that fixes the issue. Return only the patch, beginning with 'diff --git'. Do not use markdown fences.\n\n"
+                "Repository: " + str(row.get("repo") or "") + "\n"
+                "Base commit: " + str(row.get("base_commit") or "") + "\n\n"
+                "Issue:\n" + issue + "\n\nPatch:"
+            )
+            output = str(generate([{"role": "user", "content": prompt}], max_new) or "")
+            patch = _swebench_patch(output)
+            sink.write(json.dumps({
+                "instance_id": instance_id,
+                "model_name_or_path": model_name,
+                "model_patch": patch,
+            }, ensure_ascii=False) + "\n")
+            if (index + 1) % 5 == 0 or index + 1 == len(examples):
+                sink.flush()
+                print("FORGE_PROGRESS " + str(5 + round(35 * (index + 1) / max(1, len(examples))))
+                      + " Generated " + str(index + 1) + "/" + str(len(examples)) + " SWE-bench patches", flush=True)
+
+    run_id = "forge-" + str(request.get("id") or int(time.time())) + "-" + benchmark
+    harness_log = folder / "swebench-harness.log"
+    command = [
+        sys.executable, "-m", "swebench.harness.run_evaluation",
+        "--dataset_name", dataset_name, "--split", "test",
+        "--predictions_path", str(predictions_path),
+        "--max_workers", "1", "--timeout", "1800",
+        "--run_id", run_id, "--clean", "True",
+    ]
+    print("FORGE_PROGRESS 40 Running official SWE-bench issue tests (one worker)", flush=True)
+    with harness_log.open("w", encoding="utf-8") as log:
+        completed = subprocess.run(command, cwd=str(folder), stdout=log, stderr=subprocess.STDOUT, text=True, check=False)
+    report_path = folder / "logs" / "evaluation" / run_id / "results.json"
+    if completed.returncode != 0 or not report_path.is_file():
+        tail = harness_log.read_text(encoding="utf-8", errors="replace")[-3000:]
+        raise RuntimeError("Official SWE-bench harness failed (exit " + str(completed.returncode) + "). " + tail)
+    report = json.loads(report_path.read_text(encoding="utf-8"))
+    resolved = int(report.get("resolved_instances", report.get("resolved", 0)) or 0)
+    total = int(report.get("total_instances", report.get("total", len(examples))) or len(examples))
+    submitted = int(report.get("submitted_instances", len(examples)) or len(examples))
+    score = round(100 * resolved / total, 2) if total else 0.0
+    empty_patches = sum(1 for line in predictions_path.read_text(encoding="utf-8").splitlines()
+                        if not json.loads(line).get("model_patch"))
+    print("FORGE_PROGRESS 95 Official SWE-bench grading complete", flush=True)
+    return {
+        "benchmark": benchmark, "name": info["name"], "category": "coding",
+        "dataset": dataset_name, "split": "test", "metric": info["metric"],
+        "score": score, "correct": resolved, "total": total, "submitted": submitted,
+        "empty_patches": empty_patches,
+        "duration_seconds": round(time.monotonic() - started, 1),
+        "requested_samples": limit, "seed": SHUFFLE_SEED,
+        "runtime": request["runtime"], "model": request["model"],
+        "predictions_file": predictions_path.name, "harness_report": str(report_path.relative_to(folder)),
+        "harness_log": harness_log.name, "started_at": started_at,
+        "finished_at": time.strftime("%Y-%m-%d %H:%M:%S"),
+        "harness": "Official SWE-bench Docker evaluation harness · max_workers=1",
+    }
+
 
 
 def build_generator(request: dict):
@@ -631,7 +747,10 @@ def main() -> int:
         return 0
     if benchmark not in BENCHMARKS:
         raise ValueError("Unsupported benchmark.")
-    if benchmark == "humaneval":
+    if benchmark.startswith("swebench_"):
+        output_path = Path(request["output"])
+        result = run_swebench_benchmark(request, output_path.parent, build_generator(request))
+    elif benchmark == "humaneval":
         output_path = Path(request["output"])
         result = run_humaneval_benchmark(request, output_path.parent, build_generator(request))
     else:

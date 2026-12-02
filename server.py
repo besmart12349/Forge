@@ -2324,8 +2324,6 @@ def jobs() -> dict[str, Any]:
 
 @app.post("/api/evaluations")
 def create_evaluation(body: EvaluationRequest) -> dict[str, Any]:
-    if body.benchmark.startswith("swebench_"):
-        raise HTTPException(400, "SWE-bench requires a separate repository test environment and is not part of Forge's native benchmark runner.")
     if body.benchmark not in SUPPORTED_BENCHMARKS:
         raise HTTPException(400, "Choose a supported benchmark. See GET /api/benchmarks.")
     if body.runtime not in ENGINES:
@@ -2340,6 +2338,15 @@ def create_evaluation(body: EvaluationRequest) -> dict[str, Any]:
     else:
         _local_ready(body.runtime)
         _local_adapter(body.adapter_path, body.runtime)
+    if body.benchmark.startswith("swebench_"):
+        if not shutil.which("docker"):
+            raise HTTPException(400, "SWE-bench requires a running Docker-compatible container runtime. Install and start one first.")
+        try:
+            import docker
+            docker.from_env().ping()
+            import swebench  # noqa: F401
+        except Exception as exc:
+            raise HTTPException(400, "SWE-bench setup is incomplete. Install the optional swebench package and start a reachable Docker-compatible runtime. " + str(exc)[:240]) from exc
     needs = deps.check("benchmark_datasets")
     if not needs["ready"]:
         return dependency_response("benchmark_datasets", needs)
