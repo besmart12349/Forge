@@ -1995,7 +1995,6 @@ def list_benchmarks() -> dict[str, Any]:
     return {"benchmarks": [{
         "id": key, "name": spec["name"], "metric": spec["metric"],
         "dataset": spec["dataset"], "category": spec.get("category"),
-        "needs_docker": key.startswith("swebench_") or key == "humaneval",
     } for key, spec in BENCHMARKS.items()]}
 
 
@@ -2174,41 +2173,6 @@ def jobs() -> dict[str, Any]:
 
 @app.post("/api/evaluations")
 def create_evaluation(body: EvaluationRequest) -> dict[str, Any]:
-    if body.benchmark not in SUPPORTED_BENCHMARKS:
-        raise HTTPException(400, "Choose a supported benchmark. See GET /api/benchmarks.")
-    if body.runtime not in ENGINES:
-        raise HTTPException(400, "Choose one of: " + ", ".join(ENGINES) + ".")
-    if body.runtime in REMOTE_ENGINES:
-        if body.runtime == "openai_compatible" and not body.endpoint:
-            raise HTTPException(400, "Add an endpoint URL in connection settings first.")
-        try:
-            validate_endpoint(body.endpoint or DEFAULT_OLLAMA)
-        except ValueError as exc:
-            raise HTTPException(400, str(exc)) from exc
-    else:
-        _local_ready(body.runtime)
-        _local_adapter(body.adapter_path, body.runtime)
-    if body.runtime == "transformers" and body.benchmark.startswith("swebench_"):
-        raise HTTPException(400, "SWE-bench runs need MLX, Ollama, or an OpenAI-compatible endpoint. The Transformers engine is not supported for agent runs yet.")
-    if not body.benchmark.startswith("swebench_"):
-        needs = deps.check("benchmark_datasets")
-        if not needs["ready"]:
-            return dependency_response("benchmark_datasets", needs)
-    if body.benchmark == "humaneval":
-        needs = deps.check("humaneval")
-        if not needs["ready"]:
-            return dependency_response("humaneval", needs)
-    if body.benchmark == "chartqa" and body.runtime == "mlx":
-        needs = deps.check("mlx_vision")
-        if not needs["ready"]:
-            return dependency_response("mlx_vision", needs)
-    if body.benchmark.startswith("swebench_"):
-        needs = deps.check("swebench")
-        if not needs["ready"]:
-            return dependency_response("swebench", needs)
-        free_gb = shutil.disk_usage(DATA).free / (1024 ** 3)
-        if free_gb < 120:
-            raise HTTPException(507, "SWE-bench recommends at least 120 GB of free storage for its Docker image cache. This Mac currently has " + str(round(free_gb)) + " GB free.")
     eval_id = uuid.uuid4().hex[:12]
     folder = EVALUATIONS / eval_id
     folder.mkdir(parents=True)
@@ -2230,7 +2194,7 @@ def create_evaluation_suite(body: EvaluationSuiteRequest) -> Any:
     if unknown:
         raise HTTPException(400, "Unknown benchmark: " + ", ".join(unknown) + ".")
     if any(key.startswith("swebench_") for key in benchmarks):
-        raise HTTPException(400, "SWE-bench must be run on its own. It launches a separate coding agent and Docker grader.")
+        raise HTTPException(400, "SWE-bench requires a separate repository test environment and is not supported by the native benchmark runner.")
 
     if body.runtime not in ENGINES:
         raise HTTPException(400, "Choose one of: " + ", ".join(ENGINES) + ".")
@@ -2248,10 +2212,6 @@ def create_evaluation_suite(body: EvaluationSuiteRequest) -> Any:
     needs = deps.check("benchmark_datasets")
     if not needs["ready"]:
         return dependency_response("benchmark_datasets", needs)
-    if "humaneval" in benchmarks:
-        needs = deps.check("humaneval")
-        if not needs["ready"]:
-            return dependency_response("humaneval", needs)
     if "chartqa" in benchmarks:
         if body.runtime == "mlx":
             needs = deps.check("mlx_vision")

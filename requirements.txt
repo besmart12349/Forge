@@ -4,5 +4,4 @@ python-multipart>=0.0.9
 mlx-lm[train]>=0.25,<1; platform_system == "Darwin" and platform_machine == "arm64"
 psutil>=5.9,<8
 datasets>=3,<5
-mini-swe-agent>=2,<3
-swebench>=2,<5
+

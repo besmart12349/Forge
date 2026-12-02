@@ -4,7 +4,6 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
-from types import SimpleNamespace
 from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -96,23 +95,24 @@ class ExpandedScoringTests(unittest.TestCase):
         code = self.runner._human_eval_code(output, "def f():\n")
         self.assertEqual(code, "    return 7")
 
-    def test_humaneval_uses_restricted_docker_flags(self):
+    def test_humaneval_runs_in_local_restricted_python(self):
         row = {
-            "prompt": "def f():\n",
-            "test": "def check(candidate):\n    assert candidate() == 7",
+            "prompt": "def f():\\n",
+            "test": "def check(candidate):\\n    assert candidate() == 7",
             "entry_point": "f",
         }
-        fake = SimpleNamespace(returncode=0, stdout="", stderr="")
-        with patch.object(self.runner.subprocess, "run", return_value=fake) as run:
-            passed, _ = self.runner._run_humaneval_test(row, "    return 7")
-        self.assertTrue(passed)
-        command = run.call_args.args[0]
-        self.assertIn("--network", command)
-        self.assertIn("none", command)
-        self.assertIn("--read-only", command)
-        self.assertIn("--cap-drop", command)
-        self.assertIn("--memory", command)
-        self.assertNotIn("shell", command)
+        passed, detail = self.runner._run_humaneval_test(row, "    return 7")
+        self.assertTrue(passed, detail)
+
+    def test_humaneval_blocks_unsafe_imports(self):
+        row = {
+            "prompt": "def f():\\n",
+            "test": "def check(candidate):\\n    assert candidate() == 7",
+            "entry_point": "f",
+        }
+        passed, detail = self.runner._run_humaneval_test(row, "    import os\\n    return 7")
+        self.assertFalse(passed)
+        self.assertIn("not allowed", detail)
 
 
 if __name__ == "__main__":

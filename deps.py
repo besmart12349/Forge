@@ -272,7 +272,7 @@ REGISTRY: dict[str, Dependency] = {dep.id: dep for dep in [
 
 FEATURES: dict[str, tuple[str, tuple[str, ...]]] = {
     "swebench": ("SWE-bench runs", ("docker", "docker_daemon", "minisweagent", "swebench")),
-    "humaneval": ("HumanEval sandbox", ("docker", "docker_daemon", "datasets")),
+    "humaneval": ("HumanEval local runner", ("datasets",)),
     "benchmark_datasets": ("Public benchmark datasets", ("datasets",)),
     "mlx_training": ("MLX training", ("mlx_lm",)),
     "mlx_vision": ("MLX vision", ("mlx_vlm",)),

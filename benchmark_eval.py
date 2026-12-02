@@ -17,12 +17,10 @@ import os
 import platform
 import re
 import tempfile
-import shutil
-import socket
+import ast
 import subprocess
 import sys
 import time
-import urllib.request
 from pathlib import Path
 from typing import Any
 
@@ -105,20 +103,8 @@ BENCHMARKS = {
         "metric": "Multiple-choice accuracy",
         "answer_type": "choice",
     },
-    "swebench_lite": {
-        "name": "SWE-bench Lite",
-        "dataset": "SWE-bench/SWE-bench_Lite",
-        "split": "test",
-        "metric": "Issues resolved (%)",
-        "max_samples": 300,
-    },
-    "swebench_verified": {
-        "name": "SWE-bench Verified",
-        "dataset": "SWE-bench/SWE-bench_Verified",
-        "split": "test",
-        "metric": "Issues resolved (%)",
-        "max_samples": 500,
-    },
+
+
     "mmlu_pro": {
         "name": "MMLU-Pro",
         "dataset": "TIGER-Lab/MMLU-Pro",
@@ -154,8 +140,7 @@ for _benchmark_id, _category in {
     "arc_challenge": "reasoning", "hellaswag": "commonsense", "gsm8k": "math",
     "mmlu": "knowledge", "mmlu_pro": "knowledge", "arc_easy": "science",
     "winogrande": "commonsense", "truthfulqa_mc1": "truthfulness",
-    "gpqa_diamond": "expert_reasoning", "swebench_lite": "coding",
-    "swebench_verified": "coding",
+    "gpqa_diamond": "expert_reasoning",
 }.items():
     BENCHMARKS[_benchmark_id].setdefault("category", _category)
 
@@ -374,22 +359,6 @@ def run_qa_benchmark(request: dict, folder: Path, generate) -> dict:
     return result
 
 
-def _ensure_humaneval_docker() -> None:
-    """Require a live Docker daemon and pull the small Python test image once."""
-    if not shutil.which("docker"):
-        raise RuntimeError("HumanEval needs Docker. Install Docker Desktop, then retry.")
-    info = subprocess.run(["docker", "info"], capture_output=True, text=True, timeout=15)
-    if info.returncode:
-        raise RuntimeError("Docker is installed but its engine is not running. Start Docker Desktop and retry.")
-    image = "python:3.11-slim"
-    inspect = subprocess.run(["docker", "image", "inspect", image], capture_output=True, text=True, timeout=20)
-    if inspect.returncode:
-        print("FORGE_PROGRESS 4 Downloading the isolated Python test image", flush=True)
-        pulled = subprocess.run(["docker", "pull", image], capture_output=True, text=True, timeout=300)
-        if pulled.returncode:
-            raise RuntimeError("Could not download the HumanEval Python sandbox image: " + (pulled.stderr or pulled.stdout)[-700:])
-
-
 def _human_eval_code(output: str, prompt: str) -> str:
     """Extract a Python completion, accepting either fenced or plain model output."""
     text = str(output or "").strip()
@@ -402,34 +371,94 @@ def _human_eval_code(output: str, prompt: str) -> str:
 
 
 def _run_humaneval_test(row: dict, completion: str, timeout: int = 15) -> tuple[bool, str]:
-    """Execute one generated completion inside a networkless, resource-limited Docker container."""
-    source = str(row["prompt"]) + completion + "\n\n" + str(row["test"]) + "\ncheck(" + str(row["entry_point"]) + ")\n"
-    container_name = "forge-humaneval-" + str(os.getpid()) + "-" + str(time.time_ns())
-    command = [
-        "docker", "run", "--rm", "--name", container_name, "--network", "none",
-        "--memory", "256m", "--memory-swap", "256m", "--cpus", "1", "--pids-limit", "64",
-        "--read-only", "--tmpfs", "/tmp:rw,noexec,nosuid,size=8m",
-        "--cap-drop", "ALL", "--security-opt", "no-new-privileges", "--user", "65534:65534",
-        "--env", "PYTHONDONTWRITEBYTECODE=1", "python:3.11-slim",
-        "python", "-I", "-c", "import sys; exec(compile(sys.stdin.read(), '<humaneval>', 'exec'))",
-    ]
+    """Run generated code in a constrained, dependency-free Python subprocess.
+
+    This is a lightweight local execution boundary, not a replacement for a
+    VM/container against hostile code. Generated completions are AST-checked,
+    restricted to a small builtins/import allowlist, and resource-limited.
+    """
+    allowed_imports = {
+        "math", "typing", "collections", "itertools", "functools", "heapq",
+        "bisect", "operator", "string", "re", "statistics", "fractions",
+        "decimal", "cmath",
+    }
+    blocked_names = {
+        "eval", "exec", "compile", "open", "input", "breakpoint", "globals",
+        "locals", "vars", "getattr", "setattr", "delattr", "help", "dir",
+    }
     try:
-        result = subprocess.run(command, input=source, text=True, capture_output=True, timeout=timeout)
+        tree = ast.parse("def forge_candidate():\\n" + (completion or "    pass"))
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Name) and (node.id.startswith("_") or node.id in blocked_names):
+                return False, "Rejected unsafe identifier: " + node.id
+            if isinstance(node, ast.Attribute) and node.attr.startswith("_"):
+                return False, "Rejected private/dunder attribute access."
+            if isinstance(node, ast.Import):
+                for alias in node.names:
+                    if alias.name.split(".")[0] not in allowed_imports:
+                        return False, "Import is not allowed in the local benchmark runner: " + alias.name
+            if isinstance(node, ast.ImportFrom):
+                if not node.module or node.module.split(".")[0] not in allowed_imports:
+                    return False, "Import is not allowed in the local benchmark runner: " + str(node.module)
+                if any(alias.name.startswith("_") for alias in node.names):
+                    return False, "Private imports are not allowed."
+    except SyntaxError as exc:
+        return False, "Generated code has a syntax error: " + str(exc)
+
+    source = (
+        str(row["prompt"]) + completion + "\\n\\n" + str(row["test"])
+        + "\\ncheck(" + str(row["entry_point"]) + ")\\n"
+    )
+    runner = r"""
+import builtins, importlib, sys
+try:
+    import resource
+    resource.setrlimit(resource.RLIMIT_CPU, (8, 9))
+    resource.setrlimit(resource.RLIMIT_AS, (1024 * 1024 * 1024, 1024 * 1024 * 1024))
+    resource.setrlimit(resource.RLIMIT_FSIZE, (1024 * 1024, 1024 * 1024))
+    resource.setrlimit(resource.RLIMIT_NOFILE, (32, 32))
+    resource.setrlimit(resource.RLIMIT_CORE, (0, 0))
+except (ImportError, OSError, ValueError, AttributeError):
+    pass
+allowed = {"math", "typing", "collections", "itertools", "functools", "heapq",
+           "bisect", "operator", "string", "re", "statistics", "fractions",
+           "decimal", "cmath"}
+def safe_import(name, globals=None, locals=None, fromlist=(), level=0):
+    if level or name.split(".")[0] not in allowed:
+        raise ImportError("Import blocked by Forge's local benchmark runner: " + name)
+    return importlib.import_module(name)
+names = (
+    "abs all any bin bool bytearray bytes callable chr classmethod complex "
+    "dict divmod enumerate filter float format frozenset int isinstance "
+    "issubclass iter len list map max min next object oct ord pow property "
+    "range repr reversed round set slice sorted staticmethod str sum super "
+    "tuple zip __build_class__ BaseException Exception ArithmeticError "
+    "AssertionError AttributeError IndexError KeyError LookupError "
+    "NameError NotImplementedError OverflowError RuntimeError StopIteration "
+    "TypeError ValueError ZeroDivisionError"
+).split()
+safe = {name: getattr(builtins, name) for name in names}
+safe["__import__"] = safe_import
+namespace = {"__builtins__": safe, "__name__": "__main__"}
+code = sys.stdin.read()
+exec(compile(code, "<humaneval>", "exec"), namespace, namespace)
+"""
+    try:
+        result = subprocess.run(
+            [sys.executable, "-I", "-S", "-c", runner],
+            input=source, text=True, capture_output=True, timeout=timeout,
+            cwd=str(Path(__file__).resolve().parent),
+        )
         detail = (result.stderr or result.stdout or "")[-1200:]
         return result.returncode == 0, detail
     except subprocess.TimeoutExpired:
-        try:
-            subprocess.run(["docker", "rm", "-f", container_name], capture_output=True, text=True, timeout=10)
-        except Exception:
-            pass
         return False, "Execution timed out after " + str(timeout) + " seconds."
     except OSError as exc:
-        return False, "Docker execution failed: " + str(exc)
+        return False, "Local Python execution failed: " + str(exc)
 
 
 def run_humaneval_benchmark(request: dict, folder: Path, generate) -> dict:
-    """Score HumanEval pass@1 with generated code confined to a hardened Docker sandbox."""
-    _ensure_humaneval_docker()
+    """Score HumanEval pass@1 with Forge's local constrained Python runner."""
     from datasets import load_dataset
 
     started = time.monotonic()
@@ -478,207 +507,8 @@ def run_humaneval_benchmark(request: dict, folder: Path, generate) -> dict:
         "runtime": request["runtime"], "model": request["model"],
         "predictions_file": predictions_path.name, "started_at": started_at,
         "finished_at": time.strftime("%Y-%m-%d %H:%M:%S"),
-        "sandbox": "Docker · no network · read-only root · 256 MB RAM · 1 CPU",
+        "sandbox": "Local Python subprocess · AST/import allowlist · CPU/memory/file limits",
     }
-
-
-def run_swebench(request: dict) -> int:
-    benchmark = request["benchmark"]
-    info = BENCHMARKS[benchmark]
-    count = min(int(request["max_samples"]), int(info["max_samples"]))
-    subset = "lite" if benchmark == "swebench_lite" else "verified"
-    dataset_id = info["dataset"].split(" · ")[0]
-    folder = Path(request["output"]).parent.resolve()
-    predictions_dir = folder / "predictions"
-    predictions_dir.mkdir(exist_ok=True)
-
-    from minisweagent.config import builtin_config_dir
-    import yaml
-
-    base_config = builtin_config_dir / "benchmarks" / "swebench.yaml"
-    if not base_config.exists():
-        raise RuntimeError("Mini-SWE-agent is installed, but its SWE-bench configuration is missing.")
-    overlay_path = folder / "swebench-model.yaml"
-    endpoint = request.get("endpoint") or ""
-    if request["runtime"] == "mlx":
-        with socket.socket() as sock:
-            sock.bind(("127.0.0.1", 0))
-            port = sock.getsockname()[1]
-        endpoint = "http://127.0.0.1:" + str(port) + "/v1"
-        model_command = [sys.executable, "-m", "mlx_lm.server", "--model", request["model"], "--host", "127.0.0.1", "--port", str(port)]
-        if request.get("adapter_path"):
-            model_command.extend(["--adapter-path", request["adapter_path"]])
-        model_process = subprocess.Popen(model_command, cwd=folder, stdout=subprocess.DEVNULL, stderr=subprocess.STDOUT)
-        try:
-            deadline = time.monotonic() + 900
-            while time.monotonic() < deadline:
-                if model_process.poll() is not None:
-                    raise RuntimeError("The local MLX server stopped before it became ready.")
-                try:
-                    with urllib.request.urlopen(endpoint + "/models", timeout=2):
-                        break
-                except Exception:
-                    time.sleep(2)
-            else:
-                raise RuntimeError("Timed out waiting for the local MLX model server to load.")
-        except Exception:
-            model_process.terminate()
-            model_process.wait(timeout=10)
-            raise
-    else:
-        model_process = None
-        if request["runtime"] == "ollama" and not endpoint:
-            endpoint = DEFAULT_OLLAMA
-        if endpoint and not endpoint.rstrip("/").endswith("/v1"):
-            endpoint = endpoint.rstrip("/") + "/v1"
-
-    if not endpoint:
-        raise ValueError("SWE-bench needs a model runtime endpoint.")
-    overlay = {
-        "model": {
-            "model_class": "litellm",
-            "model_name": "openai/" + request["model"],
-            "model_kwargs": {"api_base": endpoint},
-        },
-        "agent": {"cost_limit": float(request.get("cost_limit", 0.5))},
-        "environment": {"environment_class": "docker"},
-    }
-    overlay_path.write_text(yaml.safe_dump(overlay, sort_keys=False), encoding="utf-8")
-    mini_extra = Path(sys.prefix) / "bin" / "mini-extra"
-    located = shutil.which("mini-extra")
-    if not mini_extra.is_file() and located:
-        mini_extra = Path(located)
-    if not mini_extra.is_file():
-        if model_process:
-            model_process.terminate()
-            model_process.wait(timeout=10)
-        raise RuntimeError("SWE-bench agent runner is missing. Restart Forge to install its added requirements.")
-    env = os.environ.copy()
-    if request.get("api_key"):
-        env["OPENAI_API_KEY"] = request["api_key"]
-    elif request["runtime"] == "mlx":
-        env["OPENAI_API_KEY"] = "forge-local"
-    command = [
-        str(mini_extra), "swebench", "--config", str(base_config), "--config", str(overlay_path),
-        "--model", "openai/" + request["model"], "--subset", subset, "--split", "test",
-        "--slice", "0:" + str(count), "--workers", "1", "--output", str(predictions_dir),
-    ]
-    try:
-        print("FORGE_PROGRESS 5 Loading SWE-bench task set", flush=True)
-        print("SWE Agent starting · " + str(count) + " issue(s) · Docker execution", flush=True)
-        agent = subprocess.Popen(command, cwd=folder, env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, encoding="utf-8", errors="replace", bufsize=1)
-        assert agent.stdout is not None
-        for line in agent.stdout:
-            if line.strip():
-                print(line.rstrip()[-900:], flush=True)
-        code = agent.wait()
-        if code:
-            raise RuntimeError("SWE agent exited with code " + str(code) + ". See the run log for details.")
-        prediction_file = predictions_dir / "preds.json"
-        if not prediction_file.exists():
-            candidates = list(predictions_dir.glob("preds*.json"))
-            if not candidates:
-                raise RuntimeError("SWE agent completed without writing a predictions file.")
-            prediction_file = candidates[0]
-        print("FORGE_PROGRESS 35 Patch generation complete · " + str(count) + " issue(s)", flush=True)
-        print("Starting official SWE-bench Docker grader…", flush=True)
-        print("FORGE_PROGRESS 40 Official Docker grader running", flush=True)
-        grader = [sys.executable, "-m", "swebench.harness.run_evaluation", "--dataset_name", dataset_id, "--predictions_path", str(prediction_file), "--max_workers", "1", "--run_id", str(request["id"]), "--cache_level", "env", "--clean", "True"]
-        result = subprocess.Popen(grader, cwd=folder, env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, encoding="utf-8", errors="replace", bufsize=1)
-        assert result.stdout is not None
-        for line in result.stdout:
-            if line.strip():
-                print(line.rstrip()[-900:], flush=True)
-        code = result.wait()
-        if code:
-            raise RuntimeError("Official SWE-bench grader exited with code " + str(code) + ". Check Docker and the SWE-bench logs.")
-        result_paths = list((folder / "logs" / "evaluation").glob("*/results.json"))
-        if not result_paths:
-            raise RuntimeError("SWE-bench finished but its results.json file was not found.")
-        report = json.loads(result_paths[0].read_text(encoding="utf-8"))
-        resolved = report.get("resolved_ids") or report.get("resolved", [])
-        resolved_count = len(resolved) if isinstance(resolved, list) else int(resolved or 0)
-        total_count = int(report.get("submitted_instances", count) or count)
-        for key in ("submitted_ids", "submitted_instances", "total_instances"):
-            value = report.get(key)
-            if isinstance(value, list):
-                total_count = len(value)
-                break
-            if isinstance(value, int) and value > 0:
-                total_count = value
-                break
-        score = round(resolved_count * 100 / total_count, 2) if total_count else 0
-        output = {
-            "benchmark": benchmark, "name": info["name"], "dataset": info["dataset"], "split": info["split"],
-            "metric": info["metric"], "score": score, "correct": resolved_count, "total": total_count,
-            "requested_samples": count, "runtime": request["runtime"], "model": request["model"],
-        }
-        output_path = Path(request["output"])
-        previous = json.loads(output_path.read_text(encoding="utf-8")) if output_path.exists() else {}
-        previous.update(output)
-        output_path.write_text(json.dumps(previous, indent=2), encoding="utf-8")
-        print("FORGE_PROGRESS 98 Official grading complete · compiling results", flush=True)
-        print("FORGE_RESULT " + json.dumps(output, separators=(",", ":")), flush=True)
-        return 0
-    finally:
-        if model_process and model_process.poll() is None:
-            model_process.terminate()
-            try:
-                model_process.wait(timeout=10)
-            except subprocess.TimeoutExpired:
-                model_process.kill()
-
-
-
-def build_generator(request: dict):
-    """Return one reusable generate(messages, max_tokens, image=None) adapter."""
-    runtime = request["runtime"]
-    if runtime == "mlx":
-        state = {"model": None, "tokenizer": None, "sampler": None}
-
-        def run_mlx(messages, max_tokens, image=None):
-            if image:
-                from vision_local import mlx_vision_generate
-                return mlx_vision_generate(
-                    request["model"], request.get("adapter_path") or None, messages, image,
-                    max_tokens, 0.0, 1.0,
-                )
-            if state["model"] is None:
-                from mlx_lm import load
-                from mlx_lm.sample_utils import make_sampler
-                state["model"], state["tokenizer"] = load(
-                    request["model"], adapter_path=request.get("adapter_path") or None
-                )
-                state["sampler"] = make_sampler(0.0)
-            model, tokenizer = state["model"], state["tokenizer"]
-            if getattr(tokenizer, "chat_template", None):
-                formatted = tokenizer.apply_chat_template(messages, tokenize=False, add_generation_prompt=True)
-            else:
-                formatted = "\n\n".join(m["role"].capitalize() + ": " + m["content"] for m in messages) + "\n\nAssistant:"
-            from mlx_lm import generate
-            return generate(model, tokenizer, prompt=formatted, max_tokens=max_tokens,
-                            sampler=state["sampler"], verbose=False)
-
-        return run_mlx
-    if runtime == "transformers":
-        def run_transformers(messages, max_tokens, image=None):
-            if image:
-                return transformers_vision_generate(
-                    request["model"], request.get("adapter_path") or None, messages, image,
-                    max_tokens=max_tokens, temperature=0.0, top_p=1.0,
-                )
-            return transformers_generate(
-                request["model"], request.get("adapter_path") or None, messages,
-                max_tokens=max_tokens, temperature=0.0, top_p=1.0,
-            )
-
-        return run_transformers
-    engine = remote_engine(runtime, request.get("endpoint"), request["model"], request.get("api_key"))
-
-    def run_remote(messages, max_tokens, image=None):
-        return engine.generate(messages, max_tokens=max_tokens, temperature=0.0, top_p=1.0, image=image)
-
-    return run_remote
 
 
 def run_suite(request: dict, folder: Path, generate=None) -> dict:
@@ -751,8 +581,6 @@ def main() -> int:
         return 0
     if benchmark not in BENCHMARKS:
         raise ValueError("Unsupported benchmark.")
-    if benchmark.startswith("swebench_"):
-        return run_swebench(request)
     if benchmark == "humaneval":
         output_path = Path(request["output"])
         result = run_humaneval_benchmark(request, output_path.parent, build_generator(request))
