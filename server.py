@@ -156,13 +156,13 @@ def apply_log_line(job: dict[str, Any], raw: str) -> None:
         peak = PEAK_MEM_RE.search(line)
         if peak:
             job["peak_memory"] = peak.group(1) + " " + peak.group(2)
-    profile_match = re.search(r"FORGE_MEMORY_PROFILE\\s+(\\{.*\\})", line)
+    profile_match = re.search(r"FORGE_MEMORY_PROFILE\s+(\{.*\})", line)
     if profile_match:
         try:
             job["memory_profile"] = json.loads(profile_match.group(1))
         except json.JSONDecodeError:
             pass
-    memory_match = re.search(r"FORGE_MEMORY_GUARD\\s+(\\{.*\\})", line)
+    memory_match = re.search(r"FORGE_MEMORY_GUARD\s+(\{.*\})", line)
     if memory_match:
         try:
             snapshot = json.loads(memory_match.group(1))
