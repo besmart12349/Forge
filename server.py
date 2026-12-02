@@ -2173,6 +2173,29 @@ def jobs() -> dict[str, Any]:
 
 @app.post("/api/evaluations")
 def create_evaluation(body: EvaluationRequest) -> dict[str, Any]:
+    if body.benchmark.startswith("swebench_"):
+        raise HTTPException(400, "SWE-bench requires a separate repository test environment and is not part of Forge's native benchmark runner.")
+    if body.benchmark not in SUPPORTED_BENCHMARKS:
+        raise HTTPException(400, "Choose a supported benchmark. See GET /api/benchmarks.")
+    if body.runtime not in ENGINES:
+        raise HTTPException(400, "Choose one of: " + ", ".join(ENGINES) + ".")
+    if body.runtime in REMOTE_ENGINES:
+        if body.runtime == "openai_compatible" and not body.endpoint:
+            raise HTTPException(400, "Add an endpoint URL in connection settings first.")
+        try:
+            validate_endpoint(body.endpoint or DEFAULT_OLLAMA)
+        except ValueError as exc:
+            raise HTTPException(400, str(exc)) from exc
+    else:
+        _local_ready(body.runtime)
+        _local_adapter(body.adapter_path, body.runtime)
+    needs = deps.check("benchmark_datasets")
+    if not needs["ready"]:
+        return dependency_response("benchmark_datasets", needs)
+    if body.benchmark == "chartqa" and body.runtime == "mlx":
+        needs = deps.check("mlx_vision")
+        if not needs["ready"]:
+            return dependency_response("mlx_vision", needs)
     eval_id = uuid.uuid4().hex[:12]
     folder = EVALUATIONS / eval_id
     folder.mkdir(parents=True)
@@ -2183,6 +2206,7 @@ def create_evaluation(body: EvaluationRequest) -> dict[str, Any]:
     request_data = {"id": eval_id, "benchmark": body.benchmark, "model": body.model, "runtime": body.runtime, "adapter_path": (str(_local_adapter(body.adapter_path, body.runtime)) if body.adapter_path else None) if body.runtime in {"mlx", "transformers"} else None, "endpoint": body.endpoint, "api_key": body.api_key, "max_samples": body.max_samples, "cost_limit": body.cost_limit, "max_new_tokens": body.max_new_tokens, "output": str(folder / "evaluation.json")}
     start_job(eval_id, [sys.executable, str(ROOT / "benchmark_eval.py")], input_data=json.dumps(request_data))
     return {"id": eval_id, "status": "queued"}
+
 
 @app.post("/api/evaluations/suite")
 def create_evaluation_suite(body: EvaluationSuiteRequest) -> Any:
