@@ -1168,7 +1168,7 @@ def dependency_response(feature: str, needs: dict[str, Any]) -> JSONResponse:
 # can exhaust unified memory.
 CONTEXT_WINDOW_OPTIONS = [512, 1024, 2048, 4096, 8192, 16384, 32768, 65536, 131072, 200000, 500000, 1000000]
 CONTEXT_WINDOW_DEFAULT = 2048
-CPT_CONTEXT_WINDOW_DEFAULT = 1024
+CPT_CONTEXT_WINDOW_DEFAULT = 512
 CPT_BATCH_SIZE = 1
 
 
@@ -2056,8 +2056,9 @@ def train(body: TrainRequest) -> dict[str, Any]:
             command = [sys.executable, str(Path(__file__).resolve().parent / "cpt_train.py")] + command[4:]
     if not (is_vision and body.compute_target == "local"):
         # mlx-lm flags do not apply to the mlx-vlm training command above.
-        if body.save_every:
-            command += ["--save-every", str(body.save_every)]
+        effective_save_every = body.save_every or (50 if body.training_mode == "cpt" else None)
+        if effective_save_every:
+            command += ["--save-every", str(effective_save_every)]
         if body.seed is not None:
             command += ["--seed", str(body.seed)]
         if body.num_layers is not None:
@@ -2089,7 +2090,7 @@ def train(body: TrainRequest) -> dict[str, Any]:
             command += ["--resume-adapter-file", str(resume_file)]
     effective_num_layers = body.num_layers if body.num_layers is not None else (-1 if body.fine_tune_type == "full" else None)
     effective_grad_checkpoint = body.grad_checkpoint or body.training_mode == "cpt"
-    meta = {"id": run_id, "model": body.model, "dataset_id": dataset_id, "dataset_ids": dataset_ids, "dataset_formats": known_formats, "cpt_converted_to_text": body.training_mode == "cpt", "iterations": body.iterations, "learning_rate": body.learning_rate, "batch_size": CPT_BATCH_SIZE if body.training_mode == "cpt" else body.batch_size, "fine_tune_type": body.fine_tune_type, "training_mode": body.training_mode, "reasoning_training": body.reasoning_training, "reasoning_emphasis": body.reasoning_emphasis, "think_rows": think["think_rows"], "think_blocks": think["think_blocks"], "reasoning_rows": think["reasoning_rows"], "reasoning_blocks": think["reasoning_blocks"], "reasoning_answer_rows": think["reasoning_answer_rows"], "reasoning_added_rows": plan.get("reasoning_added_rows", 0), "reasoning_train_percent": plan.get("reasoning_train_percent", 0.0), "vision_rows": vstats["vision_rows"], "image_refs": vstats["image_refs"], "max_seq_length": body.max_seq_length or (CPT_CONTEXT_WINDOW_DEFAULT if body.training_mode == "cpt" else None), "save_every": body.save_every, "steps_per_report": body.steps_per_report, "seed": body.seed, "num_layers": effective_num_layers, "grad_checkpoint": effective_grad_checkpoint, "validation_fraction": body.validation_fraction, "steps_per_eval": body.steps_per_eval, "train_examples": train_examples, "valid_examples": valid_examples, "adapter_path": str(adapter_dir), "compute_target": body.compute_target, "status": "queued", "base_parameters": None, "adapter_parameters": None, "total_parameters": None, "parameter_count_source": None, "parameter_count_error": None, "trained_tokens": None, "trained_tokens_approximate": False, "trained_tokens_offset": resume_token_offset, "trained_tokens_offset_approximate": resume_token_offset_approximate, "created_at": now()}
+    meta = {"id": run_id, "model": body.model, "dataset_id": dataset_id, "dataset_ids": dataset_ids, "dataset_formats": known_formats, "cpt_converted_to_text": body.training_mode == "cpt", "iterations": body.iterations, "learning_rate": body.learning_rate, "batch_size": CPT_BATCH_SIZE if body.training_mode == "cpt" else body.batch_size, "fine_tune_type": body.fine_tune_type, "training_mode": body.training_mode, "reasoning_training": body.reasoning_training, "reasoning_emphasis": body.reasoning_emphasis, "think_rows": think["think_rows"], "think_blocks": think["think_blocks"], "reasoning_rows": think["reasoning_rows"], "reasoning_blocks": think["reasoning_blocks"], "reasoning_answer_rows": think["reasoning_answer_rows"], "reasoning_added_rows": plan.get("reasoning_added_rows", 0), "reasoning_train_percent": plan.get("reasoning_train_percent", 0.0), "vision_rows": vstats["vision_rows"], "image_refs": vstats["image_refs"], "max_seq_length": body.max_seq_length or (CPT_CONTEXT_WINDOW_DEFAULT if body.training_mode == "cpt" else None), "save_every": body.save_every or (50 if body.training_mode == "cpt" else None), "steps_per_report": body.steps_per_report, "seed": body.seed, "num_layers": effective_num_layers, "grad_checkpoint": effective_grad_checkpoint, "validation_fraction": body.validation_fraction, "steps_per_eval": body.steps_per_eval, "train_examples": train_examples, "valid_examples": valid_examples, "adapter_path": str(adapter_dir), "compute_target": body.compute_target, "status": "queued", "base_parameters": None, "adapter_parameters": None, "total_parameters": None, "parameter_count_source": None, "parameter_count_error": None, "trained_tokens": None, "trained_tokens_approximate": False, "trained_tokens_offset": resume_token_offset, "trained_tokens_offset_approximate": resume_token_offset_approximate, "created_at": now()}
     (run_dir / "run.json").write_text(json.dumps(meta, indent=2), encoding="utf-8")
     with LOCK:
         JOBS[run_id] = {**meta, "kind": "training", "status": "queued", "progress": 0, "step": 0, "loss": None, "logs": []}
