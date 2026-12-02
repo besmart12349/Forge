@@ -59,7 +59,7 @@ def fit_rows_to_context(argv: list[str]) -> None:
 
 if __name__ == "__main__":
     sys.argv = [sys.argv[0], *low_memory_profile(sys.argv[1:])]
-    os.environ.setdefault("FORGE_CPT_LOSS_CHUNK", "64")
+    os.environ.setdefault("FORGE_CPT_LOSS_CHUNK", "32")
     fit_rows_to_context(sys.argv[1:])
     if not install():
         raise RuntimeError(
