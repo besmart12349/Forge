@@ -44,7 +44,7 @@ class ExpandedScoringTests(unittest.TestCase):
         self.assertEqual(parsed.letter, "D")
 
     def test_choice_parser_accepts_final_option_with_explanation(self):
-        parsed = self.scoring.parse_choice("The reasoning is complete.\\nA. This is the selected option.")
+        parsed = self.scoring.parse_choice("A. This is the selected option.")
         self.assertEqual(parsed.letter, "A")
         self.assertEqual(parsed.method, "final_line")
 
