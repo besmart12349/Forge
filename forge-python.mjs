@@ -53,6 +53,13 @@ export function createVenv(basePython, root = APP_ROOT, run = spawnSync) {
   }
 }
 
+export function verifyRuntimeDependencies(python, root = APP_ROOT, run = spawnSync) {
+  const result = run(python, ["-c", "import fastapi, uvicorn, multipart, psutil"], { cwd: root, stdio: "ignore" });
+  if (result.error || result.status !== 0) {
+    throw new Error("Forge's Python packages are missing or incomplete. Run npm run setup:python and resolve any setup errors before launching.");
+  }
+}
+
 async function main() {
   let python;
   let args;
@@ -69,6 +76,7 @@ async function main() {
     } else {
       python = requireVenvPython();
       selectPython({ env: { PYTHON: python } });
+      verifyRuntimeDependencies(python);
     }
   } catch (error) {
     console.error(error.message);

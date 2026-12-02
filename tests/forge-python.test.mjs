@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { createVenv, pythonArgs, requireVenvPython, selectPython, venvPythonPath } from "../forge-python.mjs";
+import { createVenv, pythonArgs, requireVenvPython, selectPython, venvPythonPath, verifyRuntimeDependencies } from "../forge-python.mjs";
 
 test("prefers a supported Python when the default python3 is too old", () => {
   const seen = [];
@@ -36,6 +36,8 @@ test("installs and runs Forge from its isolated Python environment", () => {
     return { status: 0, error: null };
   });
   assert.deepEqual(created, { python: "python3.12", args: ["-m", "venv", ".venv"], cwd: "/forge" });
+  assert.throws(() => verifyRuntimeDependencies("/forge/.venv/bin/python", "/forge", () => ({ status: 1, error: null })), /setup:python/);
+  assert.doesNotThrow(() => verifyRuntimeDependencies("/forge/.venv/bin/python", "/forge", () => ({ status: 0, error: null })));
   assert.deepEqual(pythonArgs("setup"), ["-m", "pip", "install", "-r", "requirements.txt"]);
   assert.deepEqual(pythonArgs("serve"), ["-m", "uvicorn", "forge_app:app", "--host", "127.0.0.1", "--port", "8765"]);
 });
