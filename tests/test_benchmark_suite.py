@@ -70,6 +70,56 @@ class ExpandedScoringTests(unittest.TestCase):
         self.assertFalse(self.runner.score_output(example, "106")["correct"])
         self.assertEqual(example.extra["accepted_answers"], ["100"])
 
+    def test_generation_errors_are_excluded_from_accuracy(self):
+        rows = [
+            {"passage": "A passage.", "question": "Is it a passage?", "answer": True},
+            {"passage": "Another passage.", "question": "Is this another passage?", "answer": True},
+        ]
+        calls = {"count": 0}
+
+        def flaky_generate(messages, max_tokens, image=None):
+            calls["count"] += 1
+            if calls["count"] == 1:
+                raise RuntimeError("temporary endpoint failure")
+            return "A"
+
+        with tempfile.TemporaryDirectory() as temp, patch.object(
+            self.runner, "load_examples", return_value=rows
+        ):
+            result = self.runner.run_qa_benchmark({
+                "benchmark": "boolq", "max_samples": 2, "runtime": "ollama",
+                "model": "test-model",
+            }, Path(temp), flaky_generate)
+
+        self.assertEqual(result["correct"], 1)
+        self.assertEqual(result["total"], 2)
+        self.assertEqual(result["scored_total"], 1)
+        self.assertEqual(result["errors"], 1)
+        self.assertEqual(result["score"], 100.0)
+        self.assertEqual(result["coverage_rate"], 50.0)
+
+    def test_all_generation_errors_produce_unavailable_score_not_zero(self):
+        rows = [
+            {"passage": "A passage.", "question": "Is it a passage?", "answer": True},
+            {"passage": "Another passage.", "question": "Is it another passage?", "answer": True},
+        ]
+
+        def failed_generate(messages, max_tokens, image=None):
+            raise RuntimeError("endpoint unavailable")
+
+        with tempfile.TemporaryDirectory() as temp, patch.object(
+            self.runner, "load_examples", return_value=rows
+        ):
+            result = self.runner.run_qa_benchmark({
+                "benchmark": "boolq", "max_samples": 2, "runtime": "ollama",
+                "model": "test-model",
+            }, Path(temp), failed_generate)
+
+        self.assertIsNone(result["score"])
+        self.assertEqual(result["scored_total"], 0)
+        self.assertEqual(result["coverage_rate"], 0.0)
+        self.assertTrue(any("No answers could be parsed" in warning for warning in result["warnings"]))
+
     def test_suite_runs_selected_benchmarks_and_keeps_scores_separate(self):
         rows = {
             "boolq": [{

@@ -345,7 +345,8 @@ def run_qa_benchmark(request: dict, folder: Path, generate) -> dict:
             if done == 1 or done % 10 == 0 or done == total:
                 print("Iter " + str(done) + "/" + str(total) + " · accuracy " + str(round(100 * correct / done, 2))
                       + "% · errors " + str(errors), flush=True)
-    lo, hi = wilson_interval(correct, total)
+    scored_total = total - errors
+    lo, hi = wilson_interval(correct, scored_total) if scored_total else (None, None)
     warnings = []
     if total and unparsed / total > UNPARSED_WARNING_RATE:
         warnings.append("High unparsed rate (" + str(round(100 * unparsed / total)) + "%): the model did not state a clear answer. "
@@ -353,7 +354,8 @@ def run_qa_benchmark(request: dict, folder: Path, generate) -> dict:
     if truncated:
         warnings.append(str(truncated) + " response(s) ended inside a <think> block. Raise max new tokens so reasoning can finish.")
     if errors:
-        warnings.append(str(errors) + " request(s) failed and were scored as wrong.")
+        warnings.append(str(errors) + " generation request(s) failed and were excluded from accuracy. " +
+                        str(scored_total) + "/" + str(total) + " examples produced a gradeable response.")
     if empty_outputs:
         warnings.append(str(empty_outputs) + " model response(s) were empty. Check the selected model/runtime response path.")
     if total and parsed == 0:
@@ -361,10 +363,13 @@ def run_qa_benchmark(request: dict, folder: Path, generate) -> dict:
     result = {
         "benchmark": benchmark, "name": info["name"], "category": info.get("category"),
         "dataset": info["dataset"], "split": info["split"],
-        "metric": info["metric"], "score": round(100 * correct / total, 2) if total else 0,
-        "ci95_low": round(100 * lo, 2), "ci95_high": round(100 * hi, 2),
-        "correct": correct, "total": total, "errors": errors, "unparsed": unparsed, "truncated": truncated,
-        "parsed": parsed, "parse_rate": round(100 * parsed / total, 2) if total else 0.0,
+        "metric": info["metric"], "score": round(100 * correct / scored_total, 2) if scored_total else None,
+        "ci95_low": round(100 * lo, 2) if lo is not None else None,
+        "ci95_high": round(100 * hi, 2) if hi is not None else None,
+        "correct": correct, "total": total, "scored_total": scored_total, "errors": errors,
+        "coverage_rate": round(100 * scored_total / total, 2) if total else 0.0,
+        "unparsed": unparsed, "truncated": truncated,
+        "parsed": parsed, "parse_rate": round(100 * parsed / scored_total, 2) if scored_total else 0.0,
         "empty_outputs": empty_outputs,
         "avg_latency_ms": round(sum(latencies) / len(latencies)) if latencies else None,
         "duration_seconds": round(time.monotonic() - started, 1),
@@ -507,6 +512,7 @@ def run_humaneval_benchmark(request: dict, folder: Path, generate) -> dict:
                 correct, detail = _run_humaneval_test(row, completion)
             except Exception as exc:
                 correct, detail = False, str(exc)[:1200]
+                error = str(exc)[:1200] or exc.__class__.__name__
                 errors += 1
             passed += int(correct)
             sink.write(json.dumps({
@@ -520,13 +526,18 @@ def run_humaneval_benchmark(request: dict, folder: Path, generate) -> dict:
                 print("Iter " + str(index + 1) + "/" + str(len(examples)) + " · pass@1 "
                       + str(round(100 * passed / (index + 1), 2)) + "%", flush=True)
     total = len(examples)
-    lo, hi = wilson_interval(passed, total)
+    scored_total = total - errors
+    lo, hi = wilson_interval(passed, scored_total) if scored_total else (None, None)
     return {
         "benchmark": "humaneval", "name": "HumanEval", "category": "coding",
         "dataset": "openai/openai_humaneval · openai_humaneval", "split": "test",
-        "metric": "pass@1", "score": round(100 * passed / total, 2) if total else 0,
-        "ci95_low": round(100 * lo, 2), "ci95_high": round(100 * hi, 2),
-        "correct": passed, "total": total, "errors": errors,
+        "metric": "pass@1", "score": round(100 * passed / scored_total, 2) if scored_total else None,
+        "ci95_low": round(100 * lo, 2) if lo is not None else None,
+        "ci95_high": round(100 * hi, 2) if hi is not None else None,
+        "correct": passed, "total": total, "scored_total": scored_total, "errors": errors,
+        "coverage_rate": round(100 * scored_total / total, 2) if total else 0.0,
+        "warnings": ([str(errors) + " generation or evaluation request(s) failed and were excluded from pass@1."] if errors else [])
+                    + (["No valid completions were graded; pass@1 is unavailable."] if scored_total == 0 else []),
         "duration_seconds": round(time.monotonic() - started, 1),
         "requested_samples": int(request.get("max_samples", 100)), "seed": SHUFFLE_SEED,
         "runtime": request["runtime"], "model": request["model"],
