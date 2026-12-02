@@ -6,7 +6,7 @@ Forge is a local-first web harness for the Prepare → Train → Run → Evaluat
 
 ### Option 1: npm (full app)
 
-Requires Node.js 18+ and Python 3.11+. Run these commands from the repository folder:
+Requires Node.js 18+ and Python 3.11+ with `lzma` support. Run these commands from the repository folder:
 
 ```sh
 npm install
@@ -14,7 +14,7 @@ npm run setup:python
 npm run forge
 ```
 
-Open `http://127.0.0.1:8765`. This installs and starts the Python backend through npm scripts. MLX training requires an Apple silicon Mac.
+Open `http://127.0.0.1:8765`. The npm scripts select the same supported Python for dependency installation and startup. They check for Python 3.11+ with `lzma` support and report a clear setup error if none is available. Set `PYTHON` to a specific interpreter path when needed. MLX training requires an Apple silicon Mac.
 
 ### Option 2: npm (static UI preview)
 
