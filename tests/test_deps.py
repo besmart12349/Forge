@@ -195,11 +195,14 @@ class PlanTests(DepsCase):
 
     def test_pinned_specs_match_requirements_and_setup_install(self):
         lines = (ROOT / "requirements.txt").read_text(encoding="utf-8").splitlines()
-        for spec in ("datasets>=3,<5", "mini-swe-agent>=2,<3", "swebench>=2,<5"):
-            self.assertIn(spec, lines)
+        self.assertIn("datasets>=3,<5", lines)
+        self.assertNotIn("mini-swe-agent>=2,<3", lines)
+        self.assertNotIn("swebench>=2,<5", lines)
         self.assertEqual(deps.REGISTRY["mlx_lm"].pip_spec, si.MLX_SPEC)
-        self.assertEqual(deps.REGISTRY["minisweagent"].modules, ("minisweagent",))
-        self.assertEqual(deps.REGISTRY["swebench"].modules, ("swebench",))
+
+    def test_humaneval_needs_only_the_standard_dataset_dependency(self):
+        result = deps.check("humaneval", FakeMachine(os_name="Darwin", apple=True).env())
+        self.assertEqual([item["id"] for item in result["missing"]], ["datasets"])
 
 
 class CheckTests(DepsCase):
