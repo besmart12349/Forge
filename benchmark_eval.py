@@ -150,7 +150,7 @@ SUPPORTED_BENCHMARKS = tuple(BENCHMARKS)
 def load_examples(benchmark: str, limit: int) -> list[dict]:
     """Return a seeded, reproducible sample of benchmark rows, in a fixed order."""
     from datasets import load_dataset
-    if benchmark.startswith("swebench_") or benchmark == "humaneval":
+    if benchmark == "humaneval":
         raise ValueError("This benchmark uses a specialized runner, not the question-answering loader.")
     if benchmark == "mmlu":
         rows = load_dataset("cais/mmlu", "all", split="test")
