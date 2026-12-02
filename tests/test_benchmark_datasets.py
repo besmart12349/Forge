@@ -203,8 +203,10 @@ class LoaderTests(unittest.TestCase):
         new = {"mmlu_pro", "arc_easy", "winogrande", "truthfulqa_mc1"}
         self.assertTrue(new <= set(self.bench.SUPPORTED_BENCHMARKS))
         self.assertEqual(self.bench.SUPPORTED_BENCHMARKS, tuple(self.bench.BENCHMARKS))
-        self.assertNotIn("swebench_verified", self.bench.SUPPORTED_BENCHMARKS)
-        self.assertNotIn("swebench_lite", self.bench.SUPPORTED_BENCHMARKS)
+        self.assertIn("swebench_verified", self.bench.SUPPORTED_BENCHMARKS)
+        self.assertIn("swebench_lite", self.bench.SUPPORTED_BENCHMARKS)
+        self.assertEqual(self.bench.BENCHMARKS["swebench_lite"]["max_samples"], 300)
+        self.assertEqual(self.bench.BENCHMARKS["swebench_verified"]["max_samples"], 500)
         for key in new:
             self.assertEqual(self.bench.BENCHMARKS[key]["answer_type"], "choice")
 

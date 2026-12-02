@@ -67,11 +67,9 @@ class BenchmarkListTests(unittest.TestCase):
     def test_lists_native_benchmarks_without_docker_flags(self):
         body = self.client.get("/api/benchmarks").json()
         ids = {item["id"] for item in body["benchmarks"]}
-        for expected in ("mmlu", "mmlu_pro", "arc_easy", "winogrande", "truthfulqa_mc1", "gsm8k", "humaneval", "chartqa"):
+        for expected in ("mmlu", "mmlu_pro", "arc_easy", "winogrande", "truthfulqa_mc1", "gsm8k", "humaneval", "chartqa", "swebench_lite", "swebench_verified"):
             self.assertIn(expected, ids)
         self.assertFalse(any("needs_docker" in item for item in body["benchmarks"]))
-        self.assertNotIn("swebench_lite", ids)
-        self.assertNotIn("swebench_verified", ids)
 
     def test_evaluation_accepts_new_benchmarks_only_from_the_shared_list(self):
         bench = importlib.import_module("benchmark_eval")
