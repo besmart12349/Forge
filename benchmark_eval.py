@@ -28,7 +28,7 @@ from bench_scoring import (  # noqa: E402
     LETTERS, PROMPT_VERSION, Example, numbers_equal, normalize_text, parse_choice, parse_number,
     prepare_example, relaxed_numeric_equal, text_answers_equal, visible_answer, wilson_interval,
 )
-from engines import DEFAULT_OLLAMA, remote_engine, transformers_generate, transformers_vision_generate  # noqa: E402
+from engines import remote_engine, transformers_generate, transformers_vision_generate  # noqa: E402
 
 SHUFFLE_SEED = 42
 MAX_CONSECUTIVE_ERRORS = 5
