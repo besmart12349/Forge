@@ -249,6 +249,37 @@
     summary.append(el("span", "adv-sub", "Training mode, LoRA layers, validation, checkpoints, reasoning, GPU"));
     var advBody = el("div", "adv-body");
     advanced.append(summary, advBody);
+    var safety = el("div", "cpt-safety");
+    safety.id = "cptSafetyProfile";
+    safety.append(el("strong", "", "Mac-safe CPT profile"));
+    safety.append(el("p", "", "Applies conservative MLX settings for memory-constrained continued pretraining. Review the values before starting."));
+    var applySafe = el("button", "btn", "Apply safe CPT profile");
+    applySafe.type = "button";
+    var safetyNote = el("div", "cpt-safety-note", "This profile does not guarantee an OOM-free run; actual memory use depends on the model, MLX version, and other running applications.");
+    applySafe.addEventListener("click", function () {
+      if ($("trainingMode").value !== "cpt") {
+        $("trainingMode").value = "cpt";
+        $("trainingMode").dispatchEvent(new Event("change"));
+      }
+      $("fineTuneType").value = "lora";
+      $("fineTuneType").dispatchEvent(new Event("change"));
+      $("learningRate").value = "0.000005";
+      $("batchSize").value = "1";
+      $("maxSeqLength").value = "512";
+      $("saveEvery").value = "50";
+      $("trainSeed").value = "42";
+      $("numLayers").value = "8";
+      $("gradCheckpoint").checked = true;
+      $("validationFraction").value = "0";
+      ["learningRate","batchSize","maxSeqLength","saveEvery","trainSeed","numLayers","validationFraction"].forEach(function (id) {
+        $(id).dispatchEvent(new Event("input", { bubbles: true }));
+        $(id).dispatchEvent(new Event("change", { bubbles: true }));
+      });
+      $("gradCheckpoint").dispatchEvent(new Event("change", { bubbles: true }));
+      safetyNote.textContent = "Applied: LoRA, batch 1, 512-token context, 5e-6 learning rate, 8 trainable layers, gradient checkpointing, and checkpoints every 50 steps.";
+    });
+    safety.append(applySafe, safetyNote);
+    advBody.prepend(safety);
     bar.append(advanced);
 
     var notes = el("div", "train-notes");
@@ -777,6 +808,9 @@
 .method-opt[aria-selected="true"]{background:var(--soft)}
 .method-hint{font-size:12.5px;color:var(--muted);margin-top:6px;line-height:1.4;min-height:0}
 #trainAdvanced{border-top:1px solid var(--line);padding-top:10px}
+.cpt-safety{grid-column:1/-1;border:1px solid var(--line);border-radius:10px;padding:12px;background:var(--soft);display:grid;gap:7px}
+.cpt-safety strong{font-size:13px}.cpt-safety p,.cpt-safety-note{margin:0;color:var(--muted);font-size:12px;line-height:1.45}
+.cpt-safety .btn{justify-self:start}
 #trainAdvanced>summary{cursor:pointer;font-weight:600;list-style:none;display:flex;gap:10px;align-items:baseline;flex-wrap:wrap;color:var(--ink)}
 #trainAdvanced>summary::-webkit-details-marker{display:none}
 #trainAdvanced>summary::before{content:"▸";color:var(--muted);transition:transform .15s}
