@@ -14,7 +14,7 @@ from pydantic import BaseModel, Field, field_validator
 from bench_scoring import compare_predictions
 from benchmark_eval import BENCHMARKS, SUPPORTED_BENCHMARKS
 import deps
-from engines import DEFAULT_OLLAMA, ENGINES, REMOTE_ENGINES, THINK_RE, EngineError, remote_engine, split_thinking, test_connection, transformers_status, validate_endpoint
+from engines import DEFAULT_OLLAMA, ENGINES, REMOTE_ENGINES, EngineError, remote_engine, split_thinking, test_connection, transformers_status, validate_endpoint
 from param_count import count_model_parameters, count_summary
 from reasoning import (
     REASONING_EMPHASIS, REASONING_EFFORTS, apply_reasoning_emphasis,
