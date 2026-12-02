@@ -2079,7 +2079,7 @@ def autotrain(body: AutoTrainRequest) -> Any:
     if body.train.compute_target != "local":
         raise HTTPException(400, "AutoTrain currently runs on this Mac with MLX. Choose This Mac as the compute target.")
     if any(item.startswith("swebench_") for item in benchmarks):
-        needs = deps.check("swebench")
+        raise HTTPException(400, "SWE-bench requires a separate repository test environment and is unavailable in Forge's native benchmark runner.")
         if not needs["ready"]:
             return dependency_response("swebench", needs)
     started = train(body.train)

@@ -12,12 +12,11 @@ result records its settings. Two runs can be compared item by item with
 bench_scoring.compare_predictions.
 """
 from __future__ import annotations
+import ast
 import json
-import os
 import platform
 import re
 import tempfile
-import ast
 import subprocess
 import sys
 import time
@@ -511,6 +510,57 @@ def run_humaneval_benchmark(request: dict, folder: Path, generate) -> dict:
     }
 
 
+def build_generator(request: dict):
+    """Return one reusable generate(messages, max_tokens, image=None) adapter."""
+    runtime = request["runtime"]
+    if runtime == "mlx":
+        state = {"model": None, "tokenizer": None, "sampler": None}
+
+        def run_mlx(messages, max_tokens, image=None):
+            if image:
+                from vision_local import mlx_vision_generate
+                return mlx_vision_generate(
+                    request["model"], request.get("adapter_path") or None, messages, image,
+                    max_tokens, 0.0, 1.0,
+                )
+            if state["model"] is None:
+                from mlx_lm import load
+                from mlx_lm.sample_utils import make_sampler
+                state["model"], state["tokenizer"] = load(
+                    request["model"], adapter_path=request.get("adapter_path") or None
+                )
+                state["sampler"] = make_sampler(0.0)
+            model, tokenizer = state["model"], state["tokenizer"]
+            if getattr(tokenizer, "chat_template", None):
+                formatted = tokenizer.apply_chat_template(messages, tokenize=False, add_generation_prompt=True)
+            else:
+                formatted = "\n\n".join(m["role"].capitalize() + ": " + m["content"] for m in messages) + "\n\nAssistant:"
+            from mlx_lm import generate
+            return generate(model, tokenizer, prompt=formatted, max_tokens=max_tokens,
+                            sampler=state["sampler"], verbose=False)
+
+        return run_mlx
+    if runtime == "transformers":
+        def run_transformers(messages, max_tokens, image=None):
+            if image:
+                return transformers_vision_generate(
+                    request["model"], request.get("adapter_path") or None, messages, image,
+                    max_tokens=max_tokens, temperature=0.0, top_p=1.0,
+                )
+            return transformers_generate(
+                request["model"], request.get("adapter_path") or None, messages,
+                max_tokens=max_tokens, temperature=0.0, top_p=1.0,
+            )
+
+        return run_transformers
+    engine = remote_engine(runtime, request.get("endpoint"), request["model"], request.get("api_key"))
+
+    def run_remote(messages, max_tokens, image=None):
+        return engine.generate(messages, max_tokens=max_tokens, temperature=0.0, top_p=1.0, image=image)
+
+    return run_remote
+
+
 def run_suite(request: dict, folder: Path, generate=None) -> dict:
     """Run selected benchmark families sequentially, sharing one model adapter."""
     selected = list(dict.fromkeys(request.get("benchmarks") or []))
@@ -519,7 +569,7 @@ def run_suite(request: dict, folder: Path, generate=None) -> dict:
     if any(key not in BENCHMARKS for key in selected):
         raise ValueError("The suite contains an unsupported benchmark.")
     if any(key.startswith("swebench_") for key in selected):
-        raise ValueError("SWE-bench must be run separately because it launches its own coding agent and Docker grader.")
+        raise ValueError("SWE-bench is not supported by Forge's native benchmark runner.")
 
     started = time.monotonic()
     results = []
