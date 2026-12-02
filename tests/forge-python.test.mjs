@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { pythonArgs, selectPython } from "../forge-python.mjs";
+import { createVenv, pythonArgs, requireVenvPython, selectPython, venvPythonPath } from "../forge-python.mjs";
 
 test("prefers a supported Python when the default python3 is too old", () => {
   const seen = [];
@@ -25,7 +25,17 @@ test("honors PYTHON but rejects an unsupported override clearly", () => {
   );
 });
 
-test("keeps setup and serving on the selected Python interpreter", () => {
+test("installs and runs Forge from its isolated Python environment", () => {
+  assert.equal(venvPythonPath("/forge", "darwin"), "/forge/.venv/bin/python");
+  assert.equal(venvPythonPath("C:\\forge", "win32"), "C:\\forge\\.venv\\Scripts\\python.exe");
+  assert.equal(requireVenvPython("/forge", "darwin", path => path === "/forge/.venv/bin/python"), "/forge/.venv/bin/python");
+  assert.throws(() => requireVenvPython("/forge", "darwin", () => false), /npm run setup:python/);
+  let created;
+  createVenv("python3.12", "/forge", (python, args, options) => {
+    created = { python, args, cwd: options.cwd };
+    return { status: 0, error: null };
+  });
+  assert.deepEqual(created, { python: "python3.12", args: ["-m", "venv", ".venv"], cwd: "/forge" });
   assert.deepEqual(pythonArgs("setup"), ["-m", "pip", "install", "-r", "requirements.txt"]);
   assert.deepEqual(pythonArgs("serve"), ["-m", "uvicorn", "forge_app:app", "--host", "127.0.0.1", "--port", "8765"]);
 });

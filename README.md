@@ -14,7 +14,7 @@ npm run setup:python
 npm run forge
 ```
 
-Open `http://127.0.0.1:8765`. The npm scripts select the same supported Python for dependency installation and startup. They check for Python 3.11+ with `lzma` support and report a clear setup error if none is available. Set `PYTHON` to a specific interpreter path when needed. MLX training requires an Apple silicon Mac.
+Open `http://127.0.0.1:8765`. `npm run setup:python` creates a project-local `.venv` and installs Forge's Python packages there, so system-managed Python installations stay untouched. Both npm commands use that environment. They check for Python 3.11+ with `lzma` support; set `PYTHON` to a specific base interpreter path before setup if needed. MLX training requires an Apple silicon Mac.
 
 ### Option 2: npm (static UI preview)
 
