@@ -33,6 +33,48 @@ class TernaryPackingTests(unittest.TestCase):
         self.assertTrue(np.isfinite(decoded).all())
         self.assertTrue(set(np.unique(decoded)).issubset(set(np.unique(np.concatenate([scales * -1, scales * 0, scales])))))
 
+    def test_auto_calibration_is_no_worse_than_fixed_baseline(self):
+        rng = np.random.default_rng(123)
+        matrix = rng.normal(size=(32, 512)).astype(np.float32)
+        _, _, _, automatic = quantize_weight(
+            matrix, group_size=64, threshold_mode="auto", return_stats=True
+        )
+        _, _, _, fixed = quantize_weight(
+            matrix, group_size=64, threshold_mode="fixed",
+            threshold_factor=0.7, return_stats=True
+        )
+        self.assertLessEqual(automatic["mse"], fixed["mse"] + 1e-7)
+        self.assertTrue(0.25 <= automatic["threshold_factor_min"] <= 1.5)
+        self.assertTrue(0.25 <= automatic["threshold_factor_max"] <= 1.5)
+        self.assertTrue(0.0 <= automatic["zero_fraction"] <= 1.0)
+        self.assertTrue(-1.0 <= automatic["cosine_similarity"] <= 1.0)
+
+    def test_large_matrix_crosses_internal_group_batch_boundary(self):
+        matrix = np.linspace(-2.0, 2.0, 64 * 8193, dtype=np.float32).reshape(1, -1)
+        packed, scales, padding, stats = quantize_weight(
+            matrix, group_size=64, threshold_mode="auto", return_stats=True
+        )
+        self.assertEqual(padding, 0)
+        self.assertEqual(packed.size, matrix.size // 4)
+        self.assertEqual(scales.size, matrix.size // 64)
+        self.assertTrue(np.isfinite(stats["relative_rmse"]))
+
+    def test_non_finite_and_empty_matrices_are_rejected(self):
+        with self.assertRaisesRegex(ValueError, "NaN or infinity"):
+            quantize_weight(np.array([[np.nan]], dtype=np.float32))
+        with self.assertRaises(ValueError):
+            quantize_weight(np.empty((0, 4), dtype=np.float32))
+
+    def test_negative_packed_code_is_rejected(self):
+        with self.assertRaises(ValueError):
+            pack_ternary_codes(np.array([0, -1, 1, 2], dtype=np.int8))
+
+    def test_dequantize_rejects_short_or_mismatched_buffers(self):
+        with self.assertRaises(ValueError):
+            unpack_ternary_codes(np.array([1], dtype=np.uint8), 5)
+        with self.assertRaisesRegex(ValueError, "scale count"):
+            dequantize_weight(np.array([0], dtype=np.uint8), np.array([], dtype=np.float16), (1, 4), 64)
+
     def test_invalid_threshold(self):
         with self.assertRaises(ValueError):
             quantize_weight(np.ones((2, 2), dtype=np.float32), 64, 2.0)
