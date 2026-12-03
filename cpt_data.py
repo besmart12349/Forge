@@ -91,8 +91,8 @@ def iter_character_chunks(text: str, max_chars: int) -> Iterator[str]:
     while len(remaining) > limit:
         cut = max(
             remaining.rfind(" ", 0, limit + 1),
-            remaining.rfind("\\n", 0, limit + 1),
-            remaining.rfind("\\t", 0, limit + 1),
+            remaining.rfind("\n", 0, limit + 1),
+            remaining.rfind("\t", 0, limit + 1),
         )
         if cut < limit // 2:
             cut = limit
@@ -144,7 +144,7 @@ def write_cpt_jsonl_stream(
                         if not isinstance(text, str) or not text.strip():
                             raise ValueError(f"{source.name}:{line_number}: CPT text is empty.")
                         for piece in iter_character_chunks(text, max_chars):
-                            sink.write(json.dumps({"text": piece}, ensure_ascii=False) + "\\n")
+                            sink.write(json.dumps({"text": piece}, ensure_ascii=False) + "\n")
                             output_chunks += 1
             if source_rows == 0 or output_chunks == 0:
                 raise ValueError("CPT dataset contains no non-empty text.")
@@ -182,7 +182,7 @@ def refit_jsonl(path: pathlib.Path, count_tokens, budget: int) -> tuple[int, int
                     raise ValueError(f"{path.name}:{line_number}: CPT rows must contain a string 'text' field.")
                 pieces = 0
                 for piece in iter_split_to_budget(row["text"], count_tokens, budget):
-                    sink.write(json.dumps({"text": piece}, ensure_ascii=False) + "\\n")
+                    sink.write(json.dumps({"text": piece}, ensure_ascii=False) + "\n")
                     rows_after += 1
                     pieces += 1
                 if pieces == 0:
