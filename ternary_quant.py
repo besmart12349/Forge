@@ -31,7 +31,7 @@ THRESHOLD_MODES = ("auto", "fixed")
 def pack_ternary_codes(codes: np.ndarray) -> np.ndarray:
     """Pack four 2-bit codes per byte. 0=-1, 1=0, 2=+1; 3 is reserved."""
     values = np.asarray(codes)
-    if values.dtype.kind not in "iu" or np.any(values > 2):
+    if values.dtype.kind not in "iu" or np.any(values < 0) or np.any(values > 2):
         raise ValueError("Ternary codes must be unsigned or signed integers in the range 0..2.")
     values = values.astype(np.uint8, copy=False).reshape(-1)
     padding = (-values.size) % 4
@@ -83,90 +83,113 @@ def quantize_weight(
     threshold_mode: str = "auto",
     return_stats: bool = False,
 ):
-    """Ternarize by group, optionally calibrating a threshold independently per group.
+    """Ternarize in bounded group batches, optionally calibrating each group.
 
-    Fixed mode uses threshold_factor * mean(abs(group)). Auto mode searches a
-    deterministic threshold grid and chooses the threshold with lowest squared
-    reconstruction error. The active-group scale is its least-squares optimum.
-
-    The default three-value return is preserved for existing callers and tests.
-    Set return_stats=True to also receive reconstruction-quality measurements.
+    Auto mode searches a deterministic threshold grid and chooses the lowest
+    reconstruction-MSE candidate independently per group. Work memory is
+    bounded by at most 8192 groups rather than the size of the whole matrix.
+    The default three-value return remains compatible with v1 callers.
     """
     array = _validate_quantization_inputs(weight, group_size, threshold_factor, threshold_mode)
-    flat = array.astype(np.float32, copy=False).reshape(-1)
+    flat = array.reshape(-1)
     group_count = (flat.size + group_size - 1) // group_size
     padded_count = group_count * group_size
-    padded = np.zeros(padded_count, dtype=np.float32)
-    padded[:flat.size] = flat
-    groups = padded.reshape(group_count, group_size)
-    absolute = np.abs(groups)
-    valid_counts = np.full(group_count, group_size, dtype=np.float32)
-    valid_counts[-1] = flat.size - (group_count - 1) * group_size
-    means = absolute.sum(axis=1) / valid_counts
-    valid = np.arange(padded_count).reshape(group_count, group_size) < flat.size
-    valid_abs = absolute * valid
-    active_factors = np.full(group_count, float(threshold_factor), dtype=np.float32)
-
-    if threshold_mode == "auto":
-        # For a fixed active set, mean(abs(w)) is the optimal shared scale.
-        # Minimizing squared error is equivalent to maximizing sum(abs(w))^2/n.
-        best_score = np.full(group_count, -1.0, dtype=np.float64)
-        for factor in np.linspace(0.25, 1.5, 26, dtype=np.float32):
-            active_candidate = (valid_abs >= (factor * means[:, None])) & (valid_abs > 0)
-            counts = active_candidate.sum(axis=1).astype(np.float64)
-            sums = np.where(active_candidate, valid_abs, 0.0).sum(axis=1, dtype=np.float64)
-            score = np.divide(sums * sums, counts, out=np.zeros_like(sums), where=counts > 0)
-            better = score > best_score
-            active_factors[better] = factor
-            best_score[better] = score[better]
-
-    active = (valid_abs >= (active_factors[:, None] * means[:, None])) & (valid_abs > 0)
-    active_counts = active.sum(axis=1).astype(np.float32)
-    active_sums = np.where(active, valid_abs, 0.0).sum(axis=1, dtype=np.float32)
-    scales32 = np.divide(active_sums, active_counts, out=np.zeros_like(active_sums), where=active_counts > 0)
-    scales16 = scales32.astype(np.float16)
-    if not np.isfinite(scales16).all():
-        raise ValueError("Ternary group scales exceed FP16 range; export stopped rather than corrupting weights.")
-    if np.any((scales32 > 0) & (scales16 == 0)):
-        raise ValueError("Some ternary group scales underflow in FP16; use a higher-precision scale format.")
-
-    signed = np.where(active, np.sign(groups), 0.0)
-    codes = np.where(signed < 0, 0, np.where(signed > 0, 2, 1)).astype(np.uint8).reshape(-1)
-    packed = pack_ternary_codes(codes)
+    packed_output = np.empty(padded_count // 4, dtype=np.uint8)
+    scales_output = np.empty(group_count, dtype=np.float16)
     padding = padded_count - flat.size
 
-    if not return_stats:
-        return packed, scales16, padding
+    original_sq_total = reconstructed_sq_total = dot_total = error_total = 0.0
+    active_total = 0
+    threshold_weighted = 0.0
+    threshold_min = float("inf")
+    threshold_max = 0.0
+    batch_groups = 8192
 
-    # Analytical reconstruction metrics avoid allocating a full decoded matrix.
-    original_sq = np.square(groups).sum(axis=1, dtype=np.float64)
-    stored_scales = scales16.astype(np.float64)
-    dot = active_sums.astype(np.float64) * stored_scales
-    reconstructed_sq = active_counts.astype(np.float64) * np.square(stored_scales)
-    squared_error = np.maximum(0.0, original_sq - (2.0 * dot) + reconstructed_sq)
-    total_original_sq = float(original_sq.sum())
-    total_reconstructed_sq = float(reconstructed_sq.sum())
-    total_dot = float(dot.sum())
-    mse = float(squared_error.sum() / flat.size)
-    original_norm = math.sqrt(max(0.0, total_original_sq))
-    reconstructed_norm = math.sqrt(max(0.0, total_reconstructed_sq))
-    cosine = total_dot / (original_norm * reconstructed_norm) if original_norm and reconstructed_norm else 1.0
+    for group_start in range(0, group_count, batch_groups):
+        group_end = min(group_start + batch_groups, group_count)
+        current_groups = group_end - group_start
+        value_start = group_start * group_size
+        value_end = min(group_end * group_size, flat.size)
+        valid_values = value_end - value_start
+
+        groups = np.zeros((current_groups, group_size), dtype=np.float32)
+        groups.reshape(-1)[:valid_values] = flat[value_start:value_end].astype(np.float32, copy=False)
+        absolute = np.abs(groups)
+        valid_counts = np.full(current_groups, group_size, dtype=np.float32)
+        if group_end == group_count and padding:
+            valid_counts[-1] = group_size - padding
+        means = absolute.sum(axis=1) / valid_counts
+        factors = np.full(current_groups, float(threshold_factor), dtype=np.float32)
+
+        if threshold_mode == "auto":
+            best_score = np.full(current_groups, -1.0, dtype=np.float64)
+            for factor in np.linspace(0.25, 1.5, 26, dtype=np.float32):
+                active_candidate = (absolute >= factor * means[:, None]) & (absolute > 0)
+                counts = active_candidate.sum(axis=1).astype(np.float64)
+                sums = np.where(active_candidate, absolute, 0.0).sum(axis=1, dtype=np.float64)
+                # With an optimal shared scale, this score minimizes squared error.
+                score = np.divide(sums * sums, counts, out=np.zeros_like(sums), where=counts > 0)
+                better = score > best_score
+                factors[better] = factor
+                best_score[better] = score[better]
+
+        active = (absolute >= factors[:, None] * means[:, None]) & (absolute > 0)
+        active_counts = active.sum(axis=1).astype(np.float32)
+        active_sums = np.where(active, absolute, 0.0).sum(axis=1, dtype=np.float32)
+        scales32 = np.divide(active_sums, active_counts, out=np.zeros_like(active_sums), where=active_counts > 0)
+        scales16 = scales32.astype(np.float16)
+        if not np.isfinite(scales16).all():
+            raise ValueError("Ternary group scales exceed FP16 range; export stopped rather than corrupting weights.")
+        if np.any((scales32 > 0) & (scales16 == 0)):
+            raise ValueError("Some ternary group scales underflow in FP16; use a higher-precision scale format.")
+
+        codes = np.ones(groups.shape, dtype=np.uint8)
+        codes[active & (groups < 0)] = 0
+        codes[active & (groups > 0)] = 2
+        packed = pack_ternary_codes(codes.reshape(-1))
+        output_start = group_start * group_size // 4
+        packed_output[output_start:output_start + packed.size] = packed
+        scales_output[group_start:group_end] = scales16
+
+        if return_stats:
+            original_sq = np.square(groups).sum(axis=1, dtype=np.float64)
+            stored_scales = scales16.astype(np.float64)
+            dot = active_sums.astype(np.float64) * stored_scales
+            reconstructed_sq = active_counts.astype(np.float64) * np.square(stored_scales)
+            squared_error = np.maximum(0.0, original_sq - (2.0 * dot) + reconstructed_sq)
+            original_sq_total += float(original_sq.sum())
+            reconstructed_sq_total += float(reconstructed_sq.sum())
+            dot_total += float(dot.sum())
+            error_total += float(squared_error.sum())
+            active_total += int(active_counts.sum())
+            threshold_weighted += float(np.sum(factors * valid_counts))
+            threshold_min = min(threshold_min, float(factors.min()))
+            threshold_max = max(threshold_max, float(factors.max()))
+
+        del groups, absolute, active, codes, packed, scales32, scales16
+
+    if not return_stats:
+        return packed_output, scales_output, padding
+
+    original_norm = math.sqrt(max(0.0, original_sq_total))
+    reconstructed_norm = math.sqrt(max(0.0, reconstructed_sq_total))
+    cosine = dot_total / (original_norm * reconstructed_norm) if original_norm and reconstructed_norm else 1.0
+    mse = error_total / flat.size
     stats = {
         "mse": mse,
         "rmse": math.sqrt(mse),
-        "relative_rmse": math.sqrt(mse / max(total_original_sq / flat.size, 1e-30)),
+        "relative_rmse": math.sqrt(mse / max(original_sq_total / flat.size, 1e-30)),
         "cosine_similarity": float(max(-1.0, min(1.0, cosine))),
-        "zero_fraction": float(1.0 - active_counts.sum() / flat.size),
-        "active_fraction": float(active_counts.sum() / flat.size),
-        "threshold_factor_mean": float(active_factors.mean()),
-        "threshold_factor_min": float(active_factors.min()),
-        "threshold_factor_max": float(active_factors.max()),
+        "zero_fraction": float(1.0 - active_total / flat.size),
+        "active_fraction": float(active_total / flat.size),
+        "threshold_factor_mean": float(threshold_weighted / flat.size),
+        "threshold_factor_min": float(threshold_min),
+        "threshold_factor_max": float(threshold_max),
         "original_l2": original_norm,
         "reconstructed_l2": reconstructed_norm,
-        "dot_product": total_dot,
+        "dot_product": dot_total,
     }
-    return packed, scales16, padding, stats
-
+    return packed_output, scales_output, padding, stats
 
 def dequantize_weight(
     packed: np.ndarray,
