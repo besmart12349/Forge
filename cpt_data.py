@@ -20,38 +20,8 @@ def split_point(text: str) -> int:
 
 
 def split_to_budget(text: str, count_tokens, budget: int) -> list[str]:
-    """Split text iteratively so every returned piece fits the exact token budget."""
-    if budget < 1:
-        raise ValueError("CPT context budget must be at least one token.")
-    text = text.strip()
-    if not text:
-        return []
-    pending = [text]
-    pieces = []
-    while pending:
-        part = pending.pop()
-        token_count = count_tokens(part)
-        if token_count <= budget:
-            pieces.append(part)
-            continue
-        if len(part) < 2:
-            raise ValueError(
-                f"A single-character CPT fragment exceeds the {budget}-token context budget."
-            )
-        cut = split_point(part)
-        if not 0 < cut < len(part):
-            cut = len(part) // 2
-        left, right = part[:cut].strip(), part[cut:].strip()
-        if not left or not right or (left == part and right == part):
-            cut = len(part) // 2
-            left, right = part[:cut].strip(), part[cut:].strip()
-        # Stack is LIFO: push right first to retain document order.
-        if right:
-            pending.append(right)
-        if left:
-            pending.append(left)
-    return pieces
-
+    """Split text within a token budget while preserving all internal whitespace."""
+    return list(iter_split_to_budget(text, count_tokens, budget))
 
 
 def iter_split_to_budget(text: str, count_tokens, budget: int) -> Iterator[str]:
@@ -74,10 +44,12 @@ def iter_split_to_budget(text: str, count_tokens, budget: int) -> Iterator[str]:
         cut = split_point(part)
         if not 0 < cut < len(part):
             cut = len(part) // 2
-        left, right = part[:cut].strip(), part[cut:].strip()
+        elif part[cut].isspace():
+            cut += 1  # Keep the separator with the preceding chunk.
+        left, right = part[:cut], part[cut:]
         if not left or not right or (left == part and right == part):
             cut = len(part) // 2
-            left, right = part[:cut].strip(), part[cut:].strip()
+            left, right = part[:cut], part[cut:]
         if right:
             pending.append(right)
         if left:
@@ -96,8 +68,10 @@ def iter_character_chunks(text: str, max_chars: int) -> Iterator[str]:
         )
         if cut < limit // 2:
             cut = limit
-        part = remaining[:cut].strip()
-        remaining = remaining[cut:].strip()
+        if cut < len(remaining) and remaining[cut].isspace():
+            cut += 1  # Preserve the boundary whitespace in the emitted text.
+        part = remaining[:cut]
+        remaining = remaining[cut:]
         if part:
             yield part
     if remaining:
