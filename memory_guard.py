@@ -90,7 +90,7 @@ def _set_option(args: list[str], name: str, value: str) -> None:
     args.extend([flag, value])
 
 
-def apply_local_training_profile(argv: list[str], total_memory_bytes: int) -> tuple[list[str], dict[str, Any]]:
+def apply_local_training_profile(argv: list[str], total_memory_bytes: int, available_memory_bytes: int | None = None) -> tuple[list[str], dict[str, Any]]:
     """Conservatively pre-size local MLX runs for physical RAM.
 
     Text MLX training on systems up to 32 GiB uses a micro-batch of one,
@@ -109,6 +109,7 @@ def apply_local_training_profile(argv: list[str], total_memory_bytes: int) -> tu
     constrained = total_gib <= 32
     profile: dict[str, Any] = {
         "total_memory_gb": round(int(total_memory_bytes) / 1_000_000_000, 2),
+        "available_memory_gb": round(int(available_memory_bytes) / 1_000_000_000, 2) if available_memory_bytes is not None else None,
         "reserve_gb": round(DEFAULT_RESERVE_BYTES / 1_000_000_000, 2),
         "micro_batch_size": None,
         "max_seq_length": None,
@@ -143,6 +144,12 @@ def apply_local_training_profile(argv: list[str], total_memory_bytes: int) -> tu
                 except ValueError:
                     current = None
                 break
+        if is_cpt and available_memory_bytes is not None:
+            headroom = max(0, int(available_memory_bytes) - DEFAULT_RESERVE_BYTES)
+            pressure_ceiling = 256 if headroom <= 2 * GIB else 512 if headroom <= 4 * GIB else 1024 if headroom <= 8 * GIB else 2048 if headroom <= 12 * GIB else 4096
+            if pressure_ceiling < context_ceiling:
+                profile["context_limit_reason"] = "available RAM is low before model loading; CPT context was reduced to protect the host"
+            context_ceiling = min(context_ceiling, pressure_ceiling)
         effective = min(current, context_ceiling) if current and current > 0 else context_ceiling
         _set_option(args, "max-seq-length", str(effective))
         if "--grad-checkpoint" not in args:
@@ -271,7 +278,8 @@ def main(argv: list[str] | None = None) -> int:
         raise SystemExit("Forge training worker requires a local MLX command.")
 
     total_memory = int(psutil.virtual_memory().total)
-    target, profile = apply_local_training_profile(target, total_memory)
+    available_memory = int(psutil.virtual_memory().available)
+    target, profile = apply_local_training_profile(target, total_memory, available_memory)
     print("FORGE_MEMORY_PROFILE " + __import__("json").dumps(profile, separators=(",", ":")), flush=True)
 
     reserve_raw = os.environ.get("FORGE_MEMORY_RESERVE_GB", "4")
