@@ -68,6 +68,16 @@ BENCHMARKS = {
         "split": "validation", "metric": "Accuracy", "answer_type": "choice",
         "category": "reading_comprehension", "max_samples": 3270,
     },
+    "piqa": {
+        "name": "PIQA", "dataset": "ybisk/piqa",
+        "split": "validation", "metric": "Two-choice accuracy", "answer_type": "choice",
+        "category": "commonsense", "max_samples": 1838,
+    },
+    "openbookqa": {
+        "name": "OpenBookQA", "dataset": "allenai/openbookqa · main",
+        "split": "test", "metric": "Four-choice accuracy", "answer_type": "choice",
+        "category": "science", "max_samples": 500,
+    },
     "bbh_logical_deduction": {
         "name": "BBH · Logical Deduction", "dataset": "lukaemon/bbh · logical_deduction_five_objects",
         "split": "test", "metric": "Exact normalized match", "answer_type": "text",
