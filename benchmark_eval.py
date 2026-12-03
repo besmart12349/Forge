@@ -581,14 +581,43 @@ def run_mbpp_benchmark(request: dict, folder: Path, generate) -> dict:
                 if isinstance(tests, str):
                     tests = [tests]
                 setup = str(row.get("test_setup_code") or "")
-                reference = ast.parse(str(row.get("code") or ""))
-                entry = next((node.name for node in reference.body if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))), None)
-                if not entry:
-                    raise ValueError("MBPP reference solution has no top-level function.")
-                test_source = "\n".join(str(test) for test in tests) + "\ndef check(fn):\n    return None\n"
-                correct, detail = _run_humaneval_test(
-                    {"prompt": setup, "test": test_source, "entry_point": entry}, code, timeout=8
-                )
+                source = setup + "\n" + code + "\n" + "\n".join(str(test) for test in tests)
+                tree = ast.parse(source)
+                allowed_imports = {"math", "typing", "collections", "itertools", "functools", "heapq", "bisect", "operator", "string", "re", "statistics", "fractions", "decimal", "cmath"}
+                blocked_names = {"eval", "exec", "compile", "open", "input", "breakpoint", "globals", "locals", "vars", "getattr", "setattr", "delattr", "help", "dir"}
+                for node in ast.walk(tree):
+                    if isinstance(node, ast.Name) and (node.id.startswith("_") or node.id in blocked_names):
+                        raise ValueError("Rejected unsafe identifier: " + node.id)
+                    if isinstance(node, ast.Attribute) and node.attr.startswith("_"):
+                        raise ValueError("Rejected private attribute access.")
+                    if isinstance(node, ast.Import) and any(alias.name.split(".")[0] not in allowed_imports for alias in node.names):
+                        raise ValueError("Import is not allowed in the local MBPP runner.")
+                    if isinstance(node, ast.ImportFrom) and (not node.module or node.module.split(".")[0] not in allowed_imports):
+                        raise ValueError("Import is not allowed in the local MBPP runner.")
+                runner = r"""
+import builtins, importlib, sys
+try:
+    import resource
+    resource.setrlimit(resource.RLIMIT_CPU, (5, 6))
+    resource.setrlimit(resource.RLIMIT_AS, (512 * 1024 * 1024, 512 * 1024 * 1024))
+    resource.setrlimit(resource.RLIMIT_FSIZE, (1024 * 1024, 1024 * 1024))
+    resource.setrlimit(resource.RLIMIT_NOFILE, (32, 32))
+    resource.setrlimit(resource.RLIMIT_CORE, (0, 0))
+except (ImportError, OSError, ValueError, AttributeError):
+    pass
+allowed = {"math", "typing", "collections", "itertools", "functools", "heapq", "bisect", "operator", "string", "re", "statistics", "fractions", "decimal", "cmath"}
+def safe_import(name, globals=None, locals=None, fromlist=(), level=0):
+    if level or name.split(".")[0] not in allowed:
+        raise ImportError("Import blocked by Forge's MBPP runner: " + name)
+    return importlib.import_module(name)
+names = "abs all any bin bool bytearray bytes callable chr classmethod complex dict divmod enumerate filter float format frozenset int isinstance issubclass iter len list map max min next object oct ord pow property range repr reversed round set slice sorted staticmethod str sum super tuple zip __build_class__ BaseException Exception ArithmeticError AssertionError AttributeError IndexError KeyError LookupError NameError NotImplementedError OverflowError RuntimeError StopIteration TypeError ValueError ZeroDivisionError".split()
+safe = {name: getattr(builtins, name) for name in names}
+safe["__import__"] = safe_import
+exec(compile(sys.stdin.read(), "<mbpp>", "exec"), {"__builtins__": safe})
+"""
+                result = subprocess.run([sys.executable, "-I", "-S", "-c", runner], input=source, text=True, capture_output=True, timeout=8)
+                correct = result.returncode == 0
+                detail = (result.stderr or result.stdout or "")[-1000:]
             except Exception as exc:
                 correct, detail = False, str(exc)[:1000]
                 errors += 1
