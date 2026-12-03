@@ -50,14 +50,28 @@ class ChunkedCptLossTests(unittest.TestCase):
     def test_tied_embeddings_match_default_loss(self):
         self.compare(self.make_model(tied=True))
 
-    def test_biased_head_falls_back_to_default_loss(self):
+    def test_biased_head_is_rejected_by_chunked_loss(self):
+        import mlx.core as mx
         import mlx.nn as nn
-        from cpt_loss import head_and_backbone
+        from cpt_loss import chunked_cpt_loss, head_and_backbone
 
         model = self.make_model(tied=False)
         model.lm_head = nn.Linear(32, 500, bias=True)
         self.assertIsNone(head_and_backbone(model))
-        self.compare(model)
+        batch = mx.random.randint(0, 500, (2, 37))
+        lengths = mx.array([[1, 36], [1, 30]])
+        with self.assertRaisesRegex(RuntimeError, "LM-head layout"):
+            chunked_cpt_loss(model, batch, lengths)
+
+    def test_all_masked_batch_is_rejected_instead_of_returning_nan(self):
+        import mlx.core as mx
+        from cpt_loss import chunked_cpt_loss
+
+        model = self.make_model(tied=False)
+        batch = mx.random.randint(0, 500, (2, 37))
+        lengths = mx.zeros((2, 2), dtype=mx.int32)
+        with self.assertRaisesRegex(ValueError, "no target tokens"):
+            chunked_cpt_loss(model, batch, lengths)
 
     def test_chunk_size_comes_from_environment(self):
         from cpt_loss import DEFAULT_CHUNK_TOKENS, chunk_tokens_from_env
