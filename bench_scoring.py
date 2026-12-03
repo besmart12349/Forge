@@ -343,7 +343,7 @@ def prepare_example(benchmark: str, row: dict[str, Any]) -> Example:
     if benchmark == "piqa":
         choices = [str(row["sol1"]), str(row["sol2"])]
         label = int(row["label"])
-        prompt = ("Choose the physically plausible solution. Return only A or B.\\n\\nGoal: " + str(row["goal"]) + "\\n" + _options_block(choices) + "\\nAnswer:")
+        prompt = ("Choose the physically plausible solution. Return only A or B.\n\nGoal: " + str(row["goal"]) + "\n" + _options_block(choices) + "\nAnswer:")
         return Example(prompt, LETTERS[label], "choice", options=2)
     if benchmark == "openbookqa":
         choices = [str(value) for value in row["choices"]["text"]]
@@ -351,7 +351,7 @@ def prepare_example(benchmark: str, row: dict[str, Any]) -> Example:
         key = str(row["answerKey"]).upper()
         if key not in labels:
             raise ValueError("OpenBookQA answer key is missing from its choices.")
-        prompt = ("Answer this elementary science question. Return only the letter.\\n\\nQuestion: " + str(row["question_stem"]) + "\\n" + _options_block(choices) + "\\nAnswer:")
+        prompt = ("Answer this elementary science question. Return only the letter.\n\nQuestion: " + str(row["question_stem"]) + "\n" + _options_block(choices) + "\nAnswer:")
         return Example(prompt, LETTERS[labels.index(key)], "choice", options=len(choices))
     if benchmark == "boolq":
         answer = bool(row["answer"])
