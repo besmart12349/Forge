@@ -73,7 +73,7 @@ class TernaryPackingTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             unpack_ternary_codes(np.array([1], dtype=np.uint8), 5)
         with self.assertRaisesRegex(ValueError, "scale count"):
-            dequantize_weight(np.array([0], dtype=np.uint8), np.array([], dtype=np.float16), (1, 4), 64)
+            dequantize_weight(np.zeros(16, dtype=np.uint8), np.array([], dtype=np.float16), (1, 4), 64)
 
     def test_invalid_threshold(self):
         with self.assertRaises(ValueError):
