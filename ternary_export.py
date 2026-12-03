@@ -16,8 +16,9 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser.add_argument("--adapter-path", required=True)
     parser.add_argument("--save-path", required=True)
     parser.add_argument("--group-size", type=int, choices=(64, 128, 256), default=128)
-    parser.add_argument("--threshold", type=float, default=0.7)
-    parser.add_argument("--preserve-embeddings", action="store_true")
+    parser.add_argument("--threshold", type=float, default=0.7, help="Fixed threshold factor; used only when --threshold-mode=fixed.")
+    parser.add_argument("--threshold-mode", choices=("auto", "fixed"), default="auto", help="Auto calibrates a separate MSE-minimizing threshold for each group.")
+    parser.add_argument("--preserve-embeddings", action=argparse.BooleanOptionalAction, default=True)
     parser.add_argument("--quantize-vision", action="store_true", help="Allow vision/image matrices to be ternarized.")
     return parser.parse_args(argv)
 
@@ -43,6 +44,7 @@ def main(argv: list[str] | None = None) -> int:
             destination,
             group_size=args.group_size,
             threshold_factor=args.threshold,
+            threshold_mode=args.threshold_mode,
             preserve_embeddings=args.preserve_embeddings,
             preserve_vision=not args.quantize_vision,
         )
