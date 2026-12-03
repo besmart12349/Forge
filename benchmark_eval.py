@@ -371,7 +371,7 @@ def run_qa_benchmark(request: dict, folder: Path, generate) -> dict:
     if total and parsed == 0:
         warnings.append("No answers could be parsed. This score may reflect an output-format or chat-template mismatch rather than model accuracy.")
     result = {
-        "benchmark": benchmark, "name": info["name"], "category": info.get("category"),
+        "benchmark": benchmark, "name": info["name"], "category": info.get("category"), "reasoning_effort": request.get("reasoning_effort", "auto"),
         "dataset": info["dataset"], "split": info["split"],
         "metric": info["metric"], "score": round(100 * correct / scored_total, 2) if scored_total else None,
         "ci95_low": round(100 * lo, 2) if lo is not None else None,
@@ -581,18 +581,14 @@ def run_mbpp_benchmark(request: dict, folder: Path, generate) -> dict:
                 if isinstance(tests, str):
                     tests = [tests]
                 setup = str(row.get("test_setup_code") or "")
-                source = setup + "\n" + code + "\n" + "\n".join(str(test) for test in tests)
-                tree = ast.parse(source)
-                blocked = {"eval", "exec", "compile", "open", "input", "breakpoint", "globals", "locals"}
-                for node in ast.walk(tree):
-                    if isinstance(node, ast.Name) and (node.id.startswith("_") or node.id in blocked):
-                        raise ValueError("Rejected unsafe identifier: " + node.id)
-                    if isinstance(node, ast.Attribute) and node.attr.startswith("_"):
-                        raise ValueError("Rejected private attribute access.")
-                runner = "import resource,sys\nresource.setrlimit(resource.RLIMIT_CPU,(5,6))\nresource.setrlimit(resource.RLIMIT_AS,(512*1024*1024,512*1024*1024))\nresource.setrlimit(resource.RLIMIT_FSIZE,(1024*1024,1024*1024))\nexec(compile(sys.stdin.read(),'<mbpp>','exec'),{'__builtins__':__builtins__})"
-                result = subprocess.run([sys.executable, "-I", "-S", "-c", runner], input=source, text=True, capture_output=True, timeout=8)
-                correct = result.returncode == 0
-                detail = (result.stderr or result.stdout or "")[-1000:]
+                reference = ast.parse(str(row.get("code") or ""))
+                entry = next((node.name for node in reference.body if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))), None)
+                if not entry:
+                    raise ValueError("MBPP reference solution has no top-level function.")
+                test_source = "\n".join(str(test) for test in tests) + "\ndef check(fn):\n    return None\n"
+                correct, detail = _run_humaneval_test(
+                    {"prompt": setup, "test": test_source, "entry_point": entry}, code, timeout=8
+                )
             except Exception as exc:
                 correct, detail = False, str(exc)[:1000]
                 errors += 1
@@ -606,7 +602,7 @@ def run_mbpp_benchmark(request: dict, folder: Path, generate) -> dict:
     total = len(examples)
     scored = total - errors
     lo, hi = wilson_interval(passed, scored) if scored else (None, None)
-    return {"benchmark": "mbpp", "name": "MBPP", "category": "coding",
+    return {"benchmark": "mbpp", "name": "MBPP", "category": "coding", "reasoning_effort": request.get("reasoning_effort", "auto"),
             "dataset": "google-research-datasets/mbpp · sanitized", "split": "test", "metric": "pass@1",
             "score": round(100 * passed / scored, 2) if scored else None,
             "ci95_low": round(100 * lo, 2) if lo is not None else None,
@@ -823,7 +819,7 @@ def run_suite(request: dict, folder: Path, generate=None) -> dict:
     failed = len(results) - completed
     return {
         "benchmark": "suite", "name": "Benchmark suite",
-        "model": request["model"], "runtime": request["runtime"],
+        "model": request["model"], "runtime": request["runtime"], "reasoning_effort": request.get("reasoning_effort", "auto"),
         "benchmarks": results, "completed": completed, "failed": failed,
         "duration_seconds": round(time.monotonic() - started, 1),
         "started_at": time.strftime("%Y-%m-%d %H:%M:%S"),
@@ -852,6 +848,9 @@ def main() -> int:
     elif benchmark == "humaneval":
         output_path = Path(request["output"])
         result = run_humaneval_benchmark(request, output_path.parent, build_generator(request))
+    elif benchmark == "mbpp":
+        output_path = Path(request["output"])
+        result = run_mbpp_benchmark(request, output_path.parent, build_generator(request))
     else:
         output_path = Path(request["output"])
         result = run_qa_benchmark(request, output_path.parent, build_generator(request))
