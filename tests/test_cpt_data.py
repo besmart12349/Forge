@@ -9,8 +9,8 @@ ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 
 from cpt_data import (  # noqa: E402
-    iter_split_to_budget, refit_jsonl, split_point, split_to_budget,
-    write_cpt_jsonl_stream,
+    iter_character_chunks, iter_split_to_budget, refit_jsonl, split_point,
+    split_to_budget, write_cpt_jsonl_stream,
 )
 
 
@@ -56,6 +56,15 @@ class SplitToBudgetTests(unittest.TestCase):
         pieces = list(iter_split_to_budget(text, words, 37))
         self.assertTrue(all(words(piece) <= 37 for piece in pieces))
         self.assertEqual(" ".join(pieces).split(), text.split())
+
+    def test_splitter_preserves_exact_internal_whitespace(self):
+        text = "alpha  beta\\ngamma\\tdelta " * 70
+        pieces = list(iter_split_to_budget(text, lambda value: len(value), 73))
+        self.assertEqual("".join(pieces), text.strip())
+
+    def test_character_chunker_preserves_all_interior_separators(self):
+        text = ("alpha beta\\ngamma\\tdelta " * 100).strip()
+        self.assertEqual("".join(iter_character_chunks(text, 256)), text)
 
     def test_split_point_prefers_a_nearby_space(self):
         text = "alpha beta gamma delta"
