@@ -8,7 +8,10 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 
-from cpt_data import refit_jsonl, split_point, split_to_budget  # noqa: E402
+from cpt_data import (  # noqa: E402
+    iter_split_to_budget, refit_jsonl, split_point, split_to_budget,
+    write_cpt_jsonl_stream,
+)
 
 
 def words(text):
@@ -47,6 +50,12 @@ class SplitToBudgetTests(unittest.TestCase):
         self.assertTrue(all(words(piece) <= 10 for piece in pieces))
         self.assertEqual(" ".join(pieces).split(), text.split())
 
+
+    def test_streaming_splitter_preserves_order_and_respects_budget(self):
+        text = " ".join(f"token{i}" for i in range(350))
+        pieces = list(iter_split_to_budget(text, words, 37))
+        self.assertTrue(all(words(piece) <= 37 for piece in pieces))
+        self.assertEqual(" ".join(pieces).split(), text.split())
 
     def test_split_point_prefers_a_nearby_space(self):
         text = "alpha beta gamma delta"
@@ -90,6 +99,40 @@ class RefitJsonlTests(unittest.TestCase):
             self.assertTrue(all(words(r["text"]) <= 30 for r in out))
             self.assertEqual(sum(words(r["text"]) for r in out), 1 + 120)
             self.assertFalse(path.with_suffix(".jsonl.tmp").exists())
+
+
+class StreamingPreparationTests(unittest.TestCase):
+    def test_streams_multiple_sources_to_valid_run_local_jsonl(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            first, second, target = root / "a.jsonl", root / "b.jsonl", root / "train.jsonl"
+            rows_a = [{"text": "alpha " * 90}, {"text": "beta gamma"}]
+            rows_b = [{"text": "delta " * 90}]
+            first.write_text("".join(json.dumps(row) + "\\n" for row in rows_a), encoding="utf-8")
+            second.write_text("".join(json.dumps(row) + "\\n" for row in rows_b), encoding="utf-8")
+            source_rows, chunks = write_cpt_jsonl_stream(
+                [first, second], target, lambda row, _: row["text"], 128
+            )
+            prepared = [json.loads(line) for line in target.read_text(encoding="utf-8").splitlines()]
+            self.assertEqual(source_rows, 3)
+            self.assertEqual(chunks, len(prepared))
+            self.assertGreater(chunks, source_rows)
+            self.assertTrue(all(isinstance(row.get("text"), str) and row["text"] for row in prepared))
+            self.assertEqual(
+                " ".join(row["text"] for row in prepared).split(),
+                " ".join(row["text"] for row in rows_a + rows_b).split(),
+            )
+
+    def test_streaming_preparation_is_atomic_on_malformed_source(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            source, target = root / "bad.jsonl", root / "train.jsonl"
+            source.write_text('{"text":"good"}\\n{bad json}\\n', encoding="utf-8")
+            target.write_text('{"text":"previous"}\\n', encoding="utf-8")
+            with self.assertRaisesRegex(ValueError, "bad.jsonl:2"):
+                write_cpt_jsonl_stream([source], target, lambda row, _: row["text"], 128)
+            self.assertEqual(target.read_text(encoding="utf-8"), '{"text":"previous"}\\n')
+            self.assertEqual(list(root.glob("train.jsonl.*.tmp")), [])
 
 
 if __name__ == "__main__":
