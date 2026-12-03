@@ -2892,6 +2892,8 @@ def export_model(body: ExportRequest) -> dict[str, Any]:
         ]
         if body.ternary_preserve_embeddings:
             command.append("--preserve-embeddings")
+        else:
+            command.append("--no-preserve-embeddings")
         if not body.ternary_preserve_vision:
             command.append("--quantize-vision")
     else:
