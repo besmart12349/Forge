@@ -1304,6 +1304,13 @@ class EvaluationRequest(BaseModel):
     max_new_tokens: int | None = Field(default=None, ge=16, le=8192)
     reasoning_effort: str = "auto"
 
+    @field_validator("reasoning_effort")
+    @classmethod
+    def validate_reasoning_effort(cls, value: str) -> str:
+        if value not in REASONING_EFFORTS:
+            raise ValueError("reasoning_effort must be one of: " + ", ".join(REASONING_EFFORTS))
+        return value
+
 
 class EvaluationSuiteRequest(BaseModel):
     benchmarks: list[str] = Field(min_length=1, max_length=20)
@@ -1315,6 +1322,13 @@ class EvaluationSuiteRequest(BaseModel):
     max_samples: int = Field(default=100, ge=1, le=5000)
     max_new_tokens: int | None = Field(default=None, ge=16, le=8192)
     reasoning_effort: str = "auto"
+
+    @field_validator("reasoning_effort")
+    @classmethod
+    def validate_reasoning_effort(cls, value: str) -> str:
+        if value not in REASONING_EFFORTS:
+            raise ValueError("reasoning_effort must be one of: " + ", ".join(REASONING_EFFORTS))
+        return value
 
 @app.get("/")
 def index() -> FileResponse:
