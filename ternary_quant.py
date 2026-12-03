@@ -1,8 +1,12 @@
-"""Forge's experimental packed ternary checkpoint format.
+"""Forge's experimental, memory-bounded packed ternary checkpoint format.
 
-This is a storage format, not a standard MLX/Hugging Face checkpoint. It stores
-eligible matrix weights as 2-bit ternary codes (-1, 0, +1) plus one FP16 scale
-per group. A native MLX ternary linear layer/loader is a separate feature.
+Forge Ternary stores eligible matrices as packed 2-bit {-1, 0, +1} codes with
+per-group FP16 scales. Version 2 writes tensors sequentially to one binary data
+file, so conversion does not retain a full source shard and a second output
+shard in RAM at the same time.
+
+This remains a Forge-specific storage artifact, not an MLX-LM or Transformers
+checkpoint: a native inference loader is still a separate feature.
 """
 from __future__ import annotations
 
@@ -10,21 +14,26 @@ import json
 import math
 import os
 import shutil
+import tempfile
 from pathlib import Path
-from typing import Any
+from typing import Any, Iterable
 
 import numpy as np
 
-FORMAT_NAME = "forge-ternary-v1"
+FORMAT_NAME = "forge-ternary-v2"
+DATA_FILE = "weights.forgebin"
 PROTECTED_ALWAYS = ("norm", "bias")
 PROTECTED_EMBEDDINGS = ("embed", "embedding", "lm_head", "output", "shared")
+GROUP_SIZES = (64, 128, 256)
+THRESHOLD_MODES = ("auto", "fixed")
 
 
 def pack_ternary_codes(codes: np.ndarray) -> np.ndarray:
-    """Pack four 2-bit codes into each byte. 0=-1, 1=0, 2=+1; 3 is reserved."""
-    values = np.asarray(codes, dtype=np.uint8).reshape(-1)
-    if np.any(values > 2):
-        raise ValueError("Ternary codes must be 0, 1, or 2.")
+    """Pack four 2-bit codes per byte. 0=-1, 1=0, 2=+1; 3 is reserved."""
+    values = np.asarray(codes)
+    if values.dtype.kind not in "iu" or np.any(values > 2):
+        raise ValueError("Ternary codes must be unsigned or signed integers in the range 0..2.")
+    values = values.astype(np.uint8, copy=False).reshape(-1)
     padding = (-values.size) % 4
     if padding:
         values = np.pad(values, (0, padding), constant_values=1)
@@ -34,8 +43,10 @@ def pack_ternary_codes(codes: np.ndarray) -> np.ndarray:
 
 
 def unpack_ternary_codes(packed: np.ndarray, count: int) -> np.ndarray:
-    """Unpack 2-bit codes, validating that the reserved code 3 is never present."""
+    """Unpack exactly count codes and reject truncated buffers or reserved codes."""
     raw = np.asarray(packed, dtype=np.uint8).reshape(-1).astype(np.uint16)
+    if not isinstance(count, (int, np.integer)) or count < 0 or count > raw.size * 4:
+        raise ValueError("Requested ternary code count is outside the packed buffer.")
     shifts = np.array([0, 2, 4, 6], dtype=np.uint16)
     codes = ((raw[:, None] >> shifts[None, :]) & 3).reshape(-1)[:count].astype(np.uint8)
     if np.any(codes > 2):
@@ -43,42 +54,118 @@ def unpack_ternary_codes(packed: np.ndarray, count: int) -> np.ndarray:
     return codes
 
 
+def _validate_quantization_inputs(
+    weight: np.ndarray,
+    group_size: int,
+    threshold_factor: float,
+    threshold_mode: str,
+) -> np.ndarray:
+    array = np.asarray(weight)
+    if array.ndim != 2 or array.dtype.kind != "f":
+        raise ValueError("Ternary export accepts floating-point 2D weight matrices only.")
+    if array.size == 0:
+        raise ValueError("Ternary export cannot quantize an empty matrix.")
+    if not np.isfinite(array).all():
+        raise ValueError("Ternary export stopped: a weight matrix contains NaN or infinity.")
+    if group_size not in GROUP_SIZES:
+        raise ValueError("Group size must be 64, 128, or 256.")
+    if not math.isfinite(threshold_factor) or not 0.25 <= threshold_factor <= 1.5:
+        raise ValueError("Threshold factor must be between 0.25 and 1.5.")
+    if threshold_mode not in THRESHOLD_MODES:
+        raise ValueError("Threshold mode must be 'auto' or 'fixed'.")
+    return array
+
+
 def quantize_weight(
     weight: np.ndarray,
     group_size: int = 128,
     threshold_factor: float = 0.7,
-) -> tuple[np.ndarray, np.ndarray, int]:
-    """Ternarize a matrix by group using threshold_factor * mean(abs(group)).
+    threshold_mode: str = "auto",
+    return_stats: bool = False,
+):
+    """Ternarize by group, optionally calibrating a threshold independently per group.
 
-    Each group's scale is the mean absolute value of its active weights, which
-    minimizes squared error for fixed ternary assignments.
+    Fixed mode uses threshold_factor * mean(abs(group)). Auto mode searches a
+    deterministic threshold grid and chooses the threshold with lowest squared
+    reconstruction error. The active-group scale is its least-squares optimum.
+
+    The default three-value return is preserved for existing callers and tests.
+    Set return_stats=True to also receive reconstruction-quality measurements.
     """
-    array = np.asarray(weight)
-    if array.ndim != 2 or array.dtype.kind != "f":
-        raise ValueError("Ternary export accepts floating-point 2D weight matrices only.")
-    if group_size not in (64, 128, 256):
-        raise ValueError("Group size must be 64, 128, or 256.")
-    if not math.isfinite(threshold_factor) or not 0.25 <= threshold_factor <= 1.5:
-        raise ValueError("Threshold factor must be between 0.25 and 1.5.")
-
+    array = _validate_quantization_inputs(weight, group_size, threshold_factor, threshold_mode)
     flat = array.astype(np.float32, copy=False).reshape(-1)
     group_count = (flat.size + group_size - 1) // group_size
     padded_count = group_count * group_size
     padded = np.zeros(padded_count, dtype=np.float32)
-    padded[: flat.size] = flat
+    padded[:flat.size] = flat
     groups = padded.reshape(group_count, group_size)
     absolute = np.abs(groups)
     valid_counts = np.full(group_count, group_size, dtype=np.float32)
     valid_counts[-1] = flat.size - (group_count - 1) * group_size
-    means = absolute.sum(axis=1, keepdims=True) / valid_counts[:, None]
-    active = (absolute >= (threshold_factor * means)) & (absolute > 0)
-    active_counts = active.sum(axis=1)
-    sums = np.where(active, absolute, 0.0).sum(axis=1)
-    scales = np.divide(sums, active_counts, out=np.zeros_like(sums), where=active_counts > 0)
+    means = absolute.sum(axis=1) / valid_counts
+    valid = np.arange(padded_count).reshape(group_count, group_size) < flat.size
+    valid_abs = absolute * valid
+    active_factors = np.full(group_count, float(threshold_factor), dtype=np.float32)
+
+    if threshold_mode == "auto":
+        # For a fixed active set, mean(abs(w)) is the optimal shared scale.
+        # Minimizing squared error is equivalent to maximizing sum(abs(w))^2/n.
+        best_score = np.full(group_count, -1.0, dtype=np.float64)
+        for factor in np.linspace(0.25, 1.5, 26, dtype=np.float32):
+            active_candidate = (valid_abs >= (factor * means[:, None])) & (valid_abs > 0)
+            counts = active_candidate.sum(axis=1).astype(np.float64)
+            sums = np.where(active_candidate, valid_abs, 0.0).sum(axis=1, dtype=np.float64)
+            score = np.divide(sums * sums, counts, out=np.zeros_like(sums), where=counts > 0)
+            better = score > best_score
+            active_factors[better] = factor
+            best_score[better] = score[better]
+
+    active = (valid_abs >= (active_factors[:, None] * means[:, None])) & (valid_abs > 0)
+    active_counts = active.sum(axis=1).astype(np.float32)
+    active_sums = np.where(active, valid_abs, 0.0).sum(axis=1, dtype=np.float32)
+    scales32 = np.divide(active_sums, active_counts, out=np.zeros_like(active_sums), where=active_counts > 0)
+    scales16 = scales32.astype(np.float16)
+    if not np.isfinite(scales16).all():
+        raise ValueError("Ternary group scales exceed FP16 range; export stopped rather than corrupting weights.")
+    if np.any((scales32 > 0) & (scales16 == 0)):
+        raise ValueError("Some ternary group scales underflow in FP16; use a higher-precision scale format.")
 
     signed = np.where(active, np.sign(groups), 0.0)
     codes = np.where(signed < 0, 0, np.where(signed > 0, 2, 1)).astype(np.uint8).reshape(-1)
-    return pack_ternary_codes(codes), scales.astype(np.float16), padded_count - flat.size
+    packed = pack_ternary_codes(codes)
+    padding = padded_count - flat.size
+
+    if not return_stats:
+        return packed, scales16, padding
+
+    # Analytical reconstruction metrics avoid allocating a full decoded matrix.
+    original_sq = np.square(groups).sum(axis=1, dtype=np.float64)
+    stored_scales = scales16.astype(np.float64)
+    dot = active_sums.astype(np.float64) * stored_scales
+    reconstructed_sq = active_counts.astype(np.float64) * np.square(stored_scales)
+    squared_error = np.maximum(0.0, original_sq - (2.0 * dot) + reconstructed_sq)
+    total_original_sq = float(original_sq.sum())
+    total_reconstructed_sq = float(reconstructed_sq.sum())
+    total_dot = float(dot.sum())
+    mse = float(squared_error.sum() / flat.size)
+    original_norm = math.sqrt(max(0.0, total_original_sq))
+    reconstructed_norm = math.sqrt(max(0.0, total_reconstructed_sq))
+    cosine = total_dot / (original_norm * reconstructed_norm) if original_norm and reconstructed_norm else 1.0
+    stats = {
+        "mse": mse,
+        "rmse": math.sqrt(mse),
+        "relative_rmse": math.sqrt(mse / max(total_original_sq / flat.size, 1e-30)),
+        "cosine_similarity": float(max(-1.0, min(1.0, cosine))),
+        "zero_fraction": float(1.0 - active_counts.sum() / flat.size),
+        "active_fraction": float(active_counts.sum() / flat.size),
+        "threshold_factor_mean": float(active_factors.mean()),
+        "threshold_factor_min": float(active_factors.min()),
+        "threshold_factor_max": float(active_factors.max()),
+        "original_l2": original_norm,
+        "reconstructed_l2": reconstructed_norm,
+        "dot_product": total_dot,
+    }
+    return packed, scales16, padding, stats
 
 
 def dequantize_weight(
@@ -87,12 +174,18 @@ def dequantize_weight(
     shape: tuple[int, int],
     group_size: int = 128,
 ) -> np.ndarray:
-    """Reference decoder used by tests and future Forge runtime integrations."""
+    """Reference decoder for tests and future Forge runtime integrations."""
+    if group_size not in GROUP_SIZES or len(shape) != 2 or any(int(dim) < 1 for dim in shape):
+        raise ValueError("Invalid ternary matrix shape or group size.")
     count = int(shape[0]) * int(shape[1])
     padded_count = ((count + group_size - 1) // group_size) * group_size
     codes = unpack_ternary_codes(packed, padded_count)
+    scale_values = np.asarray(scales, dtype=np.float32).reshape(-1)
+    expected_scales = padded_count // group_size
+    if scale_values.size != expected_scales or not np.isfinite(scale_values).all():
+        raise ValueError("Ternary scale count or values do not match the packed matrix.")
     levels = np.where(codes == 0, -1.0, np.where(codes == 2, 1.0, 0.0)).astype(np.float32)
-    repeated_scales = np.repeat(np.asarray(scales, dtype=np.float32), group_size)
+    repeated_scales = np.repeat(scale_values, group_size)
     return (levels * repeated_scales)[:count].reshape(shape)
 
 
@@ -117,14 +210,10 @@ def should_quantize_weight(
     preserve_embeddings: bool = True,
     preserve_vision: bool = True,
 ) -> bool:
-    """Select dense floating-point matrix weights; keep norms/biases and optionally embeddings/head."""
+    """Select floating-point 2D weight matrices; keep norms, biases and protected layers."""
     shape = getattr(array, "shape", ())
     dtype_name = str(getattr(array, "dtype", "")).lower()
-    return (
-        len(shape) == 2
-        and _quantizable_name(key, preserve_embeddings, preserve_vision)
-        and "float" in dtype_name
-    )
+    return len(shape) == 2 and _quantizable_name(key, preserve_embeddings, preserve_vision) and "float" in dtype_name
 
 
 def _copy_non_weight_files(source: Path, destination: Path) -> None:
@@ -140,6 +229,28 @@ def _copy_non_weight_files(source: Path, destination: Path) -> None:
             shutil.copy2(root_path / filename, target_dir / filename)
 
 
+def _append_array(sink, value: np.ndarray) -> dict[str, Any]:
+    """Append one contiguous tensor to the v2 binary payload and return its descriptor."""
+    array = np.ascontiguousarray(value)
+    if array.dtype.byteorder == ">":
+        array = array.byteswap().view(array.dtype.newbyteorder("<"))
+    offset = sink.tell()
+    sink.write(memoryview(array).cast("B"))
+    return {"offset": offset, "nbytes": int(array.nbytes), "dtype": array.dtype.str,
+            "shape": [int(dim) for dim in array.shape]}
+
+
+def _aggregate_quality(accumulator: dict[str, float], stats: dict[str, float], count: int) -> None:
+    accumulator["squared_error"] += float(stats["mse"]) * count
+    accumulator["original_sq"] += float(stats["original_l2"]) ** 2
+    accumulator["reconstructed_sq"] += float(stats["reconstructed_l2"]) ** 2
+    accumulator["dot"] += float(stats["dot_product"])
+    accumulator["zero_count"] += float(stats["zero_fraction"]) * count
+    accumulator["threshold_sum"] += float(stats["threshold_factor_mean"]) * count
+    accumulator["threshold_min"] = min(accumulator["threshold_min"], float(stats["threshold_factor_min"]))
+    accumulator["threshold_max"] = max(accumulator["threshold_max"], float(stats["threshold_factor_max"]))
+
+
 def quantize_model_directory(
     source_dir: str | Path,
     output_dir: str | Path,
@@ -147,24 +258,36 @@ def quantize_model_directory(
     threshold_factor: float = 0.7,
     preserve_embeddings: bool = True,
     preserve_vision: bool = True,
+    threshold_mode: str = "auto",
     log=print,
 ) -> dict[str, Any]:
-    """Convert a fused MLX-LM directory into a Forge Ternary artifact, shard by shard.
+    """Convert a fused MLX directory into a memory-bounded Forge Ternary v2 artifact.
 
-    Full-precision tensors are quantized directly. Standard MLX quantized
-    tensors are dequantized one matrix at a time using config.json parameters,
-    then ternarized. Embeddings, output heads, norms, biases, and other
-    protected tensors retain their original representation.
+    Source safetensors are read one tensor at a time. Output arrays are appended
+    immediately to one binary payload, avoiding a second in-memory shard. For
+    already-quantized MLX source weights, Forge dequantizes one eligible matrix
+    at a time, then writes its ternary representation and preserves quantization
+    metadata for any packed tensors which remain unmodified.
     """
     try:
         import mlx.core as mx
+        from safetensors import safe_open
     except Exception as exc:
-        raise RuntimeError("Forge Ternary export requires Apple MLX in Forge's Python environment.") from exc
+        raise RuntimeError("Forge Ternary export requires MLX and safetensors in Forge's Python environment.") from exc
+
+    if group_size not in GROUP_SIZES:
+        raise ValueError("Group size must be 64, 128, or 256.")
+    if not math.isfinite(threshold_factor) or not 0.25 <= threshold_factor <= 1.5:
+        raise ValueError("Threshold factor must be between 0.25 and 1.5.")
+    if threshold_mode not in THRESHOLD_MODES:
+        raise ValueError("Threshold mode must be 'auto' or 'fixed'.")
 
     source = Path(source_dir).expanduser().resolve()
     destination = Path(output_dir).expanduser().resolve()
     if not source.is_dir():
         raise ValueError("The fused model directory does not exist.")
+    if source == destination or source in destination.parents or destination in source.parents:
+        raise ValueError("Source and output directories must be separate and cannot contain one another.")
     config_path = source / "config.json"
     if not config_path.is_file():
         raise ValueError("The fused model is missing config.json.")
@@ -172,196 +295,217 @@ def quantize_model_directory(
     quant_config = config.get("quantization") or config.get("quantization_config") or {}
     if not isinstance(quant_config, dict):
         raise ValueError("The source model has an unsupported quantization configuration.")
-    q_group = int(quant_config["group_size"]) if quant_config and quant_config.get("group_size") is not None else None
-    q_bits = int(quant_config["bits"]) if quant_config and quant_config.get("bits") is not None else None
+    q_group = int(quant_config["group_size"]) if quant_config.get("group_size") is not None else None
+    q_bits = int(quant_config["bits"]) if quant_config.get("bits") is not None else None
     q_mode = str(quant_config.get("mode", "affine")) if quant_config else "affine"
 
     shards = sorted(source.rglob("*.safetensors"))
     if not shards:
         raise ValueError("No safetensors weight files were found in the fused model.")
+    destination.parent.mkdir(parents=True, exist_ok=True)
     if destination.exists() and any(destination.iterdir()):
         raise ValueError("The ternary output directory already exists and is not empty.")
-    destination.mkdir(parents=True, exist_ok=True)
-    _copy_non_weight_files(source, destination)
-    # The output shard no longer follows MLX's affine/4-bit quantization
-    # contract. Keep the architecture/tokenizer config, but identify the custom
-    # packed format in its own metadata instead of leaving a stale quantization
-    # block that would misdescribe the tensors.
-    output_config = dict(config)
-    output_config.pop("quantization", None)
-    output_config.pop("quantization_config", None)
-    output_config["forge_ternary"] = {"format": FORMAT_NAME, "manifest": "forge_ternary.json"}
-    (destination / "config.json").write_text(json.dumps(output_config, indent=2), encoding="utf-8")
 
+    stage = Path(tempfile.mkdtemp(prefix=destination.name + ".ternary-tmp-", dir=destination.parent))
+    data_path = stage / DATA_FILE
     tensor_map: dict[str, dict[str, Any]] = {}
-    output_shards: list[str] = []
-    total_parameters = 0
-    quantized_parameters = 0
-    original_weight_bytes = 0
+    total_parameters = quantized_parameters = 0
+    original_weight_bytes = quantized_source_bytes = quantized_storage_bytes = 0
     output_weight_bytes = 0
-    quantized_source_bytes = 0
-    quantized_storage_bytes = 0
-
-    for shard_index, shard in enumerate(shards, 1):
-        relative = shard.relative_to(source)
-        original_weight_bytes += shard.stat().st_size
-        log("Ternary export: reading weight shard " + str(shard_index) + "/" + str(len(shards)) + " (" + relative.name + ").")
-        weights = mx.load(str(shard))
-        output_weights: dict[str, Any] = {}
-        consumed: set[str] = set()
-        # Determine which packed side tensors belong to matrices that will be converted.
-        ternarized_packed_matrices = set()
-        if quant_config:
-            for candidate_key, candidate_value in weights.items():
-                if candidate_key.endswith(".weight") and len(candidate_value.shape) == 2:
-                    candidate_scales = candidate_key[:-len(".weight")] + ".scales"
-                    if candidate_scales in weights and _quantizable_name(candidate_key, preserve_embeddings, preserve_vision):
-                        ternarized_packed_matrices.add(candidate_key)
-        for key, value in weights.items():
-            if key in consumed:
-                continue
-            shape = tuple(int(dim) for dim in value.shape)
-            if key.endswith(".scales") or key.endswith(".biases"):
-                # Only preserve side tensors when their matrix itself stays quantized.
-                prefix = key.rsplit(".", 1)[0]
-                owner = prefix + ".weight"
-                if owner in ternarized_packed_matrices:
-                    continue
-                if owner in weights:
-                    output_weights[key] = value
-                    continue
-            if not key.endswith(".weight") or len(shape) != 2:
-                output_weights[key] = value
-                if not key.endswith((".scales", ".biases")):
-                    total_parameters += int(np.prod(shape, dtype=np.int64)) if shape else 1
-                continue
-
-            prefix = key[:-len(".weight")]
-            scales_key = prefix + ".scales"
-            biases_key = prefix + ".biases"
-            is_quantized = scales_key in weights
-            logical_shape = shape
-            dense = value
-            if is_quantized:
-                if not quant_config:
-                    raise ValueError("A packed weight was found without quantization settings in config.json.")
-                if q_group is None or q_bits is None:
-                    raise ValueError("The source quantization settings are missing group_size or bits.")
-                if q_mode not in {"affine", "mxfp4", "mxfp8", "nvfp4"}:
-                    raise ValueError("Unsupported source MLX quantization mode: " + q_mode)
-                logical_input = shape[-1] * 32 // q_bits
-                logical_shape = (shape[0], logical_input)
-                if _quantizable_name(key, preserve_embeddings, preserve_vision):
-                    biases = weights.get(biases_key)
-                    dense = mx.dequantize(
-                        value,
-                        weights[scales_key],
-                        biases,
-                        group_size=q_group,
-                        bits=q_bits,
-                        mode=q_mode,
-                    )
-                    consumed.add(scales_key)
-                    if biases_key in weights:
-                        consumed.add(biases_key)
-
-            count = int(np.prod(logical_shape, dtype=np.int64))
-            total_parameters += count
-            should = _quantizable_name(key, preserve_embeddings, preserve_vision)
-            if should and (is_quantized or should_quantize_weight(key, dense, preserve_embeddings, preserve_vision)):
-                dense_np = np.asarray(dense.astype(mx.float32))
-                packed, scales, padding = quantize_weight(dense_np, group_size, threshold_factor)
-                packed_key = key + ".__forge_ternary_codes"
-                scales_out_key = key + ".__forge_ternary_scales"
-                output_weights[packed_key] = mx.array(packed, dtype=mx.uint8)
-                output_weights[scales_out_key] = mx.array(scales, dtype=mx.float16)
-                tensor_map[key] = {
-                    "codes_key": packed_key,
-                    "scales_key": scales_out_key,
-                    "shape": list(logical_shape),
-                    "source_dtype": str(value.dtype),
-                    "source_quantization": {"bits": q_bits, "group_size": q_group, "mode": q_mode} if is_quantized else None,
-                    "group_size": group_size,
-                    "padding": padding,
-                }
-                quantized_parameters += count
-                quantized_source_bytes += int(np.asarray(value).nbytes)
-                if is_quantized:
-                    quantized_source_bytes += int(np.asarray(weights[scales_key]).nbytes)
-                    if biases_key in weights:
-                        quantized_source_bytes += int(np.asarray(weights[biases_key]).nbytes)
-                quantized_storage_bytes += packed.nbytes + scales.nbytes
-            else:
-                output_weights[key] = value
-                if is_quantized:
-                    output_weights[scales_key] = weights[scales_key]
-                    if biases_key in weights:
-                        output_weights[biases_key] = weights[biases_key]
-                tensor_map[key] = {"preserved": True, "shape": list(logical_shape), "dtype": str(value.dtype)}
-
-        out_relative = relative.with_name(relative.stem + ".ternary.safetensors")
-        for source_key in list(tensor_map):
-            if source_key in weights:
-                tensor_map[source_key]["file"] = str(out_relative)
-        out_path = destination / out_relative
-        out_path.parent.mkdir(parents=True, exist_ok=True)
-        mx.save_safetensors(
-            str(out_path),
-            output_weights,
-            metadata={"format": FORMAT_NAME, "group_size": str(group_size)},
-        )
-        output_shards.append(str(out_relative))
-        output_weight_bytes += out_path.stat().st_size
-        del weights, output_weights
-
-    if quantized_parameters == 0:
-        shutil.rmtree(destination, ignore_errors=True)
-        raise ValueError("No eligible floating-point or supported MLX-quantized matrix weights were found to ternarize.")
-
-    artifact_bytes = sum(path.stat().st_size for path in destination.rglob("*") if path.is_file())
-    result = {
-        "format": FORMAT_NAME,
-        "compatibility": "Forge custom packed format; not directly loadable by standard MLX-LM yet",
-        "quantization": "symmetric ternary {-1, 0, +1}",
-        "packing": "four 2-bit codes per byte; code 3 reserved",
-        "group_size": group_size,
-        "threshold_factor": threshold_factor,
-        "scale_dtype": "float16",
-        "preserve_embeddings_and_output_head": preserve_embeddings,
-        "preserve_vision": preserve_vision,
-        "always_preserve": ["normalization weights", "biases", "non-matrix tensors"],
-        "source_quantization": quant_config or None,
-        "total_parameters": total_parameters,
-        "quantized_parameters": quantized_parameters,
-        "quantized_fraction": round(quantized_parameters / max(1, total_parameters), 6),
-        "effective_bits_per_quantized_weight": round(8 * quantized_storage_bytes / max(1, quantized_parameters), 4),
-        "quantized_source_bytes": quantized_source_bytes,
-        "quantized_storage_bytes": quantized_storage_bytes,
-        "original_weight_bytes": original_weight_bytes,
-        "output_weight_bytes": output_weight_bytes,
-        "artifact_bytes": artifact_bytes,
-        "weight_file_savings_percent": round(100 * (1 - output_weight_bytes / max(1, original_weight_bytes)), 2),
-        "model_files": output_shards,
-        "tensor_map": tensor_map,
+    quality = {
+        "squared_error": 0.0, "original_sq": 0.0, "reconstructed_sq": 0.0,
+        "dot": 0.0, "zero_count": 0.0, "threshold_sum": 0.0,
+        "threshold_min": float("inf"), "threshold_max": 0.0,
     }
-    (destination / "forge_ternary.json").write_text(json.dumps(result, indent=2), encoding="utf-8")
-    (destination / "README.txt").write_text(
-        "Forge Ternary experimental checkpoint\n\n"
-        "Weights are stored as packed 2-bit ternary codes plus per-group FP16 scales. "
-        "This artifact is not a standard MLX-LM or Transformers checkpoint and cannot "
-        "yet be loaded directly for inference. Keep the original model and evaluate "
-        "quality before replacing any production checkpoint.\n",
-        encoding="utf-8",
-    )
-    result["artifact_bytes"] = sum(path.stat().st_size for path in destination.rglob("*") if path.is_file())
-    (destination / "forge_ternary.json").write_text(json.dumps(result, indent=2), encoding="utf-8")
-    log(
-        "Ternary export complete: "
-        + str(quantized_parameters)
-        + " / "
-        + str(total_parameters)
-        + " parameters quantized; artifact "
-        + str(round(result["artifact_bytes"] / (1024 ** 3), 2))
-        + " GiB."
-    )
-    return result
+    quantized_matrices = 0
+    output_shards: list[str] = []
+
+    try:
+        _copy_non_weight_files(source, stage)
+        output_config = dict(config)
+        output_config.pop("quantization", None)
+        output_config.pop("quantization_config", None)
+        output_config["forge_ternary"] = {
+            "format": FORMAT_NAME, "manifest": "forge_ternary.json",
+            "data_file": DATA_FILE, "source_quantization": quant_config or None,
+        }
+        (stage / "config.json").write_text(json.dumps(output_config, indent=2), encoding="utf-8")
+
+        with data_path.open("wb") as sink:
+            for shard_index, shard in enumerate(shards, 1):
+                original_weight_bytes += shard.stat().st_size
+                relative = shard.relative_to(source)
+                log("Ternary export: reading tensor shard " + str(shard_index) + "/" + str(len(shards)) + " (" + relative.name + ").")
+                with safe_open(str(shard), framework="numpy", device="cpu") as reader:
+                    keys = list(reader.keys())
+                    key_set = set(keys)
+                    ternarized_packed_matrices: set[str] = set()
+                    if quant_config:
+                        for candidate in keys:
+                            if candidate.endswith(".weight") and candidate[:-len(".weight")] + ".scales" in key_set:
+                                if _quantizable_name(candidate, preserve_embeddings, preserve_vision):
+                                    ternarized_packed_matrices.add(candidate)
+                    skipped_side_keys: set[str] = set()
+                    for matrix_key in ternarized_packed_matrices:
+                        prefix = matrix_key[:-len(".weight")]
+                        skipped_side_keys.add(prefix + ".scales")
+                        skipped_side_keys.add(prefix + ".biases")
+
+                    for key in keys:
+                        if key in skipped_side_keys:
+                            continue
+                        value = np.asarray(reader.get_tensor(key))
+                        source_dtype = str(value.dtype)
+                        source_nbytes = int(value.nbytes)
+                        shape = tuple(int(dim) for dim in value.shape)
+                        is_matrix = key.endswith(".weight") and len(shape) == 2
+                        prefix = key[:-len(".weight")] if is_matrix else ""
+                        scales_key = prefix + ".scales" if is_matrix else ""
+                        biases_key = prefix + ".biases" if is_matrix else ""
+                        is_source_quantized = bool(is_matrix and scales_key in key_set)
+                        logical_shape = shape
+                        should = bool(is_matrix and _quantizable_name(key, preserve_embeddings, preserve_vision))
+
+                        if is_source_quantized:
+                            if q_group is None or q_bits is None:
+                                raise ValueError("Packed MLX weights were found but config.json is missing group_size or bits.")
+                            if q_group < 1 or q_bits not in (2, 4, 8):
+                                raise ValueError("The source model has unsupported MLX quantization parameters.")
+                            if q_mode not in {"affine", "mxfp4", "mxfp8", "nvfp4"}:
+                                raise ValueError("Unsupported source MLX quantization mode: " + q_mode)
+                            logical_shape = (shape[0], shape[-1] * 32 // q_bits)
+                            if should:
+                                source_scales = np.asarray(reader.get_tensor(scales_key))
+                                source_biases = np.asarray(reader.get_tensor(biases_key)) if biases_key in key_set else None
+                                dense = mx.dequantize(
+                                    mx.array(value), mx.array(source_scales),
+                                    mx.array(source_biases) if source_biases is not None else None,
+                                    group_size=q_group, bits=q_bits, mode=q_mode,
+                                )
+                                value = np.asarray(dense.astype(mx.float32))
+                                del dense, source_scales
+                                if source_biases is not None:
+                                    del source_biases
+
+                        if should and (is_source_quantized or value.dtype.kind == "f"):
+                            quant_input = value if is_source_quantized else value.astype(np.float32, copy=False)
+                            packed, scales_out, padding, stats = quantize_weight(
+                                quant_input, group_size=group_size, threshold_factor=threshold_factor,
+                                threshold_mode=threshold_mode, return_stats=True,
+                            )
+                            codes_key = key + ".__forge_ternary_codes"
+                            scales_out_key = key + ".__forge_ternary_scales"
+                            codes_storage = _append_array(sink, packed)
+                            scales_storage = _append_array(sink, scales_out)
+                            tensor_map[key] = {
+                                "kind": "ternary", "codes_key": codes_key, "scales_key": scales_out_key,
+                                "codes_storage": codes_storage, "scales_storage": scales_storage,
+                                "shape": list(logical_shape), "source_dtype": source_dtype,
+                                "source_quantization": {"bits": q_bits, "group_size": q_group, "mode": q_mode} if is_source_quantized else None,
+                                "group_size": group_size, "padding": padding,
+                                "threshold_mode": threshold_mode, "quality": stats, "source_shard": str(relative),
+                            }
+                            count = int(np.prod(logical_shape, dtype=np.int64))
+                            quantized_parameters += count
+                            total_parameters += count
+                            quantized_matrices += 1
+                            quantized_source_bytes += source_nbytes
+                            if is_source_quantized:
+                                quantized_source_bytes += int(np.asarray(reader.get_tensor(scales_key)).nbytes)
+                                if biases_key in key_set:
+                                    quantized_source_bytes += int(np.asarray(reader.get_tensor(biases_key)).nbytes)
+                            quantized_storage_bytes += int(packed.nbytes + scales_out.nbytes)
+                            output_weight_bytes += int(packed.nbytes + scales_out.nbytes)
+                            _aggregate_quality(quality, stats, count)
+                            del packed, scales_out, quant_input, value
+                        else:
+                            storage = _append_array(sink, value)
+                            tensor_map[key] = {
+                                "kind": "preserved", "storage": storage, "shape": list(logical_shape),
+                                "stored_shape": list(shape), "dtype": source_dtype,
+                                "source_quantization": {"bits": q_bits, "group_size": q_group, "mode": q_mode} if is_source_quantized else None,
+                                "source_shard": str(relative),
+                            }
+                            if not key.endswith((".scales", ".biases")):
+                                total_parameters += int(np.prod(logical_shape, dtype=np.int64)) if logical_shape else 1
+                            output_weight_bytes += int(value.nbytes)
+                            del value
+                output_shards.append(str(relative))
+
+            sink.flush()
+            os.fsync(sink.fileno())
+
+        if quantized_parameters == 0:
+            raise ValueError("No eligible floating-point or supported MLX-quantized matrix weights were found to ternarize.")
+
+        payload_bytes = data_path.stat().st_size
+        original_norm = math.sqrt(max(0.0, quality["original_sq"]))
+        reconstructed_norm = math.sqrt(max(0.0, quality["reconstructed_sq"]))
+        cosine = quality["dot"] / (original_norm * reconstructed_norm) if original_norm and reconstructed_norm else 1.0
+        result = {
+            "format": FORMAT_NAME,
+            "compatibility": "Forge custom packed format; not directly loadable by standard MLX-LM or Transformers",
+            "data_file": DATA_FILE,
+            "storage": "one sequential binary tensor payload with byte offsets in tensor_map",
+            "quantization": "symmetric ternary {-1, 0, +1}",
+            "packing": "four 2-bit codes per byte; code 3 reserved",
+            "threshold_mode": threshold_mode,
+            "threshold_factor": threshold_factor if threshold_mode == "fixed" else None,
+            "selected_threshold_factor_mean": round(quality["threshold_sum"] / max(1, quantized_parameters), 6),
+            "selected_threshold_factor_min": round(quality["threshold_min"], 6),
+            "selected_threshold_factor_max": round(quality["threshold_max"], 6),
+            "group_size": group_size,
+            "scale_dtype": "float16",
+            "preserve_embeddings_and_output_head": preserve_embeddings,
+            "preserve_vision": preserve_vision,
+            "always_preserve": ["normalization weights", "biases", "non-matrix tensors"],
+            "source_quantization": quant_config or None,
+            "total_parameters": total_parameters,
+            "quantized_parameters": quantized_parameters,
+            "quantized_matrices": quantized_matrices,
+            "quantized_fraction": round(quantized_parameters / max(1, total_parameters), 6),
+            "effective_bits_per_quantized_weight": round(8 * quantized_storage_bytes / max(1, quantized_parameters), 4),
+            "quantized_source_bytes": quantized_source_bytes,
+            "quantized_storage_bytes": quantized_storage_bytes,
+            "original_weight_bytes": original_weight_bytes,
+            "output_weight_bytes": output_weight_bytes,
+            "payload_bytes": payload_bytes,
+            "weight_file_savings_percent": round(100 * (1 - output_weight_bytes / max(1, original_weight_bytes)), 2),
+            "quality": {
+                "mse": quality["squared_error"] / max(1, quantized_parameters),
+                "rmse": math.sqrt(quality["squared_error"] / max(1, quantized_parameters)),
+                "relative_rmse": math.sqrt(quality["squared_error"] / max(1, quality["original_sq"])),
+                "cosine_similarity": float(max(-1.0, min(1.0, cosine))),
+                "zero_fraction": quality["zero_count"] / max(1, quantized_parameters),
+                "active_fraction": 1.0 - quality["zero_count"] / max(1, quantized_parameters),
+            },
+            "model_files": output_shards,
+            "tensor_map": tensor_map,
+        }
+        manifest = stage / "forge_ternary.json"
+        manifest.write_text(json.dumps(result, indent=2), encoding="utf-8")
+        (stage / "README.txt").write_text(
+            "Forge Ternary experimental checkpoint (v2)\n\n"
+            "Eligible matrices are stored as packed 2-bit ternary codes and per-group FP16 scales. "
+            "Preserved tensors are stored losslessly in weights.forgebin. forge_ternary.json maps "
+            "tensor names to byte offsets, dtypes, and shapes. The artifact is Forge-specific and "
+            "is not directly loadable by stock MLX-LM or Transformers; its native inference loader "
+            "is not included. This export uses post-training quantization, not ternary-aware CPT/QAT. "
+            "Keep the original checkpoint and compare quality before relying on the artifact.\n",
+            encoding="utf-8",
+        )
+        result["artifact_bytes"] = sum(path.stat().st_size for path in stage.rglob("*") if path.is_file())
+        manifest.write_text(json.dumps(result, indent=2), encoding="utf-8")
+        if destination.exists():
+            destination.rmdir()
+        os.replace(stage, destination)
+        log(
+            "Ternary export complete: " + str(quantized_parameters) + " / " + str(total_parameters)
+            + " parameters quantized; " + str(quantized_matrices) + " matrices; "
+            + str(round(result["artifact_bytes"] / (1024 ** 3), 2)) + " GiB; "
+            + "relative RMSE " + str(round(result["quality"]["relative_rmse"], 5)) + "."
+        )
+        return result
+    except Exception:
+        shutil.rmtree(stage, ignore_errors=True)
+        raise
