@@ -1302,6 +1302,7 @@ class EvaluationRequest(BaseModel):
     max_samples: int = Field(default=100, ge=1, le=50000)
     cost_limit: float = Field(default=0.5, ge=0, le=100)
     max_new_tokens: int | None = Field(default=None, ge=16, le=8192)
+    reasoning_effort: str = "auto"
 
 
 class EvaluationSuiteRequest(BaseModel):
@@ -1313,6 +1314,7 @@ class EvaluationSuiteRequest(BaseModel):
     api_key: str | None = None
     max_samples: int = Field(default=100, ge=1, le=5000)
     max_new_tokens: int | None = Field(default=None, ge=16, le=8192)
+    reasoning_effort: str = "auto"
 
 @app.get("/")
 def index() -> FileResponse:
@@ -2357,11 +2359,11 @@ def create_evaluation(body: EvaluationRequest) -> dict[str, Any]:
     eval_id = uuid.uuid4().hex[:12]
     folder = EVALUATIONS / eval_id
     folder.mkdir(parents=True)
-    meta = {"id": eval_id, "kind": "evaluation", "benchmark": body.benchmark, "model": body.model, "runtime": body.runtime, "adapter_path": body.adapter_path if body.runtime in {"mlx", "transformers"} else None, "max_samples": body.max_samples, "max_new_tokens": body.max_new_tokens, "cost_limit": body.cost_limit, "status": "queued", "progress": 0, "step": 0, "iterations": body.max_samples, "created_at": now(), "logs": []}
+    meta = {"id": eval_id, "kind": "evaluation", "benchmark": body.benchmark, "model": body.model, "runtime": body.runtime, "adapter_path": body.adapter_path if body.runtime in {"mlx", "transformers"} else None, "max_samples": body.max_samples, "max_new_tokens": body.max_new_tokens, "reasoning_effort": body.reasoning_effort, "cost_limit": body.cost_limit, "status": "queued", "progress": 0, "step": 0, "iterations": body.max_samples, "created_at": now(), "logs": []}
     (folder / "evaluation.json").write_text(json.dumps(meta, indent=2), encoding="utf-8")
     with LOCK:
         JOBS[eval_id] = meta
-    request_data = {"id": eval_id, "benchmark": body.benchmark, "model": body.model, "runtime": body.runtime, "adapter_path": (str(_local_adapter(body.adapter_path, body.runtime)) if body.adapter_path else None) if body.runtime in {"mlx", "transformers"} else None, "endpoint": body.endpoint, "api_key": body.api_key, "max_samples": body.max_samples, "cost_limit": body.cost_limit, "max_new_tokens": body.max_new_tokens, "output": str(folder / "evaluation.json")}
+    request_data = {"id": eval_id, "benchmark": body.benchmark, "model": body.model, "runtime": body.runtime, "adapter_path": (str(_local_adapter(body.adapter_path, body.runtime)) if body.adapter_path else None) if body.runtime in {"mlx", "transformers"} else None, "endpoint": body.endpoint, "api_key": body.api_key, "max_samples": body.max_samples, "cost_limit": body.cost_limit, "max_new_tokens": body.max_new_tokens, "reasoning_effort": body.reasoning_effort, "output": str(folder / "evaluation.json")}
     start_job(eval_id, [sys.executable, str(ROOT / "benchmark_eval.py")], input_data=json.dumps(request_data))
     return {"id": eval_id, "status": "queued"}
 
@@ -2408,7 +2410,7 @@ def create_evaluation_suite(body: EvaluationSuiteRequest) -> Any:
         "benchmarks": benchmarks, "model": body.model, "runtime": body.runtime,
         "adapter_path": body.adapter_path if body.runtime in {"mlx", "transformers"} else None,
         "max_samples": body.max_samples, "max_new_tokens": body.max_new_tokens,
-        "status": "queued", "progress": 0, "step": 0,
+        "reasoning_effort": body.reasoning_effort, "status": "queued", "progress": 0, "step": 0,
         "iterations": len(benchmarks), "created_at": now(), "logs": [],
     }
     (folder / "evaluation.json").write_text(json.dumps(meta, indent=2), encoding="utf-8")
@@ -2421,7 +2423,7 @@ def create_evaluation_suite(body: EvaluationSuiteRequest) -> Any:
             if body.runtime in {"mlx", "transformers"} else None,
         "endpoint": body.endpoint, "api_key": body.api_key,
         "max_samples": body.max_samples, "max_new_tokens": body.max_new_tokens,
-        "output": str(folder / "evaluation.json"),
+        "reasoning_effort": body.reasoning_effort, "output": str(folder / "evaluation.json"),
     }
     start_job(eval_id, [sys.executable, str(ROOT / "benchmark_eval.py")], input_data=json.dumps(request_data))
     return {"id": eval_id, "status": "queued", "benchmarks": benchmarks}
