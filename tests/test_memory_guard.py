@@ -82,6 +82,18 @@ class LocalTrainingProfileTests(unittest.TestCase):
         self.assertNotIn("--grad-checkpoint", args)
         self.assertNotIn("--max-seq-length", args)
 
+    def test_available_ram_pressure_reduces_cpt_context_before_loading(self):
+        argv = ["cpt_train.py", "--max-seq-length", "4096"]
+        args, profile = apply_local_training_profile(argv, 64 * GIB, 5 * GIB)
+        self.assertEqual(args[args.index("--max-seq-length") + 1], "256")
+        self.assertIn("available_memory_gb", profile)
+        self.assertIn("context_limit_reason", profile)
+
+    def test_available_ram_headroom_allows_a_larger_cpt_context(self):
+        argv = ["cpt_train.py", "--max-seq-length", "4096"]
+        args, _ = apply_local_training_profile(argv, 64 * GIB, 10 * GIB)
+        self.assertEqual(args[args.index("--max-seq-length") + 1], "1024")
+
     def test_larger_machine_preserves_requested_batch_and_context(self):
         argv = ["-m", "mlx_lm", "lora", "--batch-size", "4", "--max-seq-length", "4096"]
         args, _ = apply_local_training_profile(argv, 64 * GIB)
