@@ -1281,8 +1281,16 @@ class ExportRequest(BaseModel):
     hf_token: str | None = None
     ternary_group_size: int = Field(default=128, ge=64, le=256)
     ternary_threshold: float = Field(default=0.7, ge=0.25, le=1.5)
+    ternary_threshold_mode: str = "auto"
     ternary_preserve_embeddings: bool = True
     ternary_preserve_vision: bool = True
+
+    @field_validator("ternary_threshold_mode")
+    @classmethod
+    def validate_ternary_threshold_mode(cls, value: str) -> str:
+        if value not in {"auto", "fixed"}:
+            raise ValueError("Ternary threshold mode must be auto or fixed.")
+        return value
 
 class SSHTestRequest(BaseModel):
     host: str = Field(min_length=1, max_length=255)
@@ -2880,6 +2888,7 @@ def export_model(body: ExportRequest) -> dict[str, Any]:
             "--save-path", str(destination),
             "--group-size", str(body.ternary_group_size),
             "--threshold", str(body.ternary_threshold),
+            "--threshold-mode", body.ternary_threshold_mode,
         ]
         if body.ternary_preserve_embeddings:
             command.append("--preserve-embeddings")
@@ -2900,6 +2909,7 @@ def export_model(body: ExportRequest) -> dict[str, Any]:
         "status": "queued", "progress": 0, "output": str(destination), "logs": [],
         "ternary_group_size": body.ternary_group_size if body.format == "ternary" else None,
         "ternary_threshold": body.ternary_threshold if body.format == "ternary" else None,
+        "ternary_threshold_mode": body.ternary_threshold_mode if body.format == "ternary" else None,
         "created_at": now(),
     }
     (export_dir / "export.json").write_text(json.dumps(export_record, indent=2), encoding="utf-8")
