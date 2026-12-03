@@ -1,0 +1,28 @@
+name: Forge focused regression tests
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  focused-unit-tests:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - name: Install test dependency
+        run: python -m pip install --upgrade pip numpy
+      - name: Test streamed CPT preparation
+        run: python -m unittest discover -s tests -p 'test_cpt_data.py' -v
+      - name: Test ternary packing and calibration
+        run: python -m unittest discover -s tests -p 'test_ternary_quant.py' -v
+      - name: Test CPT memory governor
+        run: python -m unittest discover -s tests -p 'test_memory_guard.py' -v
+      - name: Test chunked CPT loss where MLX is available
+        run: python -m unittest discover -s tests -p 'test_cpt_loss.py' -v
