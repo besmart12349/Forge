@@ -49,11 +49,13 @@ def head_and_backbone(model):
         return None
     if getattr(args, "tie_word_embeddings", False):
         embed = getattr(backbone, "embed_tokens", None)
-        if type(embed) is not nn.Embedding:
+        if not isinstance(embed, nn.Embedding):
             return None
         return backbone, embed.weight
     head = getattr(text, "lm_head", None)
-    if type(head) is not nn.Linear or "bias" in head:
+    if not isinstance(head, nn.Linear) or getattr(head, "bias", None) is not None:
+        return None
+    if getattr(head, "weight", None) is None or len(head.weight.shape) != 2:
         return None
     return backbone, head.weight
 
@@ -93,7 +95,11 @@ def chunked_cpt_loss(model, batch, lengths, chunk_tokens=None):
         _announced = True
 
     backbone, weight = parts
-    chunk = chunk_tokens or chunk_tokens_from_env()
+    chunk = max(1, int(chunk_tokens or chunk_tokens_from_env()))
+    if len(batch.shape) != 2 or len(lengths.shape) != 2 or lengths.shape[1] != 2:
+        raise ValueError("Forge CPT expects batch tokens [batch, sequence] and lengths [batch, 2].")
+    if int(batch.shape[0]) != int(lengths.shape[0]):
+        raise ValueError("Forge CPT batch and sequence-length metadata have different batch sizes.")
     inputs = batch[:, :-1]
     targets = batch[:, 1:]
     hidden = backbone(inputs)
@@ -102,6 +108,11 @@ def chunked_cpt_loss(model, batch, lengths, chunk_tokens=None):
     steps = mx.arange(1, seq_len + 1)
     mask = mx.logical_and(steps >= lengths[:, 0:1], steps <= lengths[:, 1:])
     ntoks = mask.sum()
+    # An all-masked batch would otherwise silently produce NaN loss and poison
+    # the optimizer state. This single scalar check is cheap relative to a step.
+    mx.eval(ntoks)
+    if int(ntoks.item()) <= 0:
+        raise ValueError("Forge CPT batch contains no target tokens after the sequence mask.")
 
     rows = batch_size * seq_len
     flat_hidden = hidden.reshape(rows, width)
