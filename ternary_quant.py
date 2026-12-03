@@ -336,7 +336,7 @@ def quantize_model_directory(
                 original_weight_bytes += shard.stat().st_size
                 relative = shard.relative_to(source)
                 log("Ternary export: reading tensor shard " + str(shard_index) + "/" + str(len(shards)) + " (" + relative.name + ").")
-                with safe_open(str(shard), framework="numpy", device="cpu") as reader:
+                with safe_open(str(shard), framework="np") as reader:
                     keys = list(reader.keys())
                     key_set = set(keys)
                     ternarized_packed_matrices: set[str] = set()
