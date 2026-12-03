@@ -29,6 +29,7 @@ from bench_scoring import (  # noqa: E402
     prepare_example, relaxed_numeric_equal, text_answers_equal, visible_answer, wilson_interval,
 )
 from engines import remote_engine, transformers_generate, transformers_vision_generate  # noqa: E402
+from reasoning import format_chat_prompt  # noqa: E402
 
 SHUFFLE_SEED = 42
 MAX_CONSECUTIVE_ERRORS = 5
@@ -51,6 +52,11 @@ BENCHMARKS = {
         "name": "HumanEval", "dataset": "openai/openai_humaneval · openai_humaneval",
         "split": "test", "metric": "pass@1", "runner": "code", "category": "coding",
         "max_samples": 164,
+    },
+    "mbpp": {
+        "name": "MBPP", "dataset": "google-research-datasets/mbpp · sanitized",
+        "split": "test", "metric": "pass@1", "runner": "code", "category": "coding",
+        "max_samples": 500,
     },
     "chartqa": {
         "name": "ChartQA", "dataset": "HuggingFaceM4/ChartQA",
@@ -149,7 +155,7 @@ for _benchmark_id, _category in {
     "arc_challenge": "reasoning", "hellaswag": "commonsense", "gsm8k": "math",
     "mmlu": "knowledge", "mmlu_pro": "knowledge", "arc_easy": "science",
     "winogrande": "commonsense", "truthfulqa_mc1": "truthfulness",
-    "gpqa_diamond": "expert_reasoning",
+    "gpqa_diamond": "expert_reasoning", "piqa": "commonsense", "openbookqa": "science",
 }.items():
     BENCHMARKS[_benchmark_id].setdefault("category", _category)
 
@@ -185,6 +191,10 @@ def load_examples(benchmark: str, limit: int) -> list[dict]:
         rows = rows.filter(lambda row: len(row["mc1_targets"]["choices"]) <= len(LETTERS))
     elif benchmark == "boolq":
         rows = load_dataset("google/boolq", split="validation")
+    elif benchmark == "piqa":
+        rows = load_dataset("ybisk/piqa", split="validation")
+    elif benchmark == "openbookqa":
+        rows = load_dataset("allenai/openbookqa", "main", split="test")
     elif benchmark.startswith("bbh_"):
         config = {
             "bbh_logical_deduction": "logical_deduction_five_objects",
@@ -548,6 +558,69 @@ def run_humaneval_benchmark(request: dict, folder: Path, generate) -> dict:
 
 
 
+
+def run_mbpp_benchmark(request: dict, folder: Path, generate) -> dict:
+    """Evaluate MBPP pass@1 with local, resource-limited assertion tests."""
+    from datasets import load_dataset
+    started = time.monotonic()
+    started_at = time.strftime("%Y-%m-%d %H:%M:%S")
+    rows = load_dataset("google-research-datasets/mbpp", "sanitized", split="test").shuffle(seed=SHUFFLE_SEED)
+    limit = min(int(request.get("max_samples", 100)), 500)
+    examples = [dict(row) for row in rows.select(range(min(limit, len(rows))))]
+    passed = errors = 0
+    predictions_path = folder / request.get("predictions_file", "predictions/mbpp.jsonl")
+    predictions_path.parent.mkdir(parents=True, exist_ok=True)
+    with predictions_path.open("w", encoding="utf-8") as sink:
+        for index, row in enumerate(examples):
+            prompt = "Write a Python function to solve the task. Return code only.\n\n" + str(row.get("text", ""))
+            output = ""
+            try:
+                output = str(generate([{"role": "user", "content": prompt}], int(request.get("max_new_tokens") or 1024)) or "")
+                code = _human_eval_code(output, "")
+                tests = row.get("test_list") or []
+                if isinstance(tests, str):
+                    tests = [tests]
+                setup = str(row.get("test_setup_code") or "")
+                source = setup + "\n" + code + "\n" + "\n".join(str(test) for test in tests)
+                tree = ast.parse(source)
+                blocked = {"eval", "exec", "compile", "open", "input", "breakpoint", "globals", "locals"}
+                for node in ast.walk(tree):
+                    if isinstance(node, ast.Name) and (node.id.startswith("_") or node.id in blocked):
+                        raise ValueError("Rejected unsafe identifier: " + node.id)
+                    if isinstance(node, ast.Attribute) and node.attr.startswith("_"):
+                        raise ValueError("Rejected private attribute access.")
+                runner = "import resource,sys\nresource.setrlimit(resource.RLIMIT_CPU,(5,6))\nresource.setrlimit(resource.RLIMIT_AS,(512*1024*1024,512*1024*1024))\nresource.setrlimit(resource.RLIMIT_FSIZE,(1024*1024,1024*1024))\nexec(compile(sys.stdin.read(),'<mbpp>','exec'),{'__builtins__':__builtins__})"
+                result = subprocess.run([sys.executable, "-I", "-S", "-c", runner], input=source, text=True, capture_output=True, timeout=8)
+                correct = result.returncode == 0
+                detail = (result.stderr or result.stdout or "")[-1000:]
+            except Exception as exc:
+                correct, detail = False, str(exc)[:1000]
+                errors += 1
+            passed += int(correct)
+            sink.write(json.dumps({"index": index, "correct": correct, "parse": "pass" if correct else "fail",
+                                   "detail": detail, "output": output[:6000]}, ensure_ascii=False) + "\n")
+            if (index + 1) % 10 == 0 or index + 1 == len(examples):
+                sink.flush()
+                print("Iter " + str(index + 1) + "/" + str(len(examples)) + " · pass@1 " +
+                      str(round(100 * passed / (index + 1), 2)) + "%", flush=True)
+    total = len(examples)
+    scored = total - errors
+    lo, hi = wilson_interval(passed, scored) if scored else (None, None)
+    return {"benchmark": "mbpp", "name": "MBPP", "category": "coding",
+            "dataset": "google-research-datasets/mbpp · sanitized", "split": "test", "metric": "pass@1",
+            "score": round(100 * passed / scored, 2) if scored else None,
+            "ci95_low": round(100 * lo, 2) if lo is not None else None,
+            "ci95_high": round(100 * hi, 2) if hi is not None else None,
+            "correct": passed, "total": total, "scored_total": scored, "errors": errors,
+            "coverage_rate": round(100 * scored / total, 2) if total else 0.0,
+            "warnings": ([str(errors) + " execution error(s) excluded from pass@1."] if errors else []),
+            "duration_seconds": round(time.monotonic() - started, 1), "requested_samples": limit,
+            "seed": SHUFFLE_SEED, "runtime": request["runtime"], "model": request["model"],
+            "predictions_file": predictions_path.name, "started_at": started_at,
+            "finished_at": time.strftime("%Y-%m-%d %H:%M:%S"),
+            "sandbox": "Local subprocess with CPU, memory, file-size and timeout limits; not a hostile-code security boundary"}
+
+
 def _swebench_patch(output: str) -> str:
     """Extract a unified diff without altering its patch contents."""
     text = str(output or "").strip()
@@ -672,10 +745,7 @@ def build_generator(request: dict):
                 )
                 state["sampler"] = make_sampler(0.0)
             model, tokenizer = state["model"], state["tokenizer"]
-            if getattr(tokenizer, "chat_template", None):
-                formatted = tokenizer.apply_chat_template(messages, tokenize=False, add_generation_prompt=True)
-            else:
-                formatted = "\n\n".join(m["role"].capitalize() + ": " + m["content"] for m in messages) + "\n\nAssistant:"
+            formatted, _reasoning_control = format_chat_prompt(tokenizer, messages, request.get("reasoning_effort", "auto"))
             from mlx_lm import generate
             return generate(model, tokenizer, prompt=formatted, max_tokens=max_tokens,
                             sampler=state["sampler"], verbose=False)
@@ -687,17 +757,19 @@ def build_generator(request: dict):
                 return transformers_vision_generate(
                     request["model"], request.get("adapter_path") or None, messages, image,
                     max_tokens=max_tokens, temperature=0.0, top_p=1.0,
+                    reasoning_effort=request.get("reasoning_effort", "auto"),
                 )
             return transformers_generate(
                 request["model"], request.get("adapter_path") or None, messages,
                 max_tokens=max_tokens, temperature=0.0, top_p=1.0,
+                reasoning_effort=request.get("reasoning_effort", "auto"),
             )
 
         return run_transformers
     engine = remote_engine(runtime, request.get("endpoint"), request["model"], request.get("api_key"))
 
     def run_remote(messages, max_tokens, image=None):
-        return engine.generate(messages, max_tokens=max_tokens, temperature=0.0, top_p=1.0, image=image)
+        return engine.generate(messages, max_tokens=max_tokens, temperature=0.0, top_p=1.0, image=image, reasoning_effort=request.get("reasoning_effort", "auto"))
 
     return run_remote
 
@@ -731,6 +803,8 @@ def run_suite(request: dict, folder: Path, generate=None) -> dict:
         try:
             if benchmark == "humaneval":
                 result = run_humaneval_benchmark(child, folder, generate)
+            elif benchmark == "mbpp":
+                result = run_mbpp_benchmark(child, folder, generate)
             else:
                 result = run_qa_benchmark(child, folder, generate)
             result["status"] = "completed"
