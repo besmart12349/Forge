@@ -127,8 +127,12 @@ def quantize_weight(
                 active_candidate = (absolute >= factor * means[:, None]) & (absolute > 0)
                 counts = active_candidate.sum(axis=1).astype(np.float64)
                 sums = np.where(active_candidate, absolute, 0.0).sum(axis=1, dtype=np.float64)
-                # With an optimal shared scale, this score minimizes squared error.
-                score = np.divide(sums * sums, counts, out=np.zeros_like(sums), where=counts > 0)
+                # Score the scale after FP16 storage rounding, not only its
+                # ideal FP32 value. Maximizing this is exactly minimizing the
+                # group's squared reconstruction error for that candidate.
+                candidate_scale = np.divide(sums, counts, out=np.zeros_like(sums), where=counts > 0)
+                candidate_scale = candidate_scale.astype(np.float16).astype(np.float64)
+                score = 2.0 * sums * candidate_scale - counts * np.square(candidate_scale)
                 better = score > best_score
                 factors[better] = factor
                 best_score[better] = score[better]
