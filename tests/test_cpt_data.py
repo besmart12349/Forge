@@ -108,8 +108,8 @@ class StreamingPreparationTests(unittest.TestCase):
             first, second, target = root / "a.jsonl", root / "b.jsonl", root / "train.jsonl"
             rows_a = [{"text": "alpha " * 90}, {"text": "beta gamma"}]
             rows_b = [{"text": "delta " * 90}]
-            first.write_text("".join(json.dumps(row) + "\\n" for row in rows_a), encoding="utf-8")
-            second.write_text("".join(json.dumps(row) + "\\n" for row in rows_b), encoding="utf-8")
+            first.write_text("".join(json.dumps(row) + "\n" for row in rows_a), encoding="utf-8")
+            second.write_text("".join(json.dumps(row) + "\n" for row in rows_b), encoding="utf-8")
             source_rows, chunks = write_cpt_jsonl_stream(
                 [first, second], target, lambda row, _: row["text"], 128
             )
@@ -127,11 +127,11 @@ class StreamingPreparationTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             source, target = root / "bad.jsonl", root / "train.jsonl"
-            source.write_text('{"text":"good"}\\n{bad json}\\n', encoding="utf-8")
-            target.write_text('{"text":"previous"}\\n', encoding="utf-8")
+            source.write_text('{"text":"good"}\n{bad json}\n', encoding="utf-8")
+            target.write_text('{"text":"previous"}\n', encoding="utf-8")
             with self.assertRaisesRegex(ValueError, "bad.jsonl:2"):
                 write_cpt_jsonl_stream([source], target, lambda row, _: row["text"], 128)
-            self.assertEqual(target.read_text(encoding="utf-8"), '{"text":"previous"}\\n')
+            self.assertEqual(target.read_text(encoding="utf-8"), '{"text":"previous"}\n')
             self.assertEqual(list(root.glob("train.jsonl.*.tmp")), [])
 
 
