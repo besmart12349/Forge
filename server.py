@@ -12,6 +12,7 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field, field_validator
 
 from bench_scoring import compare_predictions
+from cpt_data import write_cpt_jsonl_stream
 from benchmark_eval import BENCHMARKS, SUPPORTED_BENCHMARKS
 import deps
 from engines import DEFAULT_OLLAMA, ENGINES, REMOTE_ENGINES, EngineError, remote_engine, split_thinking, test_connection, transformers_status, validate_endpoint
@@ -1117,22 +1118,26 @@ def plan_training_data(body: "TrainRequest", dataset_dirs: list[Path], is_vision
         }
 
     if body.training_mode == "cpt":
+        # Most CPT runs do not use a held-out split. Stream those datasets
+        # directly into the run-local JSONL instead of retaining every source
+        # row and every character chunk in server memory.
+        if fraction <= 0:
+            return {
+                "train": None, "valid": None, "train_count": None,
+                "force_materialize": False, "stream_cpt": True,
+                "cpt_context_limit": max_seq,
+                **empty_emphasis,
+            }
         sources: list[dict[str, Any]] = []
         for folder in dataset_dirs:
             sources += read_dataset_rows(folder)
-        if fraction > 0:
-            source_train, source_valid = split_rows(sources, fraction, seed)
-            return {
-                "train": chunk_cpt_rows(source_train, max_seq),
-                "valid": chunk_cpt_rows(source_valid, max_seq),
-                "train_count": None,
-                "force_materialize": False,
-                **empty_emphasis,
-            }
-        chunks = chunk_cpt_rows(sources, max_seq)
+        source_train, source_valid = split_rows(sources, fraction, seed)
         return {
-            "train": chunks, "valid": None, "train_count": len(chunks),
-            "force_materialize": False, **empty_emphasis,
+            "train": chunk_cpt_rows(source_train, max_seq),
+            "valid": chunk_cpt_rows(source_valid, max_seq),
+            "train_count": None,
+            "force_materialize": False,
+            **empty_emphasis,
         }
 
     if is_vision:
@@ -2072,6 +2077,15 @@ def train(body: TrainRequest) -> dict[str, Any]:
                 valid_examples = None
                 if plan["valid"] is not None:
                     valid_examples, _ = prepare_vision_data_pairs(plan["valid"], data_dir, "valid.jsonl", state)
+            elif body.training_mode == "cpt" and plan.get("stream_cpt"):
+                source_paths = [folder / "train.jsonl" for folder in dataset_dirs]
+                _, train_examples = write_cpt_jsonl_stream(
+                    source_paths,
+                    data_dir / "train.jsonl",
+                    row_to_cpt_text,
+                    plan["cpt_context_limit"],
+                )
+                valid_examples = None
             else:
                 write_jsonl(data_dir / "train.jsonl", plan["train"])
                 train_examples = len(plan["train"])
