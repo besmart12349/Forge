@@ -864,7 +864,7 @@ class SmallFixTests(unittest.TestCase):
         from fastapi import FastAPI
         from fastapi.testclient import TestClient
         setup_avatar = load("setup_avatar")
-        app = FastAPI()
+        app = FastAPI(telemetry={"logs": False})
         app.include_router(setup_avatar.router)
         client = TestClient(app)
         resp = client.post("/api/profile/avatar", content=b"x", headers={"content-length": "abc"})
