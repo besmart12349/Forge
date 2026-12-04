@@ -64,6 +64,12 @@ The first MLX use may download model weights. Hugging Face upload requires a wri
 For SSH cloud training, choose **Remote GPU · SSH / CUDA** under Train → Compute target. Set up SSH key access from this Mac, enter the host and working directory, then use **Prepare GPU worker**. Forge creates a virtual environment that reuses the remote host's CUDA PyTorch and installs Transformers, Datasets, PEFT, and Accelerate. Then start training; Forge transfers the validated dataset and worker, streams logs, and copies the adapter back.
 
 
+## Forge Lab workspaces
+
+Forge includes a local model registry for base models, adapters, and exports, with editable notes/tags, generated model cards, dataset lineage, and checkpoint inventory. Dataset Lab profiles schema coverage and hygiene, compares sampled overlap, creates deduplicated copies, and builds weighted text dataset mixes without rewriting source uploads. Experiment history supports annotations and a score leaderboard; user-defined exact-match benchmarks can be saved and run through the selected local or connected model runtime. Storage, environment diagnostics, and ternary artifact reports are available through the Forge Lab API.
+
+Dataset quality scores are transparent hygiene heuristics based on sampled exact duplicates, empty rows, and short examples. Dataset overlap is sample-based for performance. The weighted mixer uses deterministic smooth weighted round-robin selection and may repeat rows from a smaller high-weight source; vision ZIP bundles are intentionally excluded so their image references cannot be broken.
+
 ## Reasoning preservation and effort controls
 
 Forge separates **training-data preservation** from **inference-time reasoning effort**.
