@@ -177,7 +177,7 @@
   }
   function setWorkflow(data) {
     var root = $("#forgeOverviewWorkflow"); if (!root) return;
-    var body = $(".forge-overview-card-body", root); if (!body) return;
+    var body = root; if (!body) return;
     body.replaceChildren();
     var datasets = data.datasets || [], allJobs = data.jobs || [];
     var hasModel = Boolean($("#baseModel") && $("#baseModel").value.trim());
@@ -204,11 +204,11 @@
   }
   function setHealth(data) {
     var root = $("#forgeOverviewHealth"); if (!root) return;
-    var body = $(".forge-overview-card-body", root); body.replaceChildren();
+    var body = root; body.replaceChildren();
     var status = data.status || {};
     var isApple = /darwin|mac/i.test(String(status.platform || ""));
     var lines = [
-      { label: "Forge backend", value: status.version ? "Connected · v" + status.version : "Connected", state: "good" },
+      { label: "Forge backend", value: data.status ? (status.version ? "Connected · v" + status.version : "Connected") : "Unavailable", state: data.status ? "good" : "warn" },
       { label: "Host platform", value: status.platform || "Unavailable", state: status.platform ? "good" : "warn" },
       { label: "MLX-LM", value: status.mlxInstalled ? "Installed" : "Not installed", state: status.mlxInstalled ? "good" : (isApple ? "warn" : "warn") },
       { label: "Metal access", value: status.metalAvailable ? "Available" : (isApple ? "Unavailable" : "Not applicable"), state: status.metalAvailable ? "good" : (isApple ? "warn" : "good") }
@@ -359,6 +359,7 @@
       if (candidates.some(function (job) { return job.id === prior; })) bField.select.value = prior;
       compare.disabled = !chosenA || candidates.length === 0;
       if (!candidates.length) result.textContent = "A paired comparison needs another completed run of the same benchmark with the same sample count.";
+      else result.textContent = "Select two eligible evaluations to compare their paired accuracy.";
     }
     function fillA() {
       var prior = aField.select.value;
