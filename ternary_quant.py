@@ -346,6 +346,11 @@ def _quantizable_name(
     return lower.endswith("weight")
 
 
+def _is_float_dtype(dtype: Any) -> bool:
+    """Recognize NumPy floating types and BF16 dtypes exposed by ml_dtypes."""
+    return getattr(dtype, "kind", None) == "f" or "bfloat16" in str(dtype).lower()
+
+
 def should_quantize_weight(
     key: str,
     array: Any,
@@ -354,8 +359,8 @@ def should_quantize_weight(
 ) -> bool:
     """Select floating-point 2D weight matrices; keep norms, biases and protected layers."""
     shape = getattr(array, "shape", ())
-    dtype_name = str(getattr(array, "dtype", "")).lower()
-    return len(shape) == 2 and _quantizable_name(key, preserve_embeddings, preserve_vision) and "float" in dtype_name
+    dtype = getattr(array, "dtype", "")
+    return len(shape) == 2 and _quantizable_name(key, preserve_embeddings, preserve_vision) and _is_float_dtype(dtype)
 
 
 def _copy_non_weight_files(source: Path, destination: Path) -> None:
@@ -529,7 +534,10 @@ def quantize_model_directory(
                                 if source_biases is not None:
                                     del source_biases
 
-                        if should and (is_source_quantized or value.dtype.kind == "f"):
+                        if should and (is_source_quantized or _is_float_dtype(value.dtype)):
+                            # BF16 is represented as a non-native NumPy kind by
+                            # some safetensors builds; cast it explicitly before
+                            # the calibration math, which is performed in FP32.
                             quant_input = value if is_source_quantized else value.astype(np.float32, copy=False)
                             packed, scales_out, padding, stats = quantize_weight(
                                 quant_input, group_size=group_size, threshold_factor=threshold_factor,
