@@ -1347,17 +1347,26 @@ class ChatRequest(BaseModel):
 
 class ExportRequest(BaseModel):
     model: str = Field(min_length=2, max_length=240)
-    adapter_path: str = Field(min_length=1, max_length=500)
+    source_type: str = "adapter"
+    adapter_path: str | None = Field(default=None, max_length=500)
     format: str
     output_name: str = Field(default="forge-export", min_length=1, max_length=100)
     destination_path: str | None = Field(default=None, max_length=1200)
     repo_id: str | None = None
     hf_token: str | None = None
+    mlx_quantize: bool = False
     ternary_group_size: int = Field(default=128, ge=64, le=256)
     ternary_threshold: float = Field(default=0.7, ge=0.25, le=1.5)
     ternary_threshold_mode: str = "auto"
     ternary_preserve_embeddings: bool = True
     ternary_preserve_vision: bool = True
+
+    @field_validator("source_type")
+    @classmethod
+    def validate_source_type(cls, value: str) -> str:
+        if value not in {"adapter", "base_model"}:
+            raise ValueError("Export source must be a trained adapter or a base model.")
+        return value
 
     @field_validator("ternary_threshold_mode")
     @classmethod
@@ -2976,6 +2985,86 @@ def cloud_test(body: CloudTestRequest) -> dict[str, Any]:
         raise HTTPException(502, str(exc)) from exc
     return result
 
+def _persist_export_job(job: dict[str, Any]) -> None:
+    """Persist a queued/download-waiting export as well as its eventual result."""
+    try:
+        job_id = safe_id(str(job.get("id", "")))
+        target = EXPORTS / job_id / "export.json"
+        if target.parent.is_dir():
+            target.write_text(json.dumps(job, indent=2), encoding="utf-8")
+    except (OSError, TypeError, ValueError):
+        pass
+
+
+def _watch_export_download(job_id: str, model_id: str, command: list[str], env: dict[str, str]) -> None:
+    """Start an export as soon as its requested Hugging Face source is cached."""
+    last_file = ""
+    while True:
+        failed_message = ""
+        ready = False
+        with LOCK:
+            job = JOBS.get(job_id)
+            if job is None:
+                return
+            if job.get("cancel_requested") or job.get("status") == "canceled":
+                job["status"] = "canceled"
+                job["ended_at"] = now()
+                _persist_export_job(job)
+                return
+            download = DOWNLOADS.get(model_id)
+            if download is None:
+                failed_message = "The source-model download state disappeared. Start the export again."
+            elif download.get("status") == "failed":
+                failed_message = "Model download failed: " + str(download.get("error") or "unknown download error")
+            elif download.get("status") == "complete":
+                ready = True
+            else:
+                percent = max(0, min(100, int(download.get("percent") or 0)))
+                job["progress"] = min(12, round(percent * 0.12))
+                job["current_stage"] = "Downloading source model · " + str(percent) + "%"
+                current_file = str(download.get("current_file") or "")
+                if current_file and current_file != last_file:
+                    job.setdefault("logs", []).append({"time": now(), "text": "Downloading " + current_file})
+                    job["logs"] = job["logs"][-500:]
+                    last_file = current_file
+                _persist_export_job(job)
+        if failed_message:
+            with LOCK:
+                job = JOBS.get(job_id)
+                if job:
+                    job["status"] = "failed"
+                    job["ended_at"] = now()
+                    job["error"] = failed_message
+                    job.setdefault("logs", []).append({"time": now(), "text": failed_message})
+                    _persist_export_job(job)
+            return
+        if ready:
+            model_path = _resolve_cached_model_path(model_id)
+            if model_path is None:
+                with LOCK:
+                    job = JOBS.get(job_id)
+                    if job:
+                        job["status"] = "failed"
+                        job["ended_at"] = now()
+                        job["error"] = "Download completed, but Forge could not resolve a complete model snapshot."
+                        job.setdefault("logs", []).append({"time": now(), "text": job["error"]})
+                        _persist_export_job(job)
+                return
+            resolved_command = [str(model_path) if part == "__FORGE_MODEL_PATH__" else part for part in command]
+            with LOCK:
+                job = JOBS.get(job_id)
+                if job is None or job.get("cancel_requested"):
+                    return
+                job["model_path"] = str(model_path)
+                job["progress"] = 12
+                job["current_stage"] = "Model downloaded · starting conversion"
+                job.setdefault("logs", []).append({"time": now(), "text": "Source model is ready. Starting conversion."})
+                _persist_export_job(job)
+            start_job(job_id, resolved_command, env)
+            return
+        time.sleep(1)
+
+
 @app.post("/api/export")
 def export_model(body: ExportRequest) -> dict[str, Any]:
     metal, message = cached_metal_status()
@@ -2983,38 +3072,61 @@ def export_model(body: ExportRequest) -> dict[str, Any]:
         raise HTTPException(503, message)
     if body.format not in {"mlx", "gguf", "huggingface", "ternary"}:
         raise HTTPException(400, "Choose MLX, GGUF, Hugging Face, or Forge Ternary export.")
-    adapter = _local_adapter(body.adapter_path, "mlx")
-    run_record = adapter.parent / "run.json"
-    if run_record.exists():
-        run = json.loads(run_record.read_text(encoding="utf-8"))
-        if run.get("compute_target", "local") != "local":
-            raise HTTPException(400, "This adapter came from remote CUDA training (a PEFT adapter). Fusing and GGUF export need a local MLX adapter.")
-        if run.get("model") and run["model"] != body.model:
-            raise HTTPException(400, "This adapter was trained on " + run["model"] + ". Export it with that base model, not " + body.model + ".")
     if body.format == "huggingface" and not re.fullmatch(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+", body.repo_id or ""):
         raise HTTPException(400, "Enter a Hugging Face repository as account/model.")
     if body.format == "huggingface" and body.destination_path:
         raise HTTPException(400, "For Hugging Face exports, use the destination repository field.")
-    if body.format == "ternary":
-        if body.ternary_group_size not in {64, 128, 256}:
-            raise HTTPException(400, "Ternary group size must be 64, 128, or 256.")
-        if not 0.25 <= body.ternary_threshold <= 1.5:
-            raise HTTPException(400, "Ternary threshold must be between 0.25 and 1.5.")
+    if body.format == "ternary" and body.ternary_group_size not in {64, 128, 256}:
+        raise HTTPException(400, "Ternary group size must be 64, 128, or 256.")
+    if body.format == "ternary" and not 0.25 <= body.ternary_threshold <= 1.5:
+        raise HTTPException(400, "Ternary threshold must be between 0.25 and 1.5.")
+
+    # All standalone conversions and ternary exports need the local MLX toolchain.
+    if body.source_type == "base_model" or body.format == "ternary":
         needs = deps.check("mlx_training")
         if not needs["ready"]:
             return dependency_response("mlx_training", needs)
 
+    adapter: Path | None = None
+    download_model_id: str | None = None
+    if body.source_type == "adapter":
+        if not body.adapter_path:
+            raise HTTPException(400, "Select a completed local training adapter, or switch the source to Base model.")
+        adapter = _local_adapter(body.adapter_path, "mlx")
+        run_record = adapter.parent / "run.json"
+        if run_record.exists():
+            run = json.loads(run_record.read_text(encoding="utf-8"))
+            if run.get("compute_target", "local") != "local":
+                raise HTTPException(400, "This adapter came from remote CUDA training (a PEFT adapter). Fusing and GGUF export need a local MLX adapter.")
+            if run.get("model") and run["model"] != body.model:
+                raise HTTPException(400, "This adapter was trained on " + run["model"] + ". Export it with that base model, not " + body.model + ".")
+        model_argument = _resolve_model_argument(body.model)
+    else:
+        cached_path = _resolve_cached_model_path(body.model)
+        if cached_path is not None:
+            model_argument = str(cached_path)
+        else:
+            local_model = Path(body.model).expanduser()
+            if local_model.is_dir() and (local_model / "config.json").is_file():
+                model_argument = str(local_model.resolve())
+            elif MODEL_ID_RE.fullmatch(body.model):
+                model_argument = "__FORGE_MODEL_PATH__"
+                download_model_id = body.model
+            else:
+                raise HTTPException(400, "Choose a complete cached Hugging Face model, a valid account/model ID, or a local model directory containing config.json.")
+
     name = re.sub(r"[^A-Za-z0-9_.-]+", "-", body.output_name).strip("-.")[:90] or "forge-export"
     export_id = uuid.uuid4().hex[:12]
     env = os.environ.copy()
-    model_argument = _resolve_model_argument(body.model)
+    if body.format == "huggingface" and body.hf_token:
+        env["HF_TOKEN"] = body.hf_token
     export_dir = EXPORTS / export_id
     export_dir.mkdir(parents=True)
     working_output: Path | None = None
     repo_destination = body.repo_id if body.format == "huggingface" else None
 
     if body.format == "huggingface":
-        working_output = export_dir / "fused"
+        working_output = export_dir / "converted"
         destination: Path | str = body.repo_id or ""
     else:
         raw_folder = body.destination_path.strip() if body.destination_path else ""
@@ -3030,17 +3142,36 @@ def export_model(body: ExportRequest) -> dict[str, Any]:
             shutil.rmtree(export_dir, ignore_errors=True)
             raise HTTPException(400, "Could not use the export destination folder: " + str(exc)) from exc
 
-        destination = folder / (name + "-" + export_id + (".gguf" if body.format == "gguf" else ""))
+        suffix = ".gguf" if body.format == "gguf" else ""
+        destination = folder / (name + "-" + export_id + suffix)
         if body.format == "gguf":
             if destination.exists():
                 shutil.rmtree(export_dir, ignore_errors=True)
                 raise HTTPException(409, "The GGUF destination already exists.")
-            working_output = export_dir / "fused"
-        elif destination.exists() and (not destination.is_dir() or any(destination.iterdir())):
+            working_output = export_dir / "mlx-converted"
+        elif destination.exists() and (body.source_type == "base_model" or not destination.is_dir() or any(destination.iterdir())):
             shutil.rmtree(export_dir, ignore_errors=True)
             raise HTTPException(409, "The export destination already exists and is not empty.")
 
-    if body.format == "ternary":
+    if body.source_type == "base_model":
+        command = [
+            sys.executable, str(ROOT / "direct_export.py"),
+            "--model", model_argument,
+            "--source-id", body.model,
+            "--format", body.format,
+            "--save-path", str(destination),
+            "--group-size", str(body.ternary_group_size),
+            "--threshold", str(body.ternary_threshold),
+            "--threshold-mode", body.ternary_threshold_mode,
+        ]
+        if working_output is not None:
+            command += ["--working-path", str(working_output)]
+        command.append("--quantize-mlx" if body.mlx_quantize else "--no-quantize-mlx")
+        command.append("--preserve-embeddings" if body.ternary_preserve_embeddings else "--no-preserve-embeddings")
+        command.append("--preserve-vision" if body.ternary_preserve_vision else "--quantize-vision")
+        if body.repo_id:
+            command += ["--repo-id", body.repo_id]
+    elif body.format == "ternary":
         command = [
             sys.executable, str(ROOT / "ternary_export.py"),
             "--model", model_argument,
@@ -3050,10 +3181,7 @@ def export_model(body: ExportRequest) -> dict[str, Any]:
             "--threshold", str(body.ternary_threshold),
             "--threshold-mode", body.ternary_threshold_mode,
         ]
-        if body.ternary_preserve_embeddings:
-            command.append("--preserve-embeddings")
-        else:
-            command.append("--no-preserve-embeddings")
+        command.append("--preserve-embeddings" if body.ternary_preserve_embeddings else "--no-preserve-embeddings")
         if not body.ternary_preserve_vision:
             command.append("--quantize-vision")
     else:
@@ -3068,27 +3196,64 @@ def export_model(body: ExportRequest) -> dict[str, Any]:
             command += ["--export-gguf", "--gguf-path", str(destination)]
         elif body.format == "huggingface":
             command += ["--upload-repo", body.repo_id]
-            if body.hf_token:
-                env["HF_TOKEN"] = body.hf_token
 
     export_output = str(destination)
     export_record = {
-        "id": export_id, "kind": "export", "format": body.format, "model": body.model,
-        "model_path": model_argument if model_argument != body.model else None,
-        "status": "queued", "progress": 0, "output": export_output, "logs": [],
+        "id": export_id, "kind": "export", "source_type": body.source_type,
+        "format": body.format, "model": body.model,
+        "model_path": model_argument if model_argument not in {body.model, "__FORGE_MODEL_PATH__"} else None,
+        "status": "queued", "progress": 0,
+        "current_stage": "Waiting for source model" if download_model_id else "Queued",
+        "output": export_output, "logs": [],
         "destination_path": export_output if body.format != "huggingface" else None,
         "repo_id": repo_destination,
         "working_output": str(working_output) if working_output is not None else None,
         "ternary_group_size": body.ternary_group_size if body.format == "ternary" else None,
         "ternary_threshold": body.ternary_threshold if body.format == "ternary" else None,
         "ternary_threshold_mode": body.ternary_threshold_mode if body.format == "ternary" else None,
-        "created_at": now(),
+        "created_at": now(), "started_at": now(), "started_epoch": time.time(),
     }
     (export_dir / "export.json").write_text(json.dumps(export_record, indent=2), encoding="utf-8")
     with LOCK:
         JOBS[export_id] = dict(export_record)
+
+    if download_model_id:
+        with LOCK:
+            existing_download = DOWNLOADS.get(download_model_id)
+            download_state = dict(existing_download) if existing_download and existing_download.get("status") == "downloading" else None
+        if download_state is None:
+            try:
+                download_state = start_model_download(download_model_id)
+            except HTTPException:
+                shutil.rmtree(export_dir, ignore_errors=True)
+                with LOCK:
+                    JOBS.pop(export_id, None)
+                raise
+        if download_state.get("status") == "complete":
+            cached_path = _resolve_cached_model_path(download_model_id)
+            if cached_path is None:
+                shutil.rmtree(export_dir, ignore_errors=True)
+                with LOCK:
+                    JOBS.pop(export_id, None)
+                raise HTTPException(500, "Download completed, but Forge could not resolve a complete model snapshot.")
+            command = [str(cached_path) if part == "__FORGE_MODEL_PATH__" else part for part in command]
+            with LOCK:
+                JOBS[export_id]["model_path"] = str(cached_path)
+                JOBS[export_id]["current_stage"] = "Starting conversion"
+        else:
+            threading.Thread(
+                target=_watch_export_download,
+                args=(export_id, download_model_id, command, env),
+                name="forge-export-after-download-" + export_id,
+                daemon=True,
+            ).start()
+            return {"id": export_id, "status": "queued", "output": export_output, "format": body.format,
+                    "source_type": body.source_type, "download_started": True}
+
     start_job(export_id, command, env)
-    return {"id": export_id, "status": "queued", "output": export_output, "format": body.format}
+    return {"id": export_id, "status": "queued", "output": export_output, "format": body.format,
+            "source_type": body.source_type, "download_started": False}
+
 
 if (ROOT / "assets").is_dir():
     app.mount("/assets", StaticFiles(directory=ROOT / "assets"), name="assets")
