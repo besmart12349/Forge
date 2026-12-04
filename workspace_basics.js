@@ -440,7 +440,7 @@
     }
     var last = null;
     try { last = localStorage.getItem("forge.lastPage"); } catch (_) {}
-    var valid = ["overview", "prepare", "train", "run", "evaluate", "compute", "export"];
+    var valid = ["overview", "prepare", "train", "run", "evaluate", "compute", "export", "models", "data-lab", "experiments"];
     nav(valid.indexOf(last) >= 0 ? last : "overview");
     refreshOverview(true);
     document.addEventListener("visibilitychange", function () { if (!document.hidden && $("#page-overview.active")) refreshOverview(false); });
