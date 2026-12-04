@@ -121,7 +121,12 @@
     var button = node("button", "", "");
     button.type = "button"; button.dataset.page = "overview";
     button.innerHTML = '<svg viewBox="0 0 24 24" aria-hidden="true" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.8"><rect x="3.5" y="3.5" width="7" height="7" rx="1.4"/><rect x="13.5" y="3.5" width="7" height="7" rx="1.4"/><rect x="3.5" y="13.5" width="7" height="7" rx="1.4"/><rect x="13.5" y="13.5" width="7" height="7" rx="1.4"/></svg><span>Overview</span>';
-    button.addEventListener("click", function () { nav("overview"); });
+    button.addEventListener("click", function () {
+      var sidebar = $("#sidebar"), backdrop = $(".forge-sidebar-backdrop");
+      if (sidebar) sidebar.classList.remove("open");
+      if (backdrop) backdrop.classList.remove("visible");
+      nav("overview");
+    });
     navList.insertBefore(button, navList.querySelector("[data-page]"));
 
     var page = node("section", "page", "");
@@ -220,8 +225,8 @@
     });
   }
   function setActive(data) {
-    var root = $("#forgeOverviewActive"); if (!root) return;
-    var body = $(".forge-overview-card-body", root); body.replaceChildren();
+    var body = $("#forgeOverviewActive"); if (!body) return;
+    body.replaceChildren();
     var activeJobs = (data.jobs || []).filter(function (job) { return ACTIVE.has(job.status); });
     var downloads = (data.downloads || []).filter(function (item) { return item.status === "downloading"; });
     var entries = activeJobs.map(function (job) { return { title: job.model || job.format || "Forge task", detail: (job.kind || "job") + " · " + (job.current_stage || job.status) + (job.progress != null ? " · " + Number(job.progress).toFixed(0) + "%" : ""), status: job.status, page: job.kind === "evaluation" ? "evaluate" : job.kind === "export" ? "export" : "train" }; });
@@ -238,8 +243,8 @@
     });
   }
   function setRecent(data) {
-    var root = $("#forgeOverviewRecent"); if (!root) return;
-    var body = $(".forge-overview-card-body", root); body.replaceChildren();
+    var body = $("#forgeOverviewRecent"); if (!body) return;
+    body.replaceChildren();
     var items = (data.jobs || []).slice().sort(function (a, b) {
       return String(b.started_at || b.created_at || "").localeCompare(String(a.started_at || a.created_at || ""));
     }).slice(0, 6);
@@ -281,7 +286,7 @@
       if (title) title.textContent = failed ? "Some status sources unavailable" : "Updated just now";
       overviewLast = Date.now();
     } catch (error) {
-      var active = $("#forgeOverviewActive .forge-overview-card-body");
+      var active = $("#forgeOverviewActive");
       if (active) { active.replaceChildren(node("div", "forge-overview-empty", error.message || "Could not load workspace information.")); }
     } finally {
       overviewBusy = false;
