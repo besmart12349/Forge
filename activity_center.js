@@ -76,8 +76,9 @@
 
     var bar = document.createElement("div"); bar.className = "forge-task-progress";
     var fill = document.createElement("i");
-    var hasProgress = Number.isFinite(Number(task.progress)) && task.progress !== null && task.progress !== "";
-    var percent = hasProgress ? Math.max(0, Math.min(100, Number(task.progress))) : null;
+    var progressValue = type === "download" ? task.percent : task.progress;
+    var hasProgress = Number.isFinite(Number(progressValue)) && progressValue !== null && progressValue !== "";
+    var percent = hasProgress ? Math.max(0, Math.min(100, Number(progressValue))) : null;
     if (percent === null) bar.classList.add("indeterminate"); else fill.style.width = percent + "%";
     bar.setAttribute("role", "progressbar"); bar.setAttribute("aria-label", kindName(type) + " progress");
     bar.setAttribute("aria-valuemin", "0"); bar.setAttribute("aria-valuemax", "100");
