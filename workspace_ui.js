@@ -169,6 +169,9 @@
     quick.type = "button";
     quick.className = "forge-shell-btn forge-quick-open";
     quick.id = "forgeQuickOpen";
+    quick.setAttribute("aria-haspopup", "dialog");
+    quick.setAttribute("aria-controls", "forgeCommandOverlay");
+    quick.setAttribute("aria-keyshortcuts", "Meta+K Control+K");
     quick.innerHTML = '<svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="10.8" cy="10.8" r="6.3"/><path d="m16 16 4 4"/></svg><span>Quick open</span><kbd>⌘ K</kbd>';
     (pageLabel || title || toggle).insertAdjacentElement("afterend", quick);
 
@@ -182,7 +185,7 @@
     function closeMobileNav() {
       sidebar.classList.remove("open");
       backdrop.classList.remove("visible");
-      toggle.setAttribute("aria-expanded", "false");
+      toggle.setAttribute("aria-expanded", isMobile() && !sidebar.classList.contains("open") ? "false" : (app.classList.contains("forge-sidebar-collapsed") ? "false" : "true"));
     }
     function setCollapsed(value) {
       app.classList.toggle("forge-sidebar-collapsed", !!value);
