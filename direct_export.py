@@ -31,7 +31,7 @@ def read_config(model_path: Path) -> dict[str, Any]:
     return value
 
 
-def run_mlx_convert(source: str, destination: Path, quantize: bool, repo_id: str | None = None) -> None:
+def run_mlx_convert(source: str, destination: Path, quantize: bool) -> None:
     command = [
         sys.executable, "-m", "mlx_lm.convert",
         "--hf-path", source,
@@ -39,8 +39,6 @@ def run_mlx_convert(source: str, destination: Path, quantize: bool, repo_id: str
     ]
     if quantize:
         command.append("--quantize")
-    if repo_id:
-        command += ["--upload-repo", repo_id]
     subprocess.run(command, check=True)
 
 
@@ -137,7 +135,6 @@ def main(argv: list[str] | None = None) -> int:
         str(source),
         working,
         quantize=quantize,
-        repo_id=args.repo_id if args.format == "huggingface" else None,
     )
 
     if args.format == "mlx":
@@ -150,7 +147,7 @@ def main(argv: list[str] | None = None) -> int:
     if args.format == "huggingface":
         if not args.repo_id:
             raise ValueError("Provide the Hugging Face destination repository.")
-        progress(100, "Converted MLX model published to " + args.repo_id)
+        progress(100, "Converted MLX model is ready for metadata finalization and Hugging Face publishing to " + args.repo_id)
         return 0
 
     if args.format == "gguf":
