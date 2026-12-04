@@ -323,6 +323,52 @@ def annotate_experiment(experiment_id: str, body: RegistryUpdate) -> dict[str, A
     return {"id": key, "annotation": merged}
 
 
+@router.get("/api/lab/registry/{entry_id}/architecture")
+def model_architecture(entry_id: str) -> dict[str, Any]:
+    entry = _find_entry(entry_id)
+    model_id = entry.get("model") or ""
+    if entry["kind"] == "adapter":
+        record = _json(forge.RUNS / str(entry.get("run_id")) / "run.json", {})
+        model_id = record.get("model") or model_id
+    model_path = None
+    try:
+        model_path = forge._resolve_cached_model_path(str(model_id))
+    except Exception:
+        model_path = None
+    if not model_path:
+        candidate = Path(str(model_id)).expanduser()
+        if candidate.is_dir():
+            model_path = candidate
+    if not model_path:
+        raise HTTPException(404, "The base model config is not cached locally. Download the model to inspect its architecture.")
+    config_path = Path(model_path) / "config.json"
+    config = _json(config_path)
+    if not isinstance(config, dict):
+        raise HTTPException(404, "No readable config.json was found for this model.")
+    keys = (
+        "model_type", "architectures", "hidden_size", "intermediate_size",
+        "num_hidden_layers", "num_attention_heads", "num_key_value_heads",
+        "head_dim", "max_position_embeddings", "vocab_size", "torch_dtype",
+        "tie_word_embeddings", "sliding_window", "vision_config", "text_config",
+        "quantization_config",
+    )
+    return {"entry": entry, "config_path": str(config_path),
+            "architecture": {key: config[key] for key in keys if key in config}}
+
+
+@router.get("/api/lab/compare-models")
+def compare_model_entries(a: str, b: str) -> dict[str, Any]:
+    first, second = _find_entry(a), _find_entry(b)
+    keys = ("kind", "model", "status", "format", "training_mode", "fine_tune_type",
+            "learning_rate", "iterations", "parameters", "trained_tokens", "compute_target")
+    differences = []
+    for key in keys:
+        left, right = first.get(key), second.get(key)
+        if left != right:
+            differences.append({"field": key.replace("_", " ").title(), "a": left, "b": right})
+    return {"a": first, "b": second, "differences": differences}
+
+
 @router.get("/api/lab/registry/{entry_id}/checkpoints")
 def model_checkpoints(entry_id: str) -> dict[str, Any]:
     entry = _find_entry(entry_id)
