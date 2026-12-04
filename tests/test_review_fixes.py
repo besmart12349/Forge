@@ -731,8 +731,8 @@ class ExportGuardTests(unittest.TestCase):
         self.server.EXPORTS = temp_root / "exports"
         captured = {}
         try:
-            with mock.patch.object(self.server.deps, "check", return_value={"ready": True, "missing": []}), \\
-                 mock.patch.object(self.server, "_resolve_cached_model_path", return_value=source), \\
+            with mock.patch.object(self.server.deps, "check", return_value={"ready": True, "missing": []}), \
+                 mock.patch.object(self.server, "_resolve_cached_model_path", return_value=source), \
                  mock.patch.object(self.server, "start_job", side_effect=lambda job_id, command, env=None: captured.update(job_id=job_id, command=command)):
                 response = self.client.post("/api/export", json={
                     "model": "org/pretrained-model",
@@ -757,9 +757,9 @@ class ExportGuardTests(unittest.TestCase):
         model_id = "org/not-yet-cached-model"
         self.server.DOWNLOADS.pop(model_id, None)
         thread_args = {}
-        with mock.patch.object(self.server.deps, "check", return_value={"ready": True, "missing": []}), \\
-             mock.patch.object(self.server, "_resolve_cached_model_path", return_value=None), \\
-             mock.patch.object(self.server, "start_model_download", return_value={"model": model_id, "status": "downloading"}), \\
+        with mock.patch.object(self.server.deps, "check", return_value={"ready": True, "missing": []}), \
+             mock.patch.object(self.server, "_resolve_cached_model_path", return_value=None), \
+             mock.patch.object(self.server, "start_model_download", return_value={"model": model_id, "status": "downloading"}), \
              mock.patch.object(self.server.threading, "Thread") as thread_factory:
             thread_factory.return_value.start = mock.Mock()
             response = self.client.post("/api/export", json={
