@@ -722,6 +722,58 @@ class ExportGuardTests(unittest.TestCase):
         self.assertIn("group size", response.json()["detail"])
 
 
+    def test_base_model_export_queues_direct_conversion_without_adapter(self):
+        source = Path(tempfile.mkdtemp(prefix="forge-base-source-"))
+        (source / "config.json").write_text(json.dumps({"model_type": "qwen2"}), encoding="utf-8")
+        old_models, old_exports = self.server.MODELS, self.server.EXPORTS
+        temp_root = Path(tempfile.mkdtemp(prefix="forge-direct-export-"))
+        self.server.MODELS = temp_root / "models"
+        self.server.EXPORTS = temp_root / "exports"
+        captured = {}
+        try:
+            with mock.patch.object(self.server.deps, "check", return_value={"ready": True, "missing": []}), \\
+                 mock.patch.object(self.server, "_resolve_cached_model_path", return_value=source), \\
+                 mock.patch.object(self.server, "start_job", side_effect=lambda job_id, command, env=None: captured.update(job_id=job_id, command=command)):
+                response = self.client.post("/api/export", json={
+                    "model": "org/pretrained-model",
+                    "source_type": "base_model",
+                    "format": "ternary",
+                    "output_name": "direct-model",
+                })
+            self.assertEqual(response.status_code, 200, response.text)
+            self.assertIn("direct_export.py", captured["command"][1])
+            self.assertEqual(captured["command"][captured["command"].index("--format") + 1], "ternary")
+            self.assertEqual(captured["command"][captured["command"].index("--model") + 1], str(source))
+            self.assertNotIn("--adapter-path", captured["command"])
+            self.assertEqual(self.server.JOBS[captured["job_id"]]["source_type"], "base_model")
+        finally:
+            self.server.MODELS, self.server.EXPORTS = old_models, old_exports
+            shutil.rmtree(source, ignore_errors=True)
+            shutil.rmtree(temp_root, ignore_errors=True)
+
+    def test_base_model_export_waits_for_hub_download_then_converts(self):
+        model_id = "org/not-yet-cached-model"
+        self.server.DOWNLOADS.pop(model_id, None)
+        thread_args = {}
+        with mock.patch.object(self.server.deps, "check", return_value={"ready": True, "missing": []}), \\
+             mock.patch.object(self.server, "_resolve_cached_model_path", return_value=None), \\
+             mock.patch.object(self.server, "start_model_download", return_value={"model": model_id, "status": "downloading"}), \\
+             mock.patch.object(self.server.threading, "Thread") as thread_factory:
+            thread_factory.return_value.start = mock.Mock()
+            response = self.client.post("/api/export", json={
+                "model": model_id,
+                "source_type": "base_model",
+                "format": "mlx",
+                "output_name": "auto-download-convert",
+            })
+            thread_args = thread_factory.call_args.kwargs
+        self.assertEqual(response.status_code, 200, response.text)
+        self.assertTrue(response.json()["download_started"])
+        self.assertEqual(thread_args["target"], self.server._watch_export_download)
+        self.assertEqual(thread_args["args"][1], model_id)
+        self.assertIn("direct_export.py", thread_args["args"][2][1])
+
+
 class CompareEndpointTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
