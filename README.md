@@ -1,6 +1,6 @@
 # Forge by Foundation
 
-Forge is a local-first web harness for the Prepare → Train → Run → Evaluate → Export workflow. It fine-tunes models with MLX-LM on Apple silicon, runs full-screen local or remote chat, evaluates public benchmarks, and exports adapters.
+Forge is a local-first model workspace for the Prepare → Train → Run → Evaluate → Export workflow. It fine-tunes models with MLX-LM on Apple silicon, runs full-screen local or remote chat, evaluates public benchmarks, and converts pretrained checkpoints directly—training in Forge is optional.
 
 ## Start Forge
 
@@ -57,7 +57,8 @@ Forge binds to localhost. The browser UI talks to the local Python API; datasets
 - **Test connection** checks a cloud or server endpoint: it lists the models, confirms your model is present, and sends a one-word test reply with timing. Keys are never echoed back.
 - Remote calls retry rate limits and server errors with backoff and report failures with the endpoint and status code.
 - Fuse adapters into standard MLX model folders, export GGUF where the base model type is supported by MLX-LM, or push to a Hugging Face repository.
-- Create an experimental **Forge Ternary** export after local CPT/LoRA fusion. It packs eligible matrices as 2-bit ternary codes with FP16 group scales and preserves embeddings/output heads by default.
+- Convert a pretrained Hugging Face model without training: select **Export → Base model · no training**, enter a Hub model ID or choose a cached/local model, then export directly to MLX, GGUF (supported architectures), Hugging Face, or Forge Ternary. Hub models are downloaded automatically and conversion starts when the download completes. Optional 4-bit quantization is available for MLX and Hugging Face outputs.
+- Create an experimental **Forge Ternary** export from either a pretrained base checkpoint or a locally fused CPT/LoRA model. It packs eligible matrices as 2-bit ternary codes with FP16 group scales and preserves embeddings/output heads by default.
 
 The first MLX use may download model weights. Hugging Face upload requires a write token. GGUF export is limited by MLX-LM support for the base model architecture. Forge Ternary is a custom storage artifact, not a standard MLX-LM or Transformers checkpoint; direct ternary inference is not available yet. Keep the original checkpoint and benchmark the compressed artifact before relying on it. Native Metal GPU utilization is not exposed by MLX to this app, so Forge shows measured host/process CPU and memory and clearly labels GPU utilization as unavailable.
 
