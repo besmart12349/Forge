@@ -410,7 +410,7 @@ class InstallFlowTests(DepsCase):
 class ApiTests(DepsCase):
     def setUp(self):
         super().setUp()
-        app = FastAPI()
+        app = FastAPI(telemetry={"logs": False})
         app.include_router(deps.router)
         self.client = TestClient(app)
 
