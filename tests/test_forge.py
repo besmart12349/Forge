@@ -377,7 +377,10 @@ class ExportDestinationTests(unittest.TestCase):
                                     ))
                                     self.assertEqual(hf["output"],"foundation-ai/hub-model")
                                     command=launches[-1][0][1]
-                                    self.assertEqual(command[command.index("--upload-repo")+1],"foundation-ai/hub-model")
+                                    self.assertNotIn("--upload-repo",command)
+                                    self.assertEqual(server.JOBS[hf["id"]]["repo_id"],"foundation-ai/hub-model")
+                                    self.assertEqual(server.JOBS[hf["id"]]["model_metadata"]["name"],"hub-model")
+                                    self.assertTrue(Path(server.JOBS[hf["id"]]["working_output"]).is_relative_to(server.EXPORTS))
             finally:
                 server.JOBS.clear()
                 server.JOBS.update(old_jobs)
