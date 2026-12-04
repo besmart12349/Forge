@@ -276,7 +276,8 @@
       jobs = data.jobs || jobs;
       setMetricStats(data); setWorkflow(data); setHealth(data); setActive(data); setRecent(data);
       var failed = results.some(function (result) { return result.status === "rejected"; });
-      var title = $("#page-overview .forge-overview-card-head span");
+      var healthBody = $("#forgeOverviewHealth");
+      var title = healthBody && healthBody.parentNode.querySelector(".forge-overview-card-head span");
       if (title) title.textContent = failed ? "Some status sources unavailable" : "Updated just now";
       overviewLast = Date.now();
     } catch (error) {
@@ -296,8 +297,11 @@
     var input = node("input", "forge-list-search");
     input.type = "search"; input.placeholder = placeholder; input.setAttribute("aria-label", placeholder);
     var count = node("span", "forge-list-count", "");
+    var noMatches = node("div", "empty forge-search-empty", "No matching items.");
+    noMatches.hidden = true;
     tools.append(input, count);
     list.parentNode.insertBefore(tools, list);
+    list.appendChild(noMatches);
     function apply() {
       var term = input.value.trim().toLowerCase(), rows = $$(".dataset-row", list), shown = 0;
       rows.forEach(function (row) {
@@ -306,8 +310,9 @@
       });
       var total = rows.length;
       count.textContent = term ? shown + " of " + total : total + " items";
-      var empty = $(".empty", list);
+      var empty = $(".empty:not(.forge-search-empty)", list);
       if (empty) empty.hidden = Boolean(term);
+      noMatches.hidden = !term || shown > 0;
     }
     input.addEventListener("input", apply);
     var observer = new MutationObserver(apply);
@@ -403,7 +408,11 @@
       } catch (_) { result.textContent = "Evaluation history is unavailable while the backend is offline."; }
     }
     refreshOptions();
-    var observer = new MutationObserver(function () { refreshOptions(); });
+    var historySnapshot = history.textContent;
+    var observer = new MutationObserver(function () {
+      var next = history.textContent;
+      if (next !== historySnapshot) { historySnapshot = next; refreshOptions(); }
+    });
     observer.observe(history, { childList: true, subtree: true });
   }
 
