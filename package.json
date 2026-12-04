@@ -7,7 +7,7 @@
   "scripts": {
     "start": "node static-server.mjs",
     "dev": "node static-server.mjs",
-    "check": "node --check static-server.mjs && node --check setup.js && node --check deps_notice.js && node --check training_ui.js && node --check workspace_ui.js && node --check activity_center.js && node --check workspace_basics.js && node --check forge_lab.js && node --check forge-python.mjs && node --check check-inline-scripts.mjs && node check-inline-scripts.mjs",
+    "check": "node --check static-server.mjs && node --check setup.js && node --check deps_notice.js && node --check training_ui.js && node --check workspace_ui.js && node --check activity_center.js && node --check workspace_basics.js && node --check forge_lab.js && node --check forge_advanced.js && node --check forge-python.mjs && node --check check-inline-scripts.mjs && node check-inline-scripts.mjs",
     "setup:python": "node forge-python.mjs setup",
     "forge": "node forge-python.mjs serve"
   },
