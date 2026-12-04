@@ -1,3 +1,32 @@
+"""Forge's experimental, memory-bounded packed ternary checkpoint format.
+
+Forge Ternary stores eligible matrices as packed 2-bit {-1, 0, +1} codes with
+per-group FP16 scales. Version 2 writes tensors sequentially to one binary data
+file, so conversion does not retain a full source shard and a second output
+shard in RAM at the same time.
+
+This remains a Forge-specific storage artifact, not an MLX-LM or Transformers
+checkpoint: a native inference loader is still a separate feature.
+"""
+from __future__ import annotations
+
+import json
+import math
+import os
+import shutil
+import tempfile
+from pathlib import Path
+from typing import Any
+
+import numpy as np
+
+FORMAT_NAME = "forge-ternary-v2"
+DATA_FILE = "weights.forgebin"
+PROTECTED_ALWAYS = ("norm", "bias")
+PROTECTED_EMBEDDINGS = ("embed", "embedding", "lm_head", "output", "shared")
+GROUP_SIZES = (64, 128, 256)
+THRESHOLD_MODES = ("auto", "fixed")
+
 
 def verify_ternary_artifact(artifact_dir: str | Path) -> dict[str, Any]:
     """Validate the manifest and every byte range in a completed Forge Ternary artifact."""
@@ -112,36 +141,6 @@ def verify_ternary_artifact(artifact_dir: str | Path) -> dict[str, Any]:
         "tensors_checked": len(tensor_map),
         "storage_references_checked": storage_refs,
     }
-
-
-"""Forge's experimental, memory-bounded packed ternary checkpoint format.
-
-Forge Ternary stores eligible matrices as packed 2-bit {-1, 0, +1} codes with
-per-group FP16 scales. Version 2 writes tensors sequentially to one binary data
-file, so conversion does not retain a full source shard and a second output
-shard in RAM at the same time.
-
-This remains a Forge-specific storage artifact, not an MLX-LM or Transformers
-checkpoint: a native inference loader is still a separate feature.
-"""
-from __future__ import annotations
-
-import json
-import math
-import os
-import shutil
-import tempfile
-from pathlib import Path
-from typing import Any
-
-import numpy as np
-
-FORMAT_NAME = "forge-ternary-v2"
-DATA_FILE = "weights.forgebin"
-PROTECTED_ALWAYS = ("norm", "bias")
-PROTECTED_EMBEDDINGS = ("embed", "embedding", "lm_head", "output", "shared")
-GROUP_SIZES = (64, 128, 256)
-THRESHOLD_MODES = ("auto", "fixed")
 
 
 def pack_ternary_codes(codes: np.ndarray) -> np.ndarray:

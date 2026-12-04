@@ -57,6 +57,37 @@ class ServerTests(unittest.TestCase):
         except ImportError as exc:  # pragma: no cover - depends on local install
             raise unittest.SkipTest("server dependencies not installed: " + str(exc))
 
+    def test_chat_stream_route_forwards_remote_deltas_and_completion(self):
+        from fastapi.testclient import TestClient
+        from unittest.mock import patch
+
+        class FakeEngine:
+            def generate_stream(self, *args, **kwargs):
+                yield "Hello"
+                yield " world"
+
+        client=TestClient(self.server.app)
+        with patch.object(self.server,"remote_engine",return_value=FakeEngine()):
+            response=client.post("/api/chat/stream",json={
+                "model":"test-model","message":"Hi","runtime":"ollama",
+                "max_tokens":32,"temperature":0.0,"top_p":1.0,"repetition_penalty":1.0,
+            })
+        self.assertEqual(response.status_code,200,response.text)
+        self.assertIn('"delta": "Hello"',response.text)
+        self.assertIn('"delta": " world"',response.text)
+        self.assertIn('"done": true',response.text)
+        self.assertIn('"response": "Hello world"',response.text)
+
+    def test_run_and_export_controls_are_wired(self):
+        html=Path(self.server.__file__).with_name("index.html").read_text(encoding="utf-8")
+        self.assertIn('$("send").addEventListener("click",send)',html)
+        self.assertIn('$("prompt").addEventListener("keydown"',html)
+        self.assertIn('event.key==="Enter"&&!event.shiftKey',html)
+        self.assertIn("No second generation was started.",html)
+        self.assertIn('id="exportDestination"',html)
+        self.assertIn('destination_path:selectedExportFormat==="huggingface"?null:',html)
+        self.assertIn('model.cached?"Already downloaded',html)
+
     def test_chat_rows_validate(self):
         kind, fields = self.server.validate_rows([{"messages": [{"role": "user", "content": "hi"}]}])
         self.assertEqual((kind, fields), ("chat", ["messages"]))
@@ -267,6 +298,73 @@ class ServerTests(unittest.TestCase):
 
 
 
+
+class ExportDestinationTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.server=load("server")
+
+    def test_all_export_formats_honor_their_destination(self):
+        import tempfile
+        from unittest.mock import patch
+
+        server=self.server
+        old_models,old_exports=server.MODELS,server.EXPORTS
+        old_jobs=dict(server.JOBS)
+        with tempfile.TemporaryDirectory() as temp:
+            root=Path(temp)
+            adapter=root/"training-run"/"adapters"
+            adapter.mkdir(parents=True)
+            (adapter.parent/"run.json").write_text(json.dumps({
+                "model":"org/test-model","compute_target":"local"
+            }))
+            destination_root=root/"chosen-model-location"
+            server.MODELS=root/"default-models"
+            server.EXPORTS=root/"exports"
+            server.MODELS.mkdir()
+            server.EXPORTS.mkdir()
+            server.JOBS.clear()
+            launches=[]
+            try:
+                with patch.object(server,"cached_metal_status",return_value=(True,"Metal ready")):
+                    with patch.object(server,"_local_adapter",return_value=adapter):
+                        with patch.object(server,"_resolve_model_argument",side_effect=lambda value:value):
+                            with patch.object(server,"start_job",side_effect=lambda *args,**kwargs:launches.append((args,kwargs))):
+                                with patch.object(server.deps,"check",return_value={"ready":True}):
+                                    results={}
+                                    for export_format in ("mlx","gguf","ternary"):
+                                        body=server.ExportRequest(
+                                            model="org/test-model",adapter_path=str(adapter),
+                                            format=export_format,output_name="custom-"+export_format,
+                                            destination_path=str(destination_root),
+                                        )
+                                        result=server.export_model(body)
+                                        results[export_format]=result
+                                        self.assertEqual(result["format"],export_format)
+                                        self.assertEqual(Path(result["output"]).parent,destination_root.resolve())
+                                        self.assertEqual(len(launches),len(results))
+                                        command=launches[-1][0][1]
+                                        if export_format=="gguf":
+                                            self.assertIn("--gguf-path",command)
+                                            self.assertEqual(Path(command[command.index("--gguf-path")+1]),Path(result["output"]))
+                                        else:
+                                            self.assertIn("--save-path",command)
+                                            self.assertEqual(Path(command[command.index("--save-path")+1]),Path(result["output"]))
+
+                                    hf=server.export_model(server.ExportRequest(
+                                        model="org/test-model",adapter_path=str(adapter),
+                                        format="huggingface",output_name="hub-model",
+                                        repo_id="foundation-ai/hub-model",
+                                    ))
+                                    self.assertEqual(hf["output"],"foundation-ai/hub-model")
+                                    command=launches[-1][0][1]
+                                    self.assertEqual(command[command.index("--upload-repo")+1],"foundation-ai/hub-model")
+            finally:
+                server.JOBS.clear()
+                server.JOBS.update(old_jobs)
+                server.MODELS,server.EXPORTS=old_models,old_exports
+
+
 class CacheTests(unittest.TestCase):
     """HF cache listing: models must not drop, corrupt, or appear unfinished."""
 
@@ -348,6 +446,20 @@ class CacheTests(unittest.TestCase):
         with self.assertRaises(self.server.HTTPException):
             self.server.cache_delete(self.server.CacheAction(model_id="../outside"))
 
+
+
+    def test_cached_repo_id_resolves_to_existing_snapshot(self):
+        snapshot=self._complete("models--org--cached-model")
+        refs=snapshot.parent.parent/"refs"
+        refs.mkdir(parents=True)
+        (refs/"main").write_text("abc")
+        self.assertEqual(self.server._resolve_model_argument("org/cached-model"),str(snapshot.resolve()))
+
+    def test_cached_forge_model_resolves_to_local_folder(self):
+        folder=self._models/"locally-exported"
+        folder.mkdir()
+        (folder/"weights.safetensors").write_bytes(b"weights")
+        self.assertEqual(self.server._resolve_model_argument("locally-exported"),str(folder.resolve()))
 
 class DownloadTests(unittest.TestCase):
     """Model downloads with progress: validation, states, failure handling."""
