@@ -47,7 +47,6 @@ def run_mlx_convert(source: str, destination: Path, quantize: bool, repo_id: str
 def export_gguf(mlx_dir: Path, destination: Path) -> None:
     """Export an MLX model to GGUF through MLX-LM's supported converter."""
     try:
-        import mlx.core as mx
         from mlx.utils import tree_flatten
         from mlx_lm.gguf import convert_to_gguf
         from mlx_lm.utils import dequantize_model, load
@@ -67,7 +66,6 @@ def export_gguf(mlx_dir: Path, destination: Path) -> None:
         model = dequantize_model(model)
         config.pop("quantization", None)
         config.pop("quantization_config", None)
-        mx.eval(model.parameters())
 
     if not (mlx_dir / "tokenizer.json").is_file():
         raise ValueError("The converted MLX model is missing tokenizer.json; GGUF export cannot continue.")
