@@ -704,6 +704,12 @@
     window.addEventListener("focus", function () {
       if ($("#page-experiments.active")) loadExperiments().catch(function(){});
     });
+    window.addEventListener("forge-lab-refresh", function () {
+      loadExperiments().catch(function(){});
+    });
+    window.setInterval(function () {
+      if ($("#page-experiments.active")) loadExperiments().catch(function(){});
+    }, 6000);
   }
   if (document.readyState === "loading") document.addEventListener("DOMContentLoaded", init);
   else init();
