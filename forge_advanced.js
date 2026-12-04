@@ -349,7 +349,19 @@
         addMetric(metrics,"Zero fraction",report.zero_fraction==null?"—":(Number(report.zero_fraction)*100).toFixed(1)+"%");
         addMetric(metrics,"Group size",report.group_size||"—");
         addMetric(metrics,"Tensors",report.tensor_count||"—");
-        box.appendChild(metrics);box.appendChild(el("div","fa-muted",report.compatibility));target.appendChild(box);
+        box.appendChild(metrics);
+        if (Array.isArray(report.tensor_preview) && report.tensor_preview.length) {
+          var details = el("details"); var summary = el("summary", "", "Inspect tensor metadata · first " + report.tensor_preview.length);
+          summary.style.cursor = "pointer"; details.appendChild(summary);
+          var table = el("table", "fa-table"), body = el("tbody");
+          report.tensor_preview.forEach(function (tensor) {
+            var row = el("tr");
+            row.append(el("td", "", tensor.name), el("td", "", Array.isArray(tensor.shape) ? tensor.shape.join(" × ") : "—"), el("td", "", tensor.dtype || "—"));
+            body.appendChild(row);
+          });
+          table.appendChild(body); details.appendChild(table); box.appendChild(details);
+        }
+        box.appendChild(el("div","fa-muted",report.compatibility));target.appendChild(box);
       });
     }catch(error){target.replaceChildren(el("div","fa-empty",error.message));}
   }
