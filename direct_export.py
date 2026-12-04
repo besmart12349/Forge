@@ -8,7 +8,6 @@ from __future__ import annotations
 
 import argparse
 import json
-import os
 import subprocess
 import sys
 from pathlib import Path
@@ -102,6 +101,7 @@ def main(argv: list[str] | None = None) -> int:
     if not source.is_dir():
         raise ValueError("The source model is not downloaded or is not a directory.")
     source_config = read_config(source)
+    print("Source checkpoint: " + str(args.source_id), flush=True)
     output = Path(args.save_path).expanduser().resolve()
     working = Path(args.working_path).expanduser().resolve() if args.working_path else output
     if args.format != "huggingface" and output.exists():
