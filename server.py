@@ -27,7 +27,7 @@ DATA = Path(os.environ["FORGE_DATA_DIR"]).expanduser() if os.environ.get("FORGE_
 DATASETS, RUNS, MODELS, EVALUATIONS, EXPORTS = DATA / "datasets", DATA / "runs", DATA / "models", DATA / "evaluations", DATA / "exports"
 for folder in (DATASETS, RUNS, MODELS, EVALUATIONS, EXPORTS): folder.mkdir(parents=True, exist_ok=True)
 FORGE_VERSION = "0.3.0"
-app = FastAPI(title="Forge by Foundation", version=FORGE_VERSION)
+app = FastAPI(title="Forge by Foundation", version=FORGE_VERSION, telemetry={"logs": False})
 SERVER_INSTANCE_ID = uuid.uuid4().hex
 LOCK = threading.RLock()
 JOBS: dict[str, dict[str, Any]] = {}
