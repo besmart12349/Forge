@@ -18,16 +18,18 @@ from deps import router as deps_router
 
 ROOT = Path(__file__).resolve().parent
 # Scripts injected into the page, in order. Each is served from the project folder with no-store caching.
-_SCRIPTS = ("setup.js", "deps_notice.js", "training_ui.js")
+_SCRIPTS = ("setup.js", "deps_notice.js", "training_ui.js", "workspace_ui.js")
 _TAGS = "".join('<script src="/%s" defer></script>' % name for name in _SCRIPTS)
 
 
 def index() -> HTMLResponse:
     html = (ROOT / "index.html").read_text(encoding="utf-8")
-    if "/setup.js" not in html:
-        html, count = re.subn(r"(?i)</body>", lambda m: _TAGS + m.group(0), html, count=1)
+    missing_scripts = tuple(name for name in _SCRIPTS if "/" + name not in html)
+    tags = "".join('<script src="/%s" defer></script>' % name for name in missing_scripts)
+    if tags:
+        html, count = re.subn(r"(?i)</body>", lambda m: tags + m.group(0), html, count=1)
         if not count:
-            html += _TAGS
+            html += tags
     return HTMLResponse(html, headers={"Cache-Control": "no-store"})
 
 
