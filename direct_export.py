@@ -1,0 +1,175 @@
+"""Convert a pretrained Hugging Face model without running a training job.
+
+Forge supports direct MLX conversion, optional MLX weight quantization, GGUF
+export for architectures supported by MLX-LM, Hugging Face publishing, and its
+experimental packed-ternary storage artifact.
+"""
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import subprocess
+import sys
+from pathlib import Path
+from typing import Any
+
+
+def progress(value: int, message: str) -> None:
+    print(f"FORGE_PROGRESS {value} {message}", flush=True)
+
+
+def read_config(model_path: Path) -> dict[str, Any]:
+    config_path = model_path / "config.json"
+    if not config_path.is_file():
+        raise ValueError("The source model directory is missing config.json.")
+    try:
+        value = json.loads(config_path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError) as exc:
+        raise ValueError("The source model config.json is unreadable.") from exc
+    if not isinstance(value, dict):
+        raise ValueError("The source model config.json must contain an object.")
+    return value
+
+
+def run_mlx_convert(source: str, destination: Path, quantize: bool, repo_id: str | None = None) -> None:
+    command = [
+        sys.executable, "-m", "mlx_lm.convert",
+        "--hf-path", source,
+        "--mlx-path", str(destination),
+    ]
+    if quantize:
+        command.append("--quantize")
+    if repo_id:
+        command += ["--upload-repo", repo_id]
+    subprocess.run(command, check=True)
+
+
+def export_gguf(mlx_dir: Path, destination: Path) -> None:
+    """Export an MLX model to GGUF through MLX-LM's supported converter."""
+    try:
+        import mlx.core as mx
+        from mlx.utils import tree_flatten
+        from mlx_lm.gguf import convert_to_gguf
+        from mlx_lm.utils import dequantize_model, load
+    except ImportError as exc:
+        raise RuntimeError("GGUF conversion requires Forge's MLX-LM dependencies.") from exc
+
+    model, _tokenizer, config = load(str(mlx_dir), return_config=True)
+    model_type = str(config.get("model_type", ""))
+    if model_type not in {"llama", "mixtral", "mistral"}:
+        raise ValueError(
+            f"MLX-LM GGUF export does not support model_type '{model_type}'. "
+            "Supported types are llama, mixtral, and mistral."
+        )
+
+    if config.get("quantization") or config.get("quantization_config"):
+        print("Dequantizing MLX weights before GGUF export.", flush=True)
+        model = dequantize_model(model)
+        config.pop("quantization", None)
+        config.pop("quantization_config", None)
+        mx.eval(model.parameters())
+
+    if not (mlx_dir / "tokenizer.json").is_file():
+        raise ValueError("The converted MLX model is missing tokenizer.json; GGUF export cannot continue.")
+    destination.parent.mkdir(parents=True, exist_ok=True)
+    if destination.exists():
+        raise FileExistsError(f"GGUF destination already exists: {destination}")
+    weights = dict(tree_flatten(model.parameters()))
+    convert_to_gguf(mlx_dir, weights, config, str(destination))
+
+
+def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
+    parser = argparse.ArgumentParser(description="Convert a pretrained model directly in Forge.")
+    parser.add_argument("--model", required=True, help="Local source model directory or cached HF snapshot.")
+    parser.add_argument("--source-id", required=True, help="Original model ID or source path for metadata.")
+    parser.add_argument("--format", required=True, choices=("mlx", "gguf", "huggingface", "ternary"))
+    parser.add_argument("--save-path", required=True, help="Final output directory or GGUF file.")
+    parser.add_argument("--working-path", default=None, help="Temporary/intermediate MLX output directory.")
+    parser.add_argument("--repo-id", default=None, help="Destination HF repository for publish operations.")
+    parser.add_argument("--quantize-mlx", action=argparse.BooleanOptionalAction, default=False)
+    parser.add_argument("--group-size", type=int, choices=(64, 128, 256), default=128)
+    parser.add_argument("--threshold", type=float, default=0.7)
+    parser.add_argument("--threshold-mode", choices=("auto", "fixed"), default="auto")
+    parser.add_argument("--preserve-embeddings", action=argparse.BooleanOptionalAction, default=True)
+    parser.add_argument("--preserve-vision", action=argparse.BooleanOptionalAction, default=True)
+    return parser.parse_args(argv)
+
+
+def main(argv: list[str] | None = None) -> int:
+    args = parse_args(argv)
+    source = Path(args.model).expanduser().resolve()
+    if not source.is_dir():
+        raise ValueError("The source model is not downloaded or is not a directory.")
+    source_config = read_config(source)
+    output = Path(args.save_path).expanduser().resolve()
+    working = Path(args.working_path).expanduser().resolve() if args.working_path else output
+    if args.format != "huggingface" and output.exists():
+        raise FileExistsError(f"The export destination already exists: {output}")
+    if args.format == "ternary":
+        progress(5, "Preparing pretrained weights for direct ternary conversion.")
+        from ternary_quant import quantize_model_directory, verify_ternary_artifact
+        report = quantize_model_directory(
+            source,
+            output,
+            group_size=args.group_size,
+            threshold_factor=args.threshold,
+            threshold_mode=args.threshold_mode,
+            preserve_embeddings=args.preserve_embeddings,
+            preserve_vision=args.preserve_vision,
+        )
+        verification = verify_ternary_artifact(output)
+        if not verification.get("valid"):
+            raise RuntimeError("Forge Ternary output did not pass artifact verification.")
+        print("FORGE_RESULT " + json.dumps({
+            "artifact_bytes": report.get("artifact_bytes"),
+            "quantized_parameters": report.get("quantized_parameters"),
+            "quantized_matrices": report.get("quantized_matrices"),
+            "verification": verification,
+        }, separators=(",", ":")), flush=True)
+        progress(100, "Verified Forge Ternary artifact saved to " + str(output))
+        return 0
+
+    working.parent.mkdir(parents=True, exist_ok=True)
+    progress(8, "Converting the pretrained checkpoint to MLX.")
+    # MLX-LM's converter accepts both local Hugging Face snapshots and compatible
+    # MLX model folders. The optional quantize flag is applied only when asked.
+    quantize = bool(args.quantize_mlx and not (source_config.get("quantization") or source_config.get("quantization_config")))
+    run_mlx_convert(
+        str(source),
+        working,
+        quantize=quantize,
+        repo_id=args.repo_id if args.format == "huggingface" else None,
+    )
+
+    if args.format == "mlx":
+        if output != working:
+            # The direct MLX conversion wrote to the selected output path.
+            raise RuntimeError("Internal MLX destination mismatch.")
+        progress(100, "MLX model saved to " + str(output))
+        return 0
+
+    if args.format == "huggingface":
+        if not args.repo_id:
+            raise ValueError("Provide the Hugging Face destination repository.")
+        progress(100, "Converted MLX model published to " + args.repo_id)
+        return 0
+
+    if args.format == "gguf":
+        progress(72, "Converting supported MLX weights to GGUF.")
+        export_gguf(working, output)
+        progress(100, "GGUF model saved to " + str(output))
+        return 0
+
+    raise ValueError("Unsupported direct export format.")
+
+
+if __name__ == "__main__":
+    try:
+        raise SystemExit(main())
+    except subprocess.CalledProcessError as exc:
+        print("Model conversion process failed with exit code " + str(exc.returncode) + ".", file=sys.stderr, flush=True)
+        raise SystemExit(exc.returncode or 1)
+    except Exception as exc:
+        print("Direct model export failed: " + (str(exc) or exc.__class__.__name__), file=sys.stderr, flush=True)
+        raise SystemExit(1)
