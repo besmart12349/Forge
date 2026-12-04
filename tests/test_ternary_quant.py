@@ -98,6 +98,14 @@ class TernaryPackingTests(unittest.TestCase):
         self.assertFalse(should_quantize_weight("model.vision_tower.layers.0.proj.weight", matrix))
         self.assertTrue(should_quantize_weight("model.vision_tower.layers.0.proj.weight", matrix, preserve_vision=False))
 
+    def test_bfloat16_weights_are_eligible_for_ternary(self):
+        try:
+            import ml_dtypes
+        except ImportError:
+            self.skipTest("ml_dtypes is not installed in this test environment")
+        matrix = np.ones((2, 64), dtype=ml_dtypes.bfloat16)
+        self.assertTrue(should_quantize_weight("model.layers.0.self_attn.q_proj.weight", matrix))
+
 
 class TernaryArtifactTests(unittest.TestCase):
     def test_verifier_rejects_missing_or_corrupt_payload(self):
