@@ -18,7 +18,7 @@ from deps import router as deps_router
 
 ROOT = Path(__file__).resolve().parent
 # Scripts injected into the page, in order. Each is served from the project folder with no-store caching.
-_SCRIPTS = ("setup.js", "deps_notice.js", "training_ui.js", "workspace_ui.js", "activity_center.js")
+_SCRIPTS = ("setup.js", "deps_notice.js", "training_ui.js", "workspace_ui.js", "activity_center.js", "workspace_basics.js")
 _TAGS = "".join('<script src="/%s" defer></script>' % name for name in _SCRIPTS)
 
 
