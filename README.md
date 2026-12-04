@@ -70,6 +70,8 @@ Forge includes a local model registry for base models, adapters, and exports, wi
 
 Dataset quality scores are transparent hygiene heuristics based on sampled exact duplicates, empty rows, and short examples. Dataset overlap is sample-based for performance. The weighted mixer uses deterministic smooth weighted round-robin selection and may repeat rows from a smaller high-weight source; vision ZIP bundles are intentionally excluded so their image references cannot be broken.
 
+Forge Advanced adds side-by-side model inference with browser-measured latency and approximate word throughput, custom benchmark authoring and exact-match execution, cached model architecture inspection, model metadata comparison, ternary export quality/tensor summaries, storage management with explicit evaluation deletion, environment diagnostics, and an optional model-backed Forge Intelligence assistant. The assistant receives only the workspace summary presented in its request; the chosen runtime and credentials remain request-scoped.
+
 ## Reasoning preservation and effort controls
 
 Forge separates **training-data preservation** from **inference-time reasoning effort**.
