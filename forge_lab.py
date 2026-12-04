@@ -726,6 +726,8 @@ def quantization_reports() -> dict[str, Any]:
             "savings_percent": manifest.get("weight_file_savings_percent"),
             "relative_rmse": quality.get("relative_rmse"), "cosine_similarity": quality.get("cosine_similarity"),
             "zero_fraction": quality.get("zero_fraction"), "tensor_count": len(manifest.get("tensor_map") or {}),
+            "tensor_preview": [{"name": name, "shape": item.get("shape"), "dtype": item.get("dtype")}
+                               for name, item in list((manifest.get("tensor_map") or {}).items())[:50] if isinstance(item, dict)],
             "compatibility": "Forge-specific storage artifact; stock MLX-LM and Transformers cannot load it directly.",
         })
     return {"reports": reports}
