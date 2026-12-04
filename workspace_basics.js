@@ -182,7 +182,7 @@
     var datasets = data.datasets || [], allJobs = data.jobs || [];
     var hasModel = Boolean($("#baseModel") && $("#baseModel").value.trim());
     var hasTraining = allJobs.some(function (job) { return job.kind === "training" && job.status === "completed" && job.adapter_path; });
-    var hasChat = localStorage.getItem("forge.chatHasRun") === "true";
+    var hasChat = false; try { hasChat = localStorage.getItem("forge.chatHasRun") === "true"; } catch (_) {}
     var hasEval = allJobs.some(function (job) { return job.kind === "evaluation" && job.status === "completed"; });
     var hasExport = allJobs.some(function (job) { return job.kind === "export" && job.status === "completed"; });
     var items = [
@@ -388,12 +388,16 @@
       } finally { compare.disabled = false; compare.textContent = "Compare"; }
     });
 
+    var lastOptionsSignature = "";
     async function refreshOptions() {
       try {
         var data = await safeApi("/api/jobs");
         completed = (data.jobs || []).filter(eligible).sort(function (a, b) {
           return String(b.started_at || b.created_at || "").localeCompare(String(a.started_at || a.created_at || ""));
         });
+        var signature = completed.map(function (job) { return [job.id, job.status, job.score, job.results && job.results.score].join("|"); }).join(";");
+        if (signature === lastOptionsSignature) return;
+        lastOptionsSignature = signature;
         fillA();
         if (!completed.length) result.textContent = "Completed individual benchmark runs will appear here. Suite runs cannot be paired in this view.";
       } catch (_) { result.textContent = "Evaluation history is unavailable while the backend is offline."; }
@@ -413,6 +417,10 @@
       window.go = function (name) {
         originalGo(name);
         try { localStorage.setItem("forge.lastPage", name); } catch (_) {}
+        var activePage = $(".page.active");
+        var heading = activePage && $("h1", activePage);
+        var pageLabel = $(".forge-page-label");
+        if (pageLabel) pageLabel.textContent = "· " + (heading ? heading.textContent.trim() : String(name || ""));
         if (name === "overview") refreshOverview(false);
       };
     }
