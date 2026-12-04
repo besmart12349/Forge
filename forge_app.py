@@ -15,10 +15,11 @@ from setup_api import router as setup_router
 from setup_avatar import router as avatar_router
 from setup_install import router as install_router
 from deps import router as deps_router
+from forge_lab import router as forge_lab_router
 
 ROOT = Path(__file__).resolve().parent
 # Scripts injected into the page, in order. Each is served from the project folder with no-store caching.
-_SCRIPTS = ("setup.js", "deps_notice.js", "training_ui.js", "workspace_ui.js", "activity_center.js", "workspace_basics.js")
+_SCRIPTS = ("setup.js", "deps_notice.js", "training_ui.js", "workspace_ui.js", "activity_center.js", "workspace_basics.js", "forge_lab.js")
 _TAGS = "".join('<script src="/%s" defer></script>' % name for name in _SCRIPTS)
 
 
@@ -42,7 +43,7 @@ def _script(name: str):
 
 # Register ahead of anything server.py defined, including a possible catch-all static mount.
 _before = len(app.router.routes)
-for _router in (setup_router, install_router, avatar_router, deps_router):
+for _router in (setup_router, install_router, avatar_router, deps_router, forge_lab_router):
     app.include_router(_router)
 app.add_api_route("/", index, methods=["GET"], include_in_schema=False)
 for _name in _SCRIPTS:
