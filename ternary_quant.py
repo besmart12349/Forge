@@ -1,3 +1,119 @@
+
+def verify_ternary_artifact(artifact_dir: str | Path) -> dict[str, Any]:
+    """Validate the manifest and every byte range in a completed Forge Ternary artifact."""
+    root = Path(artifact_dir).expanduser().resolve()
+    if not root.is_dir():
+        raise ValueError("The Forge Ternary output directory does not exist.")
+    manifest_path = root / "forge_ternary.json"
+    config_path = root / "config.json"
+    readme_path = root / "README.txt"
+    if not manifest_path.is_file() or not config_path.is_file() or not readme_path.is_file():
+        raise ValueError("The Forge Ternary artifact is missing its manifest, config, or README.")
+    try:
+        manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+        config = json.loads(config_path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError) as exc:
+        raise ValueError("The Forge Ternary manifest or config is not valid JSON.") from exc
+    if manifest.get("format") != FORMAT_NAME:
+        raise ValueError("The output manifest does not identify the supported Forge Ternary format.")
+    format_config = config.get("forge_ternary")
+    if not isinstance(format_config, dict) or format_config.get("format") != FORMAT_NAME:
+        raise ValueError("config.json does not point to this Forge Ternary format.")
+    data_name = manifest.get("data_file")
+    if not isinstance(data_name, str) or not data_name or Path(data_name).is_absolute() or ".." in Path(data_name).parts:
+        raise ValueError("The Forge Ternary payload filename is invalid.")
+    data_path = (root / data_name).resolve()
+    if data_path == root or root not in data_path.parents or not data_path.is_file():
+        raise ValueError("The Forge Ternary binary payload is missing or outside the artifact.")
+    payload_bytes = data_path.stat().st_size
+    tensor_map = manifest.get("tensor_map")
+    if not isinstance(tensor_map, dict) or not tensor_map:
+        raise ValueError("The Forge Ternary artifact contains no tensor map.")
+
+    intervals: list[tuple[int, int, str]] = []
+    ternary_parameters = 0
+    ternary_matrices = 0
+    storage_refs = 0
+
+    def validate_storage(descriptor: Any, tensor_name: str, suffix: str) -> None:
+        nonlocal storage_refs
+        if not isinstance(descriptor, dict):
+            raise ValueError("Tensor " + tensor_name + " is missing " + suffix + " storage metadata.")
+        try:
+            offset = int(descriptor["offset"])
+            nbytes = int(descriptor["nbytes"])
+            dtype = np.dtype(descriptor["dtype"])
+            shape = descriptor["shape"]
+            if not isinstance(shape, list) or any(not isinstance(dim, int) or dim < 0 for dim in shape):
+                raise ValueError("invalid shape")
+            count = math.prod(shape) if shape else 1
+            expected = count * dtype.itemsize
+        except (KeyError, TypeError, ValueError, OverflowError) as exc:
+            raise ValueError("Tensor " + tensor_name + " has invalid " + suffix + " storage metadata.") from exc
+        if dtype.hasobject or nbytes < 0 or nbytes != expected:
+            raise ValueError("Tensor " + tensor_name + " has an inconsistent " + suffix + " byte count.")
+        if offset < 0 or offset + nbytes > payload_bytes:
+            raise ValueError("Tensor " + tensor_name + " points outside the Forge Ternary payload.")
+        intervals.append((offset, offset + nbytes, tensor_name + ":" + suffix))
+        storage_refs += 1
+
+    for tensor_name, entry in tensor_map.items():
+        if not isinstance(tensor_name, str) or not isinstance(entry, dict):
+            raise ValueError("The Forge Ternary tensor map contains an invalid entry.")
+        kind = entry.get("kind")
+        if kind == "ternary":
+            shape = entry.get("shape")
+            if not isinstance(shape, list) or len(shape) != 2 or any(not isinstance(dim, int) or dim <= 0 for dim in shape):
+                raise ValueError("Ternary tensor " + tensor_name + " has an invalid matrix shape.")
+            parameter_count = math.prod(shape)
+            group_size = entry.get("group_size")
+            padding = entry.get("padding")
+            if not isinstance(group_size, int) or group_size not in GROUP_SIZES or not isinstance(padding, int) or padding < 0:
+                raise ValueError("Ternary tensor " + tensor_name + " has invalid group or padding metadata.")
+            validate_storage(entry.get("codes_storage"), tensor_name, "codes")
+            validate_storage(entry.get("scales_storage"), tensor_name, "scales")
+            codes = entry["codes_storage"]
+            scales = entry["scales_storage"]
+            padded_count = parameter_count + padding
+            if codes["dtype"] not in ("|u1", "uint8") or int(codes["nbytes"]) != (padded_count + 3) // 4:
+                raise ValueError("Ternary tensor " + tensor_name + " has an invalid packed-code buffer.")
+            if np.dtype(scales["dtype"]) != np.dtype(np.float16) or int(scales["nbytes"]) != ((padded_count + group_size - 1) // group_size) * 2:
+                raise ValueError("Ternary tensor " + tensor_name + " has an invalid FP16 scale buffer.")
+            ternary_parameters += parameter_count
+            ternary_matrices += 1
+        elif kind == "preserved":
+            validate_storage(entry.get("storage"), tensor_name, "preserved")
+        else:
+            raise ValueError("Tensor " + tensor_name + " has an unsupported storage kind.")
+
+    intervals.sort(key=lambda item: (item[0], item[1]))
+    cursor = 0
+    for start, end, name in intervals:
+        if start != cursor:
+            raise ValueError("The Forge Ternary payload has an overlap or gap near " + name + ".")
+        cursor = end
+    if cursor != payload_bytes or storage_refs == 0:
+        raise ValueError("The Forge Ternary payload is not fully referenced by the tensor map.")
+    if ternary_matrices == 0 or ternary_parameters <= 0:
+        raise ValueError("The Forge Ternary artifact contains no ternarized matrices.")
+    if int(manifest.get("quantized_matrices", -1)) != ternary_matrices:
+        raise ValueError("The Forge Ternary matrix count does not match its tensor map.")
+    if int(manifest.get("quantized_parameters", -1)) != ternary_parameters:
+        raise ValueError("The Forge Ternary parameter count does not match its tensor map.")
+    total_bytes = sum(path.stat().st_size for path in root.rglob("*") if path.is_file())
+    if int(manifest.get("artifact_bytes", -1)) != total_bytes:
+        raise ValueError("The Forge Ternary artifact byte count does not match the files on disk.")
+    return {
+        "valid": True,
+        "artifact_bytes": total_bytes,
+        "payload_bytes": payload_bytes,
+        "quantized_parameters": ternary_parameters,
+        "quantized_matrices": ternary_matrices,
+        "tensors_checked": len(tensor_map),
+        "storage_references_checked": storage_refs,
+    }
+
+
 """Forge's experimental, memory-bounded packed ternary checkpoint format.
 
 Forge Ternary stores eligible matrices as packed 2-bit {-1, 0, +1} codes with
@@ -521,8 +637,20 @@ def quantize_model_directory(
             "Keep the original checkpoint and compare quality before relying on the artifact.\n",
             encoding="utf-8",
         )
-        result["artifact_bytes"] = sum(path.stat().st_size for path in stage.rglob("*") if path.is_file())
+        # Stabilize the self-reported size after the manifest contains its own byte count.
+        result["artifact_bytes"] = 0
+        for _ in range(5):
+            manifest.write_text(json.dumps(result, indent=2), encoding="utf-8")
+            actual_bytes = sum(path.stat().st_size for path in stage.rglob("*") if path.is_file())
+            if actual_bytes == result["artifact_bytes"]:
+                break
+            result["artifact_bytes"] = actual_bytes
+        else:
+            raise ValueError("Could not stabilize the Forge Ternary artifact size metadata.")
         manifest.write_text(json.dumps(result, indent=2), encoding="utf-8")
+        actual_bytes = sum(path.stat().st_size for path in stage.rglob("*") if path.is_file())
+        if actual_bytes != result["artifact_bytes"]:
+            raise ValueError("The Forge Ternary artifact size changed after finalizing its manifest.")
         if destination.exists():
             destination.rmdir()
         os.replace(stage, destination)

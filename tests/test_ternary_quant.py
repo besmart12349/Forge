@@ -1,7 +1,13 @@
 """Tests for Forge's packed ternary representation and layer selection."""
 from __future__ import annotations
 
+import json
+import sys
+import tempfile
+import types
 import unittest
+from pathlib import Path
+from unittest.mock import patch
 
 import numpy as np
 
@@ -11,6 +17,8 @@ from ternary_quant import (
     quantize_weight,
     should_quantize_weight,
     unpack_ternary_codes,
+    quantize_model_directory,
+    verify_ternary_artifact,
 )
 
 
@@ -89,6 +97,113 @@ class TernaryPackingTests(unittest.TestCase):
         self.assertTrue(should_quantize_weight("model.embed_tokens.weight", matrix, preserve_embeddings=False))
         self.assertFalse(should_quantize_weight("model.vision_tower.layers.0.proj.weight", matrix))
         self.assertTrue(should_quantize_weight("model.vision_tower.layers.0.proj.weight", matrix, preserve_vision=False))
+
+
+class TernaryArtifactTests(unittest.TestCase):
+    def test_verifier_rejects_missing_or_corrupt_payload(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            (root / "config.json").write_text(json.dumps({"forge_ternary": {"format": "forge-ternary-v2"}}))
+            (root / "README.txt").write_text("Forge ternary test artifact")
+            (root / "weights.forgebin").write_bytes(b"\x00\x01")
+            manifest = {
+                "format": "forge-ternary-v2",
+                "data_file": "weights.forgebin",
+                "artifact_bytes": 0,
+                "quantized_matrices": 0,
+                "quantized_parameters": 0,
+                "tensor_map": {},
+            }
+            (root / "forge_ternary.json").write_text(json.dumps(manifest))
+            with self.assertRaisesRegex(ValueError, "no tensor map"):
+                verify_ternary_artifact(root)
+
+    def test_mocked_directory_export_and_verification(self):
+        class FakeReader:
+            def __init__(self, tensors):
+                self.tensors = tensors
+            def __enter__(self):
+                return self
+            def __exit__(self, *args):
+                return False
+            def keys(self):
+                return list(self.tensors)
+            def get_tensor(self, key):
+                return self.tensors[key].copy()
+
+        tensors = {
+            "model.layers.0.self_attn.q_proj.weight": np.linspace(-1.5, 1.5, 128, dtype=np.float32).reshape(2, 64),
+            "model.embed_tokens.weight": np.arange(16, dtype=np.float32).reshape(4, 4),
+            "model.norm.weight": np.ones(4, dtype=np.float32),
+        }
+        safe_open_module = types.ModuleType("safetensors")
+        safe_open_module.safe_open = lambda path, framework=None: FakeReader(tensors)
+        mlx_module = types.ModuleType("mlx")
+        mlx_module.__path__ = []
+        mlx_core = types.ModuleType("mlx.core")
+
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            source = root / "source"
+            destination = root / "ternary"
+            source.mkdir()
+            (source / "model.safetensors").write_bytes(b"synthetic safetensors fixture")
+            (source / "config.json").write_text(json.dumps({"model_type": "test"}))
+            (source / "tokenizer_config.json").write_text("{}")
+
+            with patch.dict(sys.modules, {
+                "safetensors": safe_open_module,
+                "mlx": mlx_module,
+                "mlx.core": mlx_core,
+            }):
+                report = quantize_model_directory(
+                    source, destination, group_size=64, threshold_mode="auto"
+                )
+
+            verification = verify_ternary_artifact(destination)
+            self.assertTrue(verification["valid"])
+            self.assertEqual(report["artifact_bytes"], verification["artifact_bytes"])
+            self.assertEqual(verification["quantized_matrices"], 1)
+            self.assertEqual(verification["quantized_parameters"], 128)
+            manifest = json.loads((destination / "forge_ternary.json").read_text())
+            self.assertEqual(manifest["tensor_map"]["model.embed_tokens.weight"]["kind"], "preserved")
+            self.assertEqual(manifest["tensor_map"]["model.layers.0.self_attn.q_proj.weight"]["kind"], "ternary")
+            self.assertTrue((destination / "tokenizer_config.json").is_file())
+
+    def test_verifier_detects_payload_corruption(self):
+        class FakeReader:
+            def __init__(self, tensors):
+                self.tensors = tensors
+            def __enter__(self):
+                return self
+            def __exit__(self, *args):
+                return False
+            def keys(self):
+                return list(self.tensors)
+            def get_tensor(self, key):
+                return self.tensors[key].copy()
+
+        tensors = {
+            "model.layers.0.self_attn.q_proj.weight": np.linspace(-1.0, 1.0, 64, dtype=np.float32).reshape(1, 64),
+        }
+        safe_open_module = types.ModuleType("safetensors")
+        safe_open_module.safe_open = lambda path, framework=None: FakeReader(tensors)
+        mlx_module = types.ModuleType("mlx")
+        mlx_module.__path__ = []
+        mlx_core = types.ModuleType("mlx.core")
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            source = root / "source"
+            destination = root / "ternary"
+            source.mkdir()
+            (source / "model.safetensors").write_bytes(b"synthetic")
+            (source / "config.json").write_text("{}")
+            with patch.dict(sys.modules, {"safetensors": safe_open_module, "mlx": mlx_module, "mlx.core": mlx_core}):
+                quantize_model_directory(source, destination, group_size=64)
+            with (destination / "weights.forgebin").open("ab") as payload:
+                payload.write(b"corrupt")
+            with self.assertRaisesRegex(ValueError, "payload has an overlap or gap|byte count"):
+                verify_ternary_artifact(destination)
 
 
 if __name__ == "__main__":

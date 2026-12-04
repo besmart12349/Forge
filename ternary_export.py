@@ -2,12 +2,13 @@
 from __future__ import annotations
 
 import argparse
+import json
 import subprocess
 import sys
 import tempfile
 from pathlib import Path
 
-from ternary_quant import quantize_model_directory
+from ternary_quant import quantize_model_directory, verify_ternary_artifact
 
 
 def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
@@ -48,8 +49,10 @@ def main(argv: list[str] | None = None) -> int:
             preserve_embeddings=args.preserve_embeddings,
             preserve_vision=not args.quantize_vision,
         )
+        verification = verify_ternary_artifact(destination)
     print("FORGE_PROGRESS 100 Forge Ternary artifact saved to " + str(destination), flush=True)
     print("FORGE_TERNARY_REPORT " + str(report["artifact_bytes"]) + " bytes", flush=True)
+    print("FORGE_TERNARY_VERIFIED " + json.dumps(verification, separators=(",", ":")), flush=True)
     return 0
 
 
