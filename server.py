@@ -846,6 +846,60 @@ def _resolve_cache_model(model_id: str) -> tuple[Path, dict[str, Any]] | None:
                 return path, detail
     return None
 
+
+
+def _resolve_cached_model_path(model_id: str) -> Path | None:
+    """Resolve a completed cache entry to the actual loadable snapshot directory."""
+    resolved = _resolve_cache_model(model_id)
+    if resolved is None:
+        return None
+    cache_path, detail = resolved
+    if detail.get("source") != "hub":
+        return cache_path if _local_model_dir_is_complete(cache_path) else None
+
+    snapshots = cache_path / "snapshots"
+    if not snapshots.is_dir():
+        return None
+    candidates: list[Path] = []
+    ref = cache_path / "refs" / "main"
+    try:
+        commit = ref.read_text(encoding="utf-8").strip()
+    except OSError:
+        commit = ""
+    if commit and re.fullmatch(r"[A-Za-z0-9._-]{1,128}", commit):
+        candidates.append(snapshots / commit)
+    candidates.extend(sorted(
+        (path for path in snapshots.iterdir() if path.is_dir() and path not in candidates),
+        key=lambda path: path.stat().st_mtime,
+        reverse=True,
+    ))
+    root = snapshots.resolve()
+    for candidate in candidates:
+        try:
+            path = candidate.resolve()
+            if path != root and root not in path.parents:
+                continue
+            if _local_model_dir_is_complete(path):
+                return path
+        except OSError:
+            continue
+    return None
+
+
+def _resolve_model_argument(model: str) -> str:
+    """Prefer an already-downloaded model path; leave uncached Hub IDs unchanged."""
+    value = str(model or "").strip()
+    cached = _resolve_cached_model_path(value)
+    if cached is not None:
+        return str(cached)
+    local = Path(value).expanduser()
+    try:
+        if local.is_dir():
+            return str(local.resolve())
+    except OSError:
+        pass
+    return value
+
 _PARAMETER_COUNT_KEYS = ("base_parameters", "adapter_parameters", "total_parameters", "parameter_count_source", "parameter_count_error")
 _TRAINED_TOKEN_KEYS = ("trained_tokens", "trained_tokens_approximate")
 
@@ -922,6 +976,25 @@ def start_job(job_id: str, command: list[str], env: dict[str, str] | None = None
                     job["logs"] = job["logs"][-500:]
                     _apply_line(job, line)
             code = process.wait()
+            if code == 0:
+                with LOCK:
+                    completed_job = dict(JOBS[job_id])
+                if completed_job.get("kind") == "export" and completed_job.get("format") == "ternary":
+                    try:
+                        from ternary_quant import verify_ternary_artifact
+                        verification = verify_ternary_artifact(completed_job.get("output", ""))
+                        with LOCK:
+                            JOBS[job_id]["ternary_verification"] = verification
+                            JOBS[job_id]["logs"].append({"time": now(), "text": "Ternary artifact verified: " + str(verification["quantized_matrices"]) + " matrices · " + str(verification["quantized_parameters"]) + " quantized parameters."})
+                    except Exception as exc:
+                        code = 1
+                        with LOCK:
+                            JOBS[job_id]["error"] = "Ternary artifact verification failed: " + str(exc)
+                            JOBS[job_id]["logs"].append({"time": now(), "text": JOBS[job_id]["error"]})
+                if code == 0 and completed_job.get("kind") == "export" and completed_job.get("format") in {"gguf", "huggingface"}:
+                    working_output = completed_job.get("working_output")
+                    if working_output:
+                        shutil.rmtree(Path(working_output), ignore_errors=True)
             with LOCK:
                 PROCESSES.pop(job_id, None)
                 job = JOBS[job_id]
@@ -941,7 +1014,7 @@ def start_job(job_id: str, command: list[str], env: dict[str, str] | None = None
                     record_path = (RUNS / job_id / "run.json") if job.get("kind") == "training" else (EVALUATIONS / job_id / "evaluation.json") if job.get("kind") == "evaluation" else (EXPORTS / job_id / "export.json")
                     if record_path.exists():
                         record = json.loads(record_path.read_text(encoding="utf-8"))
-                        for key in ("status", "progress", "step", "loss", "val_loss", "current_stage", "ended_at", "error", *_PARAMETER_COUNT_KEYS, *_TRAINED_TOKEN_KEYS, "memory_guard", "memory_profile", "memory_reserve_gb", "memory_limit_gb", "memory_pressure", "memory_guard_enabled", "memory_cap_strategy"):
+                        for key in ("status", "progress", "step", "loss", "val_loss", "current_stage", "ended_at", "error", "ternary_verification", *_PARAMETER_COUNT_KEYS, *_TRAINED_TOKEN_KEYS, "memory_guard", "memory_profile", "memory_reserve_gb", "memory_limit_gb", "memory_pressure", "memory_guard_enabled", "memory_cap_strategy"):
                             if key in job:
                                 record[key] = job[key]
                         record_path.write_text(json.dumps(record, indent=2), encoding="utf-8")
@@ -953,7 +1026,7 @@ def start_job(job_id: str, command: list[str], env: dict[str, str] | None = None
                 JOBS[job_id]["logs"].append({"time": now(), "text": "Forge error: " + str(exc)})
                 PROCESSES.pop(job_id, None)
                 kind = JOBS[job_id].get("kind")
-                record_path = (RUNS / job_id / "run.json") if kind == "training" else (EVALUATIONS / job_id / "evaluation.json") if kind == "evaluation" else None
+                record_path = (RUNS / job_id / "run.json") if kind == "training" else (EVALUATIONS / job_id / "evaluation.json") if kind == "evaluation" else (EXPORTS / job_id / "export.json") if kind == "export" else None
                 if record_path and record_path.exists():
                     record = json.loads(record_path.read_text(encoding="utf-8"))
                     record.update(status="failed", error=str(exc), ended_at=JOBS[job_id]["ended_at"])
@@ -1277,6 +1350,7 @@ class ExportRequest(BaseModel):
     adapter_path: str = Field(min_length=1, max_length=500)
     format: str
     output_name: str = Field(default="forge-export", min_length=1, max_length=100)
+    destination_path: str | None = Field(default=None, max_length=1200)
     repo_id: str | None = None
     hf_token: str | None = None
     ternary_group_size: int = Field(default=128, ge=64, le=256)
@@ -1747,6 +1821,7 @@ def hub_models(q: str = "", limit: int = 12) -> dict[str, Any]:
             "pipeline_tag": item.get("pipeline_tag"),
             "library_name": item.get("library_name"),
             "gated": bool(item.get("gated")),
+            "cached": _resolve_cached_model_path(repo_id) is not None,
         })
     return {"models": models_out}
 
@@ -2157,16 +2232,17 @@ def train(body: TrainRequest) -> dict[str, Any]:
     except Exception:
         shutil.rmtree(run_dir, ignore_errors=True)
         raise
+    model_argument = _resolve_model_argument(body.model) if body.compute_target == "local" else body.model
     if is_vision and body.compute_target == "local":
         # mlx-vlm training: SFT on completions, LoRA adapter to a file.
         # Only flags shown in mlx-vlm's own training examples are passed;
         # unknown flags would fail the run on the Mac instead of training.
-        command = [sys.executable, "-m", "mlx_vlm.train", "--model", body.model, "--data", str(data_dir),
+        command = [sys.executable, "-m", "mlx_vlm.train", "--model", model_argument, "--data", str(data_dir),
                    "--iters", str(body.iterations), "--learning-rate", str(body.learning_rate),
                    "--batch-size", str(body.batch_size),
                    "--adapter-file", str(adapter_dir / "adapters.safetensors"), "--train-on-completions"]
     else:
-        command = [sys.executable, "-m", "mlx_lm", "lora", "--model", body.model, "--train", "--data", str(data_dir), "--iters", str(body.iterations), "--learning-rate", str(body.learning_rate), "--batch-size", str(CPT_BATCH_SIZE if body.training_mode == "cpt" else body.batch_size), "--fine-tune-type", body.fine_tune_type, "--adapter-path", str(adapter_dir), "--steps-per-report", str(body.steps_per_report)]
+        command = [sys.executable, "-m", "mlx_lm", "lora", "--model", model_argument, "--train", "--data", str(data_dir), "--iters", str(body.iterations), "--learning-rate", str(body.learning_rate), "--batch-size", str(CPT_BATCH_SIZE if body.training_mode == "cpt" else body.batch_size), "--fine-tune-type", body.fine_tune_type, "--adapter-path", str(adapter_dir), "--steps-per-report", str(body.steps_per_report)]
         if body.training_mode == "cpt":
             # Same mlx-lm trainer, but with the chunked CPT loss (cpt_loss.py) that never
             # materialises the full [batch, seq, vocab] logits tensor.
@@ -2210,7 +2286,7 @@ def train(body: TrainRequest) -> dict[str, Any]:
             command += ["--resume-adapter-file", str(resume_file)]
     effective_num_layers = body.num_layers if body.num_layers is not None else (-1 if body.fine_tune_type == "full" else None)
     effective_grad_checkpoint = body.grad_checkpoint or body.training_mode == "cpt"
-    meta = {"id": run_id, "model": body.model, "dataset_id": dataset_id, "dataset_ids": dataset_ids, "dataset_formats": known_formats, "cpt_converted_to_text": body.training_mode == "cpt", "iterations": body.iterations, "learning_rate": body.learning_rate, "batch_size": CPT_BATCH_SIZE if body.training_mode == "cpt" else body.batch_size, "fine_tune_type": body.fine_tune_type, "training_mode": body.training_mode, "reasoning_training": body.reasoning_training, "reasoning_emphasis": body.reasoning_emphasis, "think_rows": think["think_rows"], "think_blocks": think["think_blocks"], "reasoning_rows": think["reasoning_rows"], "reasoning_blocks": think["reasoning_blocks"], "reasoning_answer_rows": think["reasoning_answer_rows"], "reasoning_added_rows": plan.get("reasoning_added_rows", 0), "reasoning_train_percent": plan.get("reasoning_train_percent", 0.0), "vision_rows": vstats["vision_rows"], "image_refs": vstats["image_refs"], "max_seq_length": body.max_seq_length or (CPT_CONTEXT_WINDOW_DEFAULT if body.training_mode == "cpt" else None), "save_every": body.save_every or (10 if body.training_mode == "cpt" else None), "steps_per_report": body.steps_per_report, "seed": body.seed, "num_layers": effective_num_layers, "grad_checkpoint": effective_grad_checkpoint, "validation_fraction": body.validation_fraction, "steps_per_eval": body.steps_per_eval, "train_examples": train_examples, "valid_examples": valid_examples, "adapter_path": str(adapter_dir), "compute_target": body.compute_target, "memory_guard_enabled": body.compute_target == "local", "memory_reserve_gb": 4.0 if body.compute_target == "local" else None, "memory_cap_strategy": "dynamic MLX allocation ceiling with a 4 GB host reserve" if body.compute_target == "local" else None, "status": "queued", "base_parameters": None, "adapter_parameters": None, "total_parameters": None, "parameter_count_source": None, "parameter_count_error": None, "trained_tokens": None, "trained_tokens_approximate": False, "trained_tokens_offset": resume_token_offset, "trained_tokens_offset_approximate": resume_token_offset_approximate, "created_at": now()}
+    meta = {"id": run_id, "model": body.model, "model_path": model_argument if model_argument != body.model else None, "dataset_id": dataset_id, "dataset_ids": dataset_ids, "dataset_formats": known_formats, "cpt_converted_to_text": body.training_mode == "cpt", "iterations": body.iterations, "learning_rate": body.learning_rate, "batch_size": CPT_BATCH_SIZE if body.training_mode == "cpt" else body.batch_size, "fine_tune_type": body.fine_tune_type, "training_mode": body.training_mode, "reasoning_training": body.reasoning_training, "reasoning_emphasis": body.reasoning_emphasis, "think_rows": think["think_rows"], "think_blocks": think["think_blocks"], "reasoning_rows": think["reasoning_rows"], "reasoning_blocks": think["reasoning_blocks"], "reasoning_answer_rows": think["reasoning_answer_rows"], "reasoning_added_rows": plan.get("reasoning_added_rows", 0), "reasoning_train_percent": plan.get("reasoning_train_percent", 0.0), "vision_rows": vstats["vision_rows"], "image_refs": vstats["image_refs"], "max_seq_length": body.max_seq_length or (CPT_CONTEXT_WINDOW_DEFAULT if body.training_mode == "cpt" else None), "save_every": body.save_every or (10 if body.training_mode == "cpt" else None), "steps_per_report": body.steps_per_report, "seed": body.seed, "num_layers": effective_num_layers, "grad_checkpoint": effective_grad_checkpoint, "validation_fraction": body.validation_fraction, "steps_per_eval": body.steps_per_eval, "train_examples": train_examples, "valid_examples": valid_examples, "adapter_path": str(adapter_dir), "compute_target": body.compute_target, "memory_guard_enabled": body.compute_target == "local", "memory_reserve_gb": 4.0 if body.compute_target == "local" else None, "memory_cap_strategy": "dynamic MLX allocation ceiling with a 4 GB host reserve" if body.compute_target == "local" else None, "status": "queued", "base_parameters": None, "adapter_parameters": None, "total_parameters": None, "parameter_count_source": None, "parameter_count_error": None, "trained_tokens": None, "trained_tokens_approximate": False, "trained_tokens_offset": resume_token_offset, "trained_tokens_offset_approximate": resume_token_offset_approximate, "created_at": now()}
     (run_dir / "run.json").write_text(json.dumps(meta, indent=2), encoding="utf-8")
     with LOCK:
         JOBS[run_id] = {**meta, "kind": "training", "status": "queued", "progress": 0, "step": 0, "loss": None, "logs": []}
@@ -2764,7 +2840,8 @@ def chat(body: ChatRequest) -> dict[str, Any]:
         return {"response": text, "thinking": thinking, "answer": answer, "model": body.model, "runtime": body.runtime}
     _local_ready(body.runtime)
     adapter = _local_adapter(body.adapter_path, body.runtime)
-    request_data = {"runtime": body.runtime, "model": body.model, "message": body.message, "system": body.system, "image": body.image, "adapter_path": str(adapter) if adapter else None, "max_tokens": body.max_tokens, "temperature": body.temperature, "top_p": body.top_p, "repetition_penalty": body.repetition_penalty, "reasoning_effort": body.reasoning_effort}
+    model_argument = _resolve_model_argument(body.model)
+    request_data = {"runtime": body.runtime, "model": model_argument, "message": body.message, "system": body.system, "image": body.image, "adapter_path": str(adapter) if adapter else None, "max_tokens": body.max_tokens, "temperature": body.temperature, "top_p": body.top_p, "repetition_penalty": body.repetition_penalty, "reasoning_effort": body.reasoning_effort}
     helper = ROOT / "local_chat.py"
     try:
         result = subprocess.run([sys.executable, str(helper)], input=json.dumps(request_data), text=True, capture_output=True, timeout=900)
@@ -2806,7 +2883,8 @@ def chat_stream(body: ChatRequest) -> StreamingResponse:
             else:
                 _local_ready(body.runtime)
                 adapter = _local_adapter(body.adapter_path, body.runtime)
-                request_data = {"runtime": body.runtime, "model": body.model, "message": body.message, "system": body.system, "image": body.image, "adapter_path": str(adapter) if adapter else None, "max_tokens": body.max_tokens, "temperature": body.temperature, "top_p": body.top_p, "repetition_penalty": body.repetition_penalty, "reasoning_effort": body.reasoning_effort}
+                model_argument = _resolve_model_argument(body.model)
+                request_data = {"runtime": body.runtime, "model": model_argument, "message": body.message, "system": body.system, "image": body.image, "adapter_path": str(adapter) if adapter else None, "max_tokens": body.max_tokens, "temperature": body.temperature, "top_p": body.top_p, "repetition_penalty": body.repetition_penalty, "reasoning_effort": body.reasoning_effort}
                 # Read the helper's stdout line by line so tokens reach
                 # the browser as they are generated, not after the run ends.
                 # stderr goes to a temp file, not a pipe: a pipe that is
@@ -2915,6 +2993,8 @@ def export_model(body: ExportRequest) -> dict[str, Any]:
             raise HTTPException(400, "This adapter was trained on " + run["model"] + ". Export it with that base model, not " + body.model + ".")
     if body.format == "huggingface" and not re.fullmatch(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+", body.repo_id or ""):
         raise HTTPException(400, "Enter a Hugging Face repository as account/model.")
+    if body.format == "huggingface" and body.destination_path:
+        raise HTTPException(400, "For Hugging Face exports, use the destination repository field.")
     if body.format == "ternary":
         if body.ternary_group_size not in {64, 128, 256}:
             raise HTTPException(400, "Ternary group size must be 64, 128, or 256.")
@@ -2923,14 +3003,47 @@ def export_model(body: ExportRequest) -> dict[str, Any]:
         needs = deps.check("mlx_training")
         if not needs["ready"]:
             return dependency_response("mlx_training", needs)
+
     name = re.sub(r"[^A-Za-z0-9_.-]+", "-", body.output_name).strip("-.")[:90] or "forge-export"
     export_id = uuid.uuid4().hex[:12]
-    destination = MODELS / (name + "-" + export_id)
     env = os.environ.copy()
+    model_argument = _resolve_model_argument(body.model)
+    export_dir = EXPORTS / export_id
+    export_dir.mkdir(parents=True)
+    working_output: Path | None = None
+    repo_destination = body.repo_id if body.format == "huggingface" else None
+
+    if body.format == "huggingface":
+        working_output = export_dir / "fused"
+        destination: Path | str = body.repo_id or ""
+    else:
+        raw_folder = body.destination_path.strip() if body.destination_path else ""
+        folder = Path(raw_folder).expanduser() if raw_folder else MODELS
+        if not folder.is_absolute():
+            folder = ROOT / folder
+        try:
+            folder = folder.resolve()
+            if folder == Path(folder.anchor) or folder == Path.home().resolve():
+                raise ValueError("Choose a model subfolder, not the filesystem or home directory.")
+            folder.mkdir(parents=True, exist_ok=True)
+        except (OSError, ValueError) as exc:
+            shutil.rmtree(export_dir, ignore_errors=True)
+            raise HTTPException(400, "Could not use the export destination folder: " + str(exc)) from exc
+
+        destination = folder / (name + "-" + export_id + (".gguf" if body.format == "gguf" else ""))
+        if body.format == "gguf":
+            if destination.exists():
+                shutil.rmtree(export_dir, ignore_errors=True)
+                raise HTTPException(409, "The GGUF destination already exists.")
+            working_output = export_dir / "fused"
+        elif destination.exists() and (not destination.is_dir() or any(destination.iterdir())):
+            shutil.rmtree(export_dir, ignore_errors=True)
+            raise HTTPException(409, "The export destination already exists and is not empty.")
+
     if body.format == "ternary":
         command = [
             sys.executable, str(ROOT / "ternary_export.py"),
-            "--model", body.model,
+            "--model", model_argument,
             "--adapter-path", str(adapter),
             "--save-path", str(destination),
             "--group-size", str(body.ternary_group_size),
@@ -2944,18 +3057,28 @@ def export_model(body: ExportRequest) -> dict[str, Any]:
         if not body.ternary_preserve_vision:
             command.append("--quantize-vision")
     else:
-        command = [sys.executable, "-m", "mlx_lm", "fuse", "--model", body.model, "--adapter-path", str(adapter), "--save-path", str(destination)]
+        save_path = working_output if working_output is not None else destination
+        command = [
+            sys.executable, "-m", "mlx_lm", "fuse",
+            "--model", model_argument,
+            "--adapter-path", str(adapter),
+            "--save-path", str(save_path),
+        ]
         if body.format == "gguf":
-            command += ["--export-gguf", "--gguf-path", str(MODELS / (name + "-" + export_id + ".gguf"))]
+            command += ["--export-gguf", "--gguf-path", str(destination)]
         elif body.format == "huggingface":
             command += ["--upload-repo", body.repo_id]
             if body.hf_token:
                 env["HF_TOKEN"] = body.hf_token
-    export_dir = EXPORTS / export_id
-    export_dir.mkdir(parents=True)
+
+    export_output = str(destination)
     export_record = {
         "id": export_id, "kind": "export", "format": body.format, "model": body.model,
-        "status": "queued", "progress": 0, "output": str(destination), "logs": [],
+        "model_path": model_argument if model_argument != body.model else None,
+        "status": "queued", "progress": 0, "output": export_output, "logs": [],
+        "destination_path": export_output if body.format != "huggingface" else None,
+        "repo_id": repo_destination,
+        "working_output": str(working_output) if working_output is not None else None,
         "ternary_group_size": body.ternary_group_size if body.format == "ternary" else None,
         "ternary_threshold": body.ternary_threshold if body.format == "ternary" else None,
         "ternary_threshold_mode": body.ternary_threshold_mode if body.format == "ternary" else None,
@@ -2965,7 +3088,7 @@ def export_model(body: ExportRequest) -> dict[str, Any]:
     with LOCK:
         JOBS[export_id] = dict(export_record)
     start_job(export_id, command, env)
-    return {"id": export_id, "status": "queued", "output": str(destination), "format": body.format}
+    return {"id": export_id, "status": "queued", "output": export_output, "format": body.format}
 
 if (ROOT / "assets").is_dir():
     app.mount("/assets", StaticFiles(directory=ROOT / "assets"), name="assets")
