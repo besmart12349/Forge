@@ -192,6 +192,41 @@ class ExpandedScoringTests(unittest.TestCase):
         self.assertFalse(passed)
         self.assertIn("not allowed", detail)
 
+    def test_new_coding_benchmarks_are_registered(self):
+        self.assertIn("swebench_full", self.runner.SUPPORTED_BENCHMARKS)
+        self.assertIn("bigcodebench", self.runner.SUPPORTED_BENCHMARKS)
+        self.assertEqual(self.runner.BENCHMARKS["swebench_full"]["runner"], "swebench")
+        self.assertEqual(self.runner.BENCHMARKS["bigcodebench"]["split"], "v0.1.4")
+
+    def test_bigcodebench_filters_unknown_dependency_tasks(self):
+        supported = {
+            "entry_point": "task_func",
+            "complete_prompt": "def task_func():\n",
+            "test": "import unittest\nclass Test(unittest.TestCase):\n    pass",
+            "libs": "['math', 'itertools']",
+        }
+        unsupported = dict(supported, libs="['numpy']")
+        self.assertTrue(self.runner._bigcodebench_supported(supported))
+        self.assertFalse(self.runner._bigcodebench_supported(unsupported))
+
+    def test_bigcodebench_restricted_runner_executes_unit_tests(self):
+        solution = "def task_func(value=2):\n    return value * 2\n"
+        tests = (
+            "import unittest\n"
+            "class TestCases(unittest.TestCase):\n"
+            "    def test_value(self):\n"
+            "        self.assertEqual(task_func(3), 6)\n"
+        )
+        passed, detail = self.runner._run_bigcodebench_test(solution, tests)
+        self.assertTrue(passed, detail)
+
+    def test_bigcodebench_runner_blocks_private_attribute_access(self):
+        solution = "def task_func():\n    return ().__class__\n"
+        passed, detail = self.runner._run_bigcodebench_test(solution, "import unittest\n")
+        self.assertFalse(passed)
+        self.assertIn("private", detail.lower())
+
+
 
 if __name__ == "__main__":
     unittest.main()

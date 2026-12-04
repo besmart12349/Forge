@@ -48,6 +48,11 @@ BENCHMARKS = {
         "split": "test", "metric": "Resolved issues (%)", "runner": "swebench", "category": "coding",
         "max_samples": 500,
     },
+    "swebench_full": {
+        "name": "SWE-bench Full", "dataset": "princeton-nlp/SWE-bench",
+        "split": "test", "metric": "Resolved issues (%)", "runner": "swebench", "category": "coding",
+        "max_samples": 2294,
+    },
     "humaneval": {
         "name": "HumanEval", "dataset": "openai/openai_humaneval · openai_humaneval",
         "split": "test", "metric": "pass@1", "runner": "code", "category": "coding",
@@ -57,6 +62,11 @@ BENCHMARKS = {
         "name": "MBPP", "dataset": "google-research-datasets/mbpp · sanitized",
         "split": "test", "metric": "pass@1", "runner": "code", "category": "coding",
         "max_samples": 500,
+    },
+    "bigcodebench": {
+        "name": "BigCodeBench", "dataset": "bigcode/bigcodebench · v0.1.4",
+        "split": "v0.1.4", "metric": "pass@1 · supported standard-library subset",
+        "runner": "code", "category": "coding", "max_samples": 1140,
     },
     "chartqa": {
         "name": "ChartQA", "dataset": "HuggingFaceM4/ChartQA",
@@ -809,6 +819,208 @@ def build_generator(request: dict):
     return run_remote
 
 
+
+BIGCODEBENCH_SAFE_IMPORTS = {
+    "abc", "array", "bisect", "calendar", "cmath", "collections", "copy",
+    "dataclasses", "datetime", "decimal", "enum", "fractions", "functools",
+    "heapq", "itertools", "json", "math", "numbers", "operator", "random",
+    "re", "statistics", "string", "textwrap", "time", "typing",
+}
+
+
+def _bigcodebench_import_roots(source: str) -> set[str]:
+    """Read import roots from a small Python source string."""
+    tree = ast.parse(source)
+    roots: set[str] = set()
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import):
+            roots.update(alias.name.split(".")[0] for alias in node.names)
+        elif isinstance(node, ast.ImportFrom) and node.module:
+            roots.add(node.module.split(".")[0])
+    return roots
+
+
+def _bigcodebench_supported(row: dict) -> bool:
+    """Keep tasks whose solution and test dependencies are available in stdlib."""
+    try:
+        raw_libs = row.get("libs") or "[]"
+        libs = ast.literal_eval(raw_libs) if isinstance(raw_libs, str) else raw_libs
+        if not isinstance(libs, (list, tuple, set)):
+            return False
+        required = {str(lib).split(".")[0] for lib in libs}
+        test_imports = _bigcodebench_import_roots(str(row.get("test") or ""))
+        allowed_tests = BIGCODEBENCH_SAFE_IMPORTS | {"unittest"}
+        return (
+            bool(row.get("entry_point"))
+            and bool(row.get("complete_prompt"))
+            and bool(row.get("test"))
+            and required <= BIGCODEBENCH_SAFE_IMPORTS
+            and test_imports <= allowed_tests
+        )
+    except (ValueError, SyntaxError, TypeError):
+        return False
+
+
+def _run_bigcodebench_test(solution: str, test_source: str, timeout: int = 25) -> tuple[bool, str]:
+    """Run one BigCodeBench unittest file in a resource-limited local subprocess.
+
+    This is a lightweight local execution boundary, not a VM or container
+    against hostile code. Candidate source is AST-checked and imports are
+    allowlisted before it is run with CPU/memory/file limits.
+    """
+    blocked_names = {
+        "eval", "exec", "compile", "open", "input", "breakpoint", "globals",
+        "locals", "vars", "getattr", "setattr", "delattr", "help", "dir",
+        "__import__",
+    }
+    try:
+        tree = ast.parse(solution)
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Name) and (node.id.startswith("_") or node.id in blocked_names):
+                return False, "Rejected unsafe identifier: " + node.id
+            if isinstance(node, ast.Attribute) and node.attr.startswith("_"):
+                return False, "Rejected private/dunder attribute access."
+            if isinstance(node, ast.Import):
+                for alias in node.names:
+                    if alias.name.split(".")[0] not in BIGCODEBENCH_SAFE_IMPORTS:
+                        return False, "Import is not supported by Forge's local BigCodeBench runner: " + alias.name
+            if isinstance(node, ast.ImportFrom):
+                if not node.module or node.module.split(".")[0] not in BIGCODEBENCH_SAFE_IMPORTS:
+                    return False, "Import is not supported by Forge's local BigCodeBench runner: " + str(node.module)
+    except SyntaxError as exc:
+        return False, "Generated code has a syntax error: " + str(exc)
+
+    runner = r"""
+import builtins, importlib, io, json, resource, sys, types, unittest
+try:
+    resource.setrlimit(resource.RLIMIT_CPU, (20, 22))
+    resource.setrlimit(resource.RLIMIT_AS, (1536 * 1024 * 1024, 1536 * 1024 * 1024))
+    resource.setrlimit(resource.RLIMIT_FSIZE, (2 * 1024 * 1024, 2 * 1024 * 1024))
+    resource.setrlimit(resource.RLIMIT_NOFILE, (48, 48))
+    resource.setrlimit(resource.RLIMIT_CORE, (0, 0))
+except (ImportError, OSError, ValueError, AttributeError):
+    pass
+
+payload = json.loads(sys.stdin.read())
+allowed = set(payload["allowed_imports"]) | {"unittest"}
+def safe_import(name, globals=None, locals=None, fromlist=(), level=0):
+    root = name.split(".")[0]
+    if level or root not in allowed:
+        raise ImportError("Import blocked by Forge's local BigCodeBench runner: " + name)
+    return importlib.import_module(name)
+
+namespace = types.ModuleType("forge_bigcodebench")
+safe_builtins = dict(vars(builtins))
+safe_builtins["__import__"] = safe_import
+namespace.__dict__["__builtins__"] = safe_builtins
+source = payload["solution"] + "\n\n" + payload["tests"]
+exec(compile(source, "<forge-bigcodebench>", "exec"), namespace.__dict__, namespace.__dict__)
+suite = unittest.defaultTestLoader.loadTestsFromModule(namespace)
+stream = io.StringIO()
+result = unittest.TextTestRunner(stream=stream, verbosity=0).run(suite)
+if result.testsRun == 0:
+    print("No unit tests were discovered.", file=sys.stderr)
+    raise SystemExit(2)
+if not result.wasSuccessful():
+    print(stream.getvalue(), file=sys.stderr)
+    raise SystemExit(1)
+print("Passed " + str(result.testsRun) + " unit test(s).")
+"""
+    payload = json.dumps({
+        "solution": solution,
+        "tests": test_source,
+        "allowed_imports": sorted(BIGCODEBENCH_SAFE_IMPORTS),
+    })
+    try:
+        result = subprocess.run(
+            [sys.executable, "-I", "-S", "-c", runner],
+            input=payload, text=True, capture_output=True, timeout=timeout,
+            cwd=str(Path(__file__).resolve().parent),
+        )
+        detail = (result.stderr or result.stdout or "")[-1600:]
+        return result.returncode == 0, detail
+    except subprocess.TimeoutExpired:
+        return False, "Evaluation timed out after " + str(timeout) + " seconds."
+    except OSError as exc:
+        return False, "Local Python execution failed: " + str(exc)
+
+
+def run_bigcodebench_benchmark(request: dict, folder: Path, generate) -> dict:
+    """Evaluate BigCodeBench pass@1 on tasks with supported standard-library deps."""
+    from datasets import load_dataset
+
+    started = time.monotonic()
+    started_at = time.strftime("%Y-%m-%d %H:%M:%S")
+    rows = load_dataset("bigcode/bigcodebench", "default", split="v0.1.4")
+    all_rows = [dict(row) for row in rows]
+    eligible = [row for row in all_rows if _bigcodebench_supported(row)]
+    if not eligible:
+        raise RuntimeError("BigCodeBench did not return tasks supported by Forge's local evaluator.")
+    import random
+    random.Random(SHUFFLE_SEED).shuffle(eligible)
+    requested = max(1, int(request.get("max_samples", 100)))
+    examples = eligible[:min(requested, len(eligible))]
+    passed = errors = 0
+    predictions_path = folder / request.get("predictions_file", "predictions/bigcodebench.jsonl")
+    predictions_path.parent.mkdir(parents=True, exist_ok=True)
+    max_new = int(request.get("max_new_tokens") or 2048)
+
+    with predictions_path.open("w", encoding="utf-8") as sink:
+        for index, row in enumerate(examples):
+            output = ""
+            error = None
+            prefix = str(row.get("complete_prompt") or "")
+            try:
+                output = str(generate([{"role": "user", "content": (
+                    "Complete the following Python function. Return only the missing implementation. "
+                    "Do not repeat the prompt or use Markdown fences.\n\n" + prefix
+                )}], max_new) or "")
+                completion = _human_eval_code(output, prefix)
+                if completion and not completion.lstrip().startswith(("import ", "from ", "def ", "class ")):
+                    first_line = next((line for line in completion.splitlines() if line.strip()), "")
+                    if first_line and not first_line.startswith((" ", "\t")):
+                        completion = "\n".join(("    " + line if line.strip() else "") for line in completion.splitlines())
+                solution = completion if completion.lstrip().startswith(("import ", "from ", "def ", "class ")) else prefix + completion
+                correct, detail = _run_bigcodebench_test(solution, str(row["test"]))
+            except Exception as exc:
+                correct, detail = False, str(exc)[:1200]
+                errors += 1
+                error = str(exc)[:1200] or exc.__class__.__name__
+            passed += int(correct)
+            sink.write(json.dumps({
+                "index": index, "task_id": row.get("task_id"), "correct": correct,
+                "error": error, "detail": detail, "output": output[:8000],
+            }, ensure_ascii=False) + "\n")
+            if (index + 1) % 10 == 0 or index + 1 == len(examples):
+                sink.flush()
+                print("FORGE_PROGRESS " + str(5 + round(88 * (index + 1) / max(1, len(examples))))
+                      + " BigCodeBench " + str(index + 1) + "/" + str(len(examples)), flush=True)
+
+    total = len(examples)
+    scored_total = total - errors
+    lo, hi = wilson_interval(passed, scored_total) if scored_total else (None, None)
+    return {
+        "benchmark": "bigcodebench", "name": "BigCodeBench", "category": "coding",
+        "dataset": "bigcode/bigcodebench · v0.1.4", "split": "v0.1.4",
+        "metric": "pass@1 · supported standard-library subset",
+        "score": round(100 * passed / scored_total, 2) if scored_total else None,
+        "ci95_low": round(100 * lo, 2) if lo is not None else None,
+        "ci95_high": round(100 * hi, 2) if hi is not None else None,
+        "correct": passed, "total": total, "scored_total": scored_total, "errors": errors,
+        "coverage_rate": round(100 * scored_total / total, 2) if total else 0.0,
+        "eligible_tasks": len(eligible), "unsupported_tasks": len(all_rows) - len(eligible),
+        "warnings": ([str(errors) + " generation or evaluation request(s) failed and were excluded from pass@1."] if errors else [])
+                    + ["Only tasks whose declared dependencies are in Forge's local standard-library allowlist are included."],
+        "duration_seconds": round(time.monotonic() - started, 1),
+        "requested_samples": requested, "seed": SHUFFLE_SEED,
+        "runtime": request["runtime"], "model": request["model"],
+        "predictions_file": predictions_path.name, "started_at": started_at,
+        "finished_at": time.strftime("%Y-%m-%d %H:%M:%S"),
+        "sandbox": "Local Python subprocess · AST/import allowlist · CPU/memory/file limits (not a container sandbox)",
+    }
+
+
+
 def run_suite(request: dict, folder: Path, generate=None) -> dict:
     """Run selected benchmark families sequentially, sharing one model adapter."""
     selected = list(dict.fromkeys(request.get("benchmarks") or []))
@@ -840,6 +1052,8 @@ def run_suite(request: dict, folder: Path, generate=None) -> dict:
                 result = run_humaneval_benchmark(child, folder, generate)
             elif benchmark == "mbpp":
                 result = run_mbpp_benchmark(child, folder, generate)
+            elif benchmark == "bigcodebench":
+                result = run_bigcodebench_benchmark(child, folder, generate)
             else:
                 result = run_qa_benchmark(child, folder, generate)
             result["status"] = "completed"
@@ -890,6 +1104,9 @@ def main() -> int:
     elif benchmark == "mbpp":
         output_path = Path(request["output"])
         result = run_mbpp_benchmark(request, output_path.parent, build_generator(request))
+    elif benchmark == "bigcodebench":
+        output_path = Path(request["output"])
+        result = run_bigcodebench_benchmark(request, output_path.parent, build_generator(request))
     else:
         output_path = Path(request["output"])
         result = run_qa_benchmark(request, output_path.parent, build_generator(request))
