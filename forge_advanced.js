@@ -405,7 +405,7 @@
     try{
       var [models,experiments,datasets]=await Promise.all([api("/api/lab/registry"),api("/api/lab/experiments"),api("/api/datasets")]);
       advanced.models=models.models||[];advanced.experiments=experiments.experiments||[];advanced.datasets=datasets.datasets||[];
-      fillModelInput($("#faPlayModelA"));fillModelInput($("#faPlayModelB"));fillModelInput($("#faIntelModel"));
+      fillModelInput($("#faPlayModelA"));fillModelInput($("#faPlayModelB"));fillModelInput($("#faIntelModel"));fillAdapterSelectors();
     }catch(_){}
   }
 
