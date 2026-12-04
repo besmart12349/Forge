@@ -71,6 +71,11 @@
     if (n < 1073741824) return (n / 1048576).toFixed(1) + " MB";
     return (n / 1073741824).toFixed(2) + " GB";
   }
+  function kv(parent, key, value) {
+    var row = el("div", "fl-kv");
+    row.append(el("span", "", key), el("span", "", value === null || value === undefined || value === "" ? "—" : String(value)));
+    parent.appendChild(row);
+  }
   function addPage(name, title, eyebrow, sub) {
     var main = $("main"), navList = $(".sidebar .nav");
     if (!main || !navList) return null;
@@ -104,11 +109,23 @@
     });
     if (!input.value && modelOptions().length) input.value = modelOptions()[0].model;
   }
-  function adapterFor(model, runtime) {
-    if (runtime === "ollama" || runtime === "openai_compatible") return null;
-    return advanced.models.find(function (m) {
-      return m.kind === "adapter" && m.model === model && m.status === "completed" && m.adapter_exists;
-    })?.path || null;
+  function adapterFor(model, runtime, selector) {
+    if (runtime === "ollama" || runtime === "openai_compatible" || !selector) return null;
+    var entry = advanced.models.find(function (m) { return m.id === $(selector).value; });
+    return entry && entry.kind === "adapter" && entry.model === model && entry.status === "completed" && entry.adapter_exists ? entry.path : null;
+  }
+  function fillAdapterSelectors() {
+    ["#faPlayAdapterA", "#faPlayAdapterB"].forEach(function (selector) {
+      var select = $(selector); if (!select) return;
+      var previous = select.value, modelSelector = selector.endsWith("A") ? "#faPlayModelA" : "#faPlayModelB";
+      var model = $(modelSelector).value;
+      select.replaceChildren();
+      var base = document.createElement("option"); base.value = ""; base.textContent = "Base model"; select.appendChild(base);
+      advanced.models.filter(function (m) { return m.kind === "adapter" && m.model === model && m.status === "completed" && m.adapter_exists; }).forEach(function (m) {
+        var option = document.createElement("option"); option.value = m.id; option.textContent = m.title + " · " + m.run_id; select.appendChild(option);
+      });
+      if (Array.from(select.options).some(function (o) { return o.value === previous; })) select.value = previous;
+    });
   }
 
   function buildPlayground() {
@@ -122,7 +139,10 @@
     var modelList = document.createElement("datalist"); modelList.id = "faModelOptions"; document.body.appendChild(modelList);
     var modelA = el("input", "fa-input"); modelA.id = "faPlayModelA"; modelA.setAttribute("list","faModelOptions");
     var modelB = el("input", "fa-input"); modelB.id = "faPlayModelB"; modelB.setAttribute("list","faModelOptions");
-    field(global,"Runtime",runtime); field(global,"Model A",modelA); field(global,"Model B",modelB);
+    var adapterA = el("select","fa-select"); adapterA.id = "faPlayAdapterA";
+    var adapterB = el("select","fa-select"); adapterB.id = "faPlayAdapterB";
+    field(global,"Runtime",runtime); field(global,"Model A",modelA); field(global,"Adapter A",adapterA);
+    field(global,"Model B",modelB); field(global,"Adapter B",adapterB);
     var tokens = el("input","fa-input"); tokens.type="number";tokens.min="16";tokens.max="8192";tokens.value="512";
     field(global,"Maximum output tokens",tokens);tokens.id="faPlayTokens";
     setup.appendChild(global);
@@ -138,7 +158,8 @@
     var metricsA=el("div","fa-metrics");metricsA.id="faPlayMetricsA";var metricsB=el("div","fa-metrics");metricsB.id="faPlayMetricsB";
     a.appendChild(metricsA);b.appendChild(metricsB);outGrid.append(a,b);outputs.appendChild(outGrid);
     page.append(grid);
-    fillModelInput(modelA);fillModelInput(modelB);
+    fillModelInput(modelA);fillModelInput(modelB);fillAdapterSelectors();
+    modelA.addEventListener("change",fillAdapterSelectors);modelB.addEventListener("change",fillAdapterSelectors);
   }
 
   async function runPlayground() {
@@ -152,10 +173,10 @@
       temperature: 0.2, top_p: 0.9, repetition_penalty: 1.0,
       endpoint: currentEndpoint(), api_key: currentKey()
     };
-    async function runOne(model, output, metrics) {
+    async function runOne(model, output, metrics, adapterSelector) {
       var start = performance.now();
       try {
-        var payload = Object.assign({}, base, { model: model, adapter_path: adapterFor(model, runtime) });
+        var payload = Object.assign({}, base, { model: model, adapter_path: adapterFor(model, runtime, adapterSelector) });
         var result = await post("/api/chat", payload);
         var elapsed = Math.max(1, performance.now() - start) / 1000;
         var answer = String(result.answer || result.response || "");
@@ -175,8 +196,8 @@
     }
     try {
       await Promise.all([
-        runOne($("#faPlayModelA").value.trim(),$("#faPlayAnswerA"),$("#faPlayMetricsA")),
-        runOne($("#faPlayModelB").value.trim(),$("#faPlayAnswerB"),$("#faPlayMetricsB"))
+        runOne($("#faPlayModelA").value.trim(),$("#faPlayAnswerA"),$("#faPlayMetricsA"),"#faPlayAdapterA"),
+        runOne($("#faPlayModelB").value.trim(),$("#faPlayAnswerB"),$("#faPlayMetricsB"),"#faPlayAdapterB")
       ]);
     } finally { button.disabled=false;button.textContent="Run side-by-side"; }
   }
@@ -444,14 +465,9 @@
       if($("#page-experiments.active"))loadCustomBenchmarks();
     });
     pages.forEach(function(page){observer.observe(page,{attributes:true,attributeFilter:["class"]});});
-    window.addEventListener("forge-lab-refresh",function(){loadExperimentsSafe();});
+    window.addEventListener("forge-lab-refresh",function(){loadExperimentsSafe();loadCustomBenchmarks().catch(function(){});});
     function loadExperimentsSafe(){if(window.fetch)api("/api/lab/experiments").then(function(d){advanced.experiments=d.experiments||[];}).catch(function(){});}
-    document.addEventListener("keydown",function(event){
-      if((event.metaKey||event.ctrlKey)&&!event.shiftKey&&/^[1-6]$/.test(event.key)){
-        var names=["overview","prepare","train","run","evaluate","playground"];
-        event.preventDefault();nav(names[Number(event.key)-1]);
-      }
-    });
+
   }
   if(document.readyState==="loading")document.addEventListener("DOMContentLoaded",init);
   else init();
