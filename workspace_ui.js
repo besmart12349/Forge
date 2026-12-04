@@ -208,6 +208,7 @@
     });
 
     var commands = [
+      { title:"Workspace overview", detail:"See datasets, models, system status, and recent work", group:"Navigate", icon:"⌂", action:function(){ navigate("overview"); } },
       { title:"Prepare workspace", detail:"Add datasets and choose a base model", group:"Navigate", icon:"01", action:function(){ navigate("prepare"); } },
       { title:"Configure training", detail:"Choose method, data, and training settings", group:"Navigate", icon:"02", key:"T", action:function(){ navigate("train"); } },
       { title:"Run a model", detail:"Open local or connected model chat", group:"Navigate", icon:"03", key:"R", action:function(){ navigate("run"); } },
