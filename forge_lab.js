@@ -516,6 +516,7 @@
   function addSearch() {
     var titlebar = $(".titlebar"); if (!titlebar || $("#flSearchOverlay")) return;
     var open = button("Search", openSearch, "fl-search-button");
+    open.id = "flSearchTrigger"; open.title = "Search workspace · ⌘⇧F";
     titlebar.appendChild(open);
     var overlay = el("div", "fl-search-overlay"); overlay.id = "flSearchOverlay"; overlay.hidden = true;
     var panel = el("section", "fl-search-panel"); panel.setAttribute("role", "dialog"); panel.setAttribute("aria-modal", "true"); panel.setAttribute("aria-label", "Search Forge");
@@ -606,7 +607,9 @@
     fa.append(el("label", "", "Primary dataset"), a); fb.append(el("label", "", "Compare with"), b);
     fields.append(fa, fb); profile.appendChild(fields);
     var actions = el("div", "fl-button-row");
-    actions.append(button("Analyze", analyzeDataset, "primary"), button("Compare overlap", compareDatasets), button("Create deduplicated copy", deduplicateDataset));
+    actions.append(button("Analyze", analyzeDataset, "primary"), button("Compare overlap", compareDatasets));
+    var dedupeButton = button("Create deduplicated copy", deduplicateDataset);
+    dedupeButton.id = "flDedupe"; actions.appendChild(dedupeButton);
     profile.appendChild(actions);
     var profileResult = el("div"); profileResult.id = "flProfile"; profileResult.style.marginTop = "10px"; profileResult.appendChild(el("div", "fl-empty", "Select a dataset and run the profiler."));
     profile.appendChild(profileResult);
@@ -684,16 +687,8 @@
       table.append(thead,body); target.appendChild(table);
     } catch (error) { target.replaceChildren(el("div","fl-empty",error.message)); }
   }
-  function buildSearchOnStartup() {
-    var searchButton = button("Search", function () {
-      if (window.forgeOpenSearch) window.forgeOpenSearch();
-    });
-    searchButton.classList.add("fl-search-button");
-    var bar = $(".titlebar"); if (bar && !$("#flSearchTrigger")) { searchButton.id="flSearchTrigger";searchButton.title="Search workspace · ⌘⇧F";bar.appendChild(searchButton); }
-  }
-
   function init() {
-    buildModelsPage(); buildDataPage(); buildExperimentsPage(); addTrainingUtilities(); buildSearchOnStartup(); addSearch();
+    buildModelsPage(); buildDataPage(); buildExperimentsPage(); addTrainingUtilities(); addSearch();
     $("#flModelSearch") && $("#flModelSearch").addEventListener("input", renderRegistryList);
     loadRegistry().catch(function (e) { console.warn("Forge registry unavailable:", e.message); });
     loadDatasets().catch(function (e) { console.warn("Forge dataset lab unavailable:", e.message); });
