@@ -747,6 +747,8 @@ class ExportGuardTests(unittest.TestCase):
             self.assertNotIn("--adapter-path", captured["command"])
             self.assertEqual(self.server.JOBS[captured["job_id"]]["source_type"], "base_model")
         finally:
+            if captured.get("job_id"):
+                self.server.JOBS.pop(captured["job_id"], None)
             self.server.MODELS, self.server.EXPORTS = old_models, old_exports
             shutil.rmtree(source, ignore_errors=True)
             shutil.rmtree(temp_root, ignore_errors=True)
@@ -772,6 +774,10 @@ class ExportGuardTests(unittest.TestCase):
         self.assertEqual(thread_args["target"], self.server._watch_export_download)
         self.assertEqual(thread_args["args"][1], model_id)
         self.assertIn("direct_export.py", thread_args["args"][2][1])
+        export_id = response.json()["id"]
+        self.server.JOBS.pop(export_id, None)
+        self.server.DOWNLOADS.pop(model_id, None)
+        shutil.rmtree(self.server.EXPORTS / export_id, ignore_errors=True)
 
 
 class CompareEndpointTests(unittest.TestCase):
