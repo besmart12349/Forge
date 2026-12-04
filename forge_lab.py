@@ -4,7 +4,6 @@ from __future__ import annotations
 import hashlib
 import importlib.util
 import json
-import os
 import platform
 import random
 import re
@@ -437,7 +436,7 @@ def dataset_diff(a: str, b: str) -> dict[str, Any]:
 
 @router.post("/api/lab/datasets/{dataset_id}/deduplicate")
 def deduplicate_dataset(dataset_id: str) -> dict[str, Any]:
-    source, source_file, rows = _read_rows(dataset_id)
+    source, source_file, _ = _read_rows(dataset_id)
     meta = _json(source / "dataset.json", {})
     total = int(meta.get("examples") or 0)
     if total > MAX_DEDUP_ROWS:
@@ -489,8 +488,8 @@ def create_weighted_mix(body: DatasetMixRequest) -> dict[str, Any]:
     formats = {meta.get("format") for _, meta, _ in source_items}
     if len(formats) > 1 and body.training_mode != "cpt":
         raise HTTPException(400, "SFT mixtures require the same row schema. Use CPT to combine different text-compatible schemas.")
-    if any(int(meta.get("vision_rows") or 0) for _, meta, _ in source_items) and body.training_mode == "cpt":
-        raise HTTPException(400, "Vision datasets cannot be converted into a text-only CPT mixture.")
+    if any(int(meta.get("vision_rows") or 0) for _, meta, _ in source_items):
+        raise HTTPException(400, "The dataset mixer currently supports text-only datasets. Keep vision bundles separate so their image assets remain correctly linked.")
     total_available = sum(int(meta.get("examples") or 0) for _, meta, _ in source_items)
     row_count = min(body.rows or total_available, MAX_MIX_ROWS)
     if total_available <= 0 or row_count <= 0:
@@ -498,6 +497,9 @@ def create_weighted_mix(body: DatasetMixRequest) -> dict[str, Any]:
     files = [ (folder / "train.jsonl").open("r", encoding="utf-8") for folder, _, _ in source_items ]
     weights = [item[2] for item in source_items]
     current = [0.0] * len(weights)
+    tie_order = list(range(len(weights)))
+    random.Random(body.seed).shuffle(tie_order)
+    tie_rank = {source_index: rank for rank, source_index in enumerate(tie_order)}
     weight_total = sum(weights)
     new_id = uuid.uuid4().hex[:12]
     folder = forge.DATASETS / new_id
@@ -508,7 +510,7 @@ def create_weighted_mix(body: DatasetMixRequest) -> dict[str, Any]:
             for index in range(row_count):
                 for i, weight in enumerate(weights):
                     current[i] += weight
-                chosen = max(range(len(weights)), key=lambda i: current[i])
+                chosen = max(range(len(weights)), key=lambda i: (current[i], -tie_rank[i]))
                 current[chosen] -= weight_total
                 line = files[chosen].readline()
                 if not line:
@@ -609,7 +611,7 @@ def storage_report() -> dict[str, Any]:
     groups = [
         ("datasets", forge.DATASETS), ("training runs", forge.RUNS),
         ("evaluations", forge.EVALUATIONS), ("exports", forge.EXPORTS),
-        ("local exported models", forge.MODELS),
+        ("local exported models", forge.MODELS), ("custom benchmarks", CUSTOM_BENCHMARKS),
     ]
     details = []
     for name, path in groups:
@@ -723,7 +725,6 @@ def _normalize_answer(value: str) -> str:
 def _run_custom_benchmark(job_id: str, record: dict[str, Any], request: CustomBenchmarkRun) -> None:
     folder = forge.EVALUATIONS / job_id
     prediction_path = folder / "predictions.jsonl"
-    predictions = []
     correct = 0
     total = len(record["items"])
     try:
@@ -743,7 +744,6 @@ def _run_custom_benchmark(job_id: str, record: dict[str, Any], request: CustomBe
                 correct += int(is_correct)
                 row = {"index": index - 1, "prompt": item["prompt"], "expected": item["expected"],
                        "prediction": prediction, "correct": is_correct}
-                predictions.append(row)
                 output.write(json.dumps(row, ensure_ascii=False) + "\n")
                 with forge.LOCK:
                     job = forge.JOBS.get(job_id)
