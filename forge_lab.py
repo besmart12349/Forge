@@ -300,6 +300,50 @@ def update_registry_entry(entry_id: str, body: RegistryUpdate) -> dict[str, Any]
     return next(item for item in _registry_entries() if item["id"] == entry_id)
 
 
+@router.patch("/api/lab/experiments/{experiment_id}")
+def annotate_experiment(experiment_id: str, body: RegistryUpdate) -> dict[str, Any]:
+    kind, separator, raw_id = experiment_id.partition("_")
+    if not separator or kind not in {"run", "evaluation", "export"}:
+        raise HTTPException(400, "Use a run_, evaluation_, or export_ experiment identifier.")
+    key_id = forge.safe_id(raw_id)
+    jobs = forge.jobs()["jobs"]
+    job = next((item for item in jobs if str(item.get("id")) == key_id), None)
+    if job is None:
+        raise HTTPException(404, "Experiment not found.")
+    key = kind + "_" + key_id
+    patch = body.model_dump(exclude_unset=True)
+    if "title" in patch and patch["title"] is not None:
+        patch["title"] = patch["title"].strip()[:120]
+    if "tags" in patch and patch["tags"] is not None:
+        patch["tags"] = list(dict.fromkeys(tag.strip()[:32] for tag in patch["tags"] if tag.strip()))[:20]
+    saved = _annotations()
+    merged = dict(saved.get(key, {}))
+    merged.update(patch)
+    saved[key] = merged
+    _atomic_json(ANNOTATIONS, saved)
+    return {"id": key, "annotation": merged}
+
+
+@router.get("/api/lab/registry/{entry_id}/checkpoints")
+def model_checkpoints(entry_id: str) -> dict[str, Any]:
+    entry = _find_entry(entry_id)
+    if entry["kind"] != "adapter":
+        return {"checkpoints": [], "message": "Only training adapters have checkpoints."}
+    run_id = forge.safe_id(str(entry.get("run_id") or ""))
+    run_dir = (forge.RUNS / run_id).resolve()
+    adapter_dir = (run_dir / "adapters").resolve()
+    if run_dir not in adapter_dir.parents or not adapter_dir.is_dir():
+        return {"checkpoints": [], "message": "No adapter checkpoint directory exists."}
+    items = []
+    for path in sorted(adapter_dir.rglob("*")):
+        try:
+            if path.is_file() and not path.is_symlink():
+                items.append({"name": str(path.relative_to(adapter_dir)), "bytes": path.stat().st_size})
+        except OSError:
+            continue
+    return {"checkpoints": items, "total_bytes": sum(item["bytes"] for item in items)}
+
+
 @router.get("/api/lab/registry/{entry_id}/lineage")
 def model_lineage(entry_id: str) -> dict[str, Any]:
     entry = _find_entry(entry_id)
