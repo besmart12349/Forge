@@ -178,6 +178,42 @@ class TernaryArtifactTests(unittest.TestCase):
             self.assertEqual(manifest["tensor_map"]["model.layers.0.self_attn.q_proj.weight"]["kind"], "ternary")
             self.assertTrue((destination / "tokenizer_config.json").is_file())
 
+    def test_bfloat16_directory_export_quantizes_weights(self):
+        try:
+            import ml_dtypes
+        except ImportError:
+            self.skipTest("ml_dtypes is not installed in this test environment")
+
+        class FakeReader:
+            def __enter__(self):
+                return self
+            def __exit__(self, *args):
+                return False
+            def keys(self):
+                return ["model.layers.0.self_attn.q_proj.weight"]
+            def get_tensor(self, key):
+                return np.linspace(-1.0, 1.0, 128, dtype=np.float32).reshape(2, 64).astype(ml_dtypes.bfloat16)
+
+        safe_open_module = types.ModuleType("safetensors")
+        safe_open_module.safe_open = lambda path, framework=None: FakeReader()
+        mlx_module = types.ModuleType("mlx")
+        mlx_module.__path__ = []
+        mlx_core = types.ModuleType("mlx.core")
+
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            source, destination = root / "source", root / "ternary"
+            source.mkdir()
+            (source / "model.safetensors").write_bytes(b"synthetic BF16 safetensors fixture")
+            (source / "config.json").write_text(json.dumps({"model_type": "test"}), encoding="utf-8")
+            with patch.dict(sys.modules, {
+                "safetensors": safe_open_module, "mlx": mlx_module, "mlx.core": mlx_core,
+            }):
+                report = quantize_model_directory(source, destination, group_size=64)
+            self.assertEqual(report["quantized_matrices"], 1)
+            self.assertEqual(report["quantized_parameters"], 128)
+            self.assertTrue(verify_ternary_artifact(destination)["valid"])
+
     def test_verifier_detects_payload_corruption(self):
         class FakeReader:
             def __init__(self, tensors):
