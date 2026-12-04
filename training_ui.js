@@ -246,7 +246,7 @@
     var advanced = el("details", "train-advanced");
     advanced.id = "trainAdvanced";
     var summary = el("summary", "", "Advanced settings");
-    summary.append(el("span", "adv-sub", "Training mode, LoRA layers, validation, checkpoints, reasoning, GPU"));
+    summary.append(el("span", "adv-sub", "CPT, context, validation, checkpoints, reasoning, layers, and compute"));
     var advBody = el("div", "adv-body");
     advanced.append(summary, advBody);
     var safety = el("div", "cpt-safety");
@@ -796,7 +796,9 @@
   var STYLE = `
 #trainBar{display:grid;gap:14px;padding:16px 18px;margin:0 0 14px}
 .bar-fields{display:grid;grid-template-columns:repeat(auto-fit,minmax(170px,1fr));gap:12px;align-items:start}
-#trainDataset{height:88px}
+#trainDataset{height:88px;min-height:88px}
+.bar-fields .field label{line-height:1.45}
+.bar-fields .hint{font-size:11px}
 .bar-fields .field{margin:0;min-width:0}
 .bar-fields .field select,.bar-fields .field input{width:100%;min-width:0}
 .bar-actions{display:flex;gap:8px;justify-content:flex-end;align-items:center;flex-wrap:wrap}

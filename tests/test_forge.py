@@ -785,6 +785,65 @@ class MultiDatasetTests(unittest.TestCase):
         after = {p.name for p in Path(self.server.DATASETS).iterdir()}
         self.assertEqual(before, after)
 
+    def test_parquet_and_jsonl_file_types_combine_for_sft(self):
+        import io
+        import pyarrow as pa
+        import pyarrow.parquet as parquet
+        from fastapi.testclient import TestClient
+
+        client = TestClient(self.server.app)
+        stream = io.BytesIO()
+        parquet.write_table(pa.Table.from_pylist([
+            {"prompt": "What is 2+2?", "completion": "4"},
+            {"prompt": "What is 3+3?", "completion": "6"},
+        ]), stream)
+        parquet_id = self._upload(client, "pairs.parquet", stream.getvalue(), "application/octet-stream")
+        jsonl_id = self._upload(client, "pairs.jsonl",
+            b'{"prompt":"What is 5+5?","completion":"10"}\n')
+        try:
+            listed = client.get("/api/datasets").json()["datasets"]
+            by_id = {item["id"]: item for item in listed}
+            self.assertEqual(by_id[parquet_id]["format"], "completion")
+            self.assertEqual(by_id[parquet_id]["file_format"], "PARQUET")
+            self.assertEqual(by_id[jsonl_id]["format"], "completion")
+            resp = client.post("/api/train", json={
+                "model": "mlx-community/Qwen2.5-1.5B-Instruct-4bit",
+                "dataset_ids": [parquet_id, jsonl_id],
+            })
+            # Schema validation passes; Linux then stops at the Apple-silicon check.
+            self.assertEqual(resp.status_code, 503, resp.text)
+        finally:
+            import shutil
+            for did in (parquet_id, jsonl_id):
+                shutil.rmtree(Path(self.server.DATASETS) / did, ignore_errors=True)
+
+    def test_dataset_delete_endpoint_and_active_run_guard(self):
+        from fastapi.testclient import TestClient
+        client = TestClient(self.server.app)
+        did = self._upload(client, "delete-me.jsonl",
+            b'{"text":"a useful document for continued pretraining"}\n')
+        job_id = "testactive001"
+        try:
+            with self.server.LOCK:
+                self.server.JOBS[job_id] = {
+                    "id": job_id, "kind": "training", "status": "running",
+                    "dataset_id": did, "dataset_ids": [did],
+                }
+            blocked = client.delete("/api/datasets/" + did)
+            self.assertEqual(blocked.status_code, 409)
+            with self.server.LOCK:
+                self.server.JOBS.pop(job_id, None)
+            deleted = client.delete("/api/datasets/" + did)
+            self.assertEqual(deleted.status_code, 200)
+            self.assertEqual(deleted.json()["deleted"], did)
+            self.assertEqual(client.delete("/api/datasets/" + did).status_code, 404)
+        finally:
+            with self.server.LOCK:
+                self.server.JOBS.pop(job_id, None)
+            import shutil
+            shutil.rmtree(Path(self.server.DATASETS) / did, ignore_errors=True)
+
+
 
 class EngineStreamTests(unittest.TestCase):
     """SSE / NDJSON delta parsing used by streaming chat (no network)."""

@@ -1784,7 +1784,7 @@ def write_validated_rows(rows_iter, out_path: Path) -> tuple[int, str, list[str]
                 kind, fields = row_kind, row_fields
             elif row_kind != kind:
                 raise ValueError("Dataset mixes formats: first rows are " + str(kind) + " but a later row is " + str(row_kind) + ". Upload one format per dataset, or train on several datasets together.")
-            out.write(json.dumps(row, ensure_ascii=False) + "\n")
+            out.write(json.dumps(row, ensure_ascii=False, default=str) + "\n")
             count += 1
             row_think = think_stats([row])
             row_vision = vision_stats([row])
@@ -1809,10 +1809,10 @@ def jsonl_dicts(lines) -> Any:
             raise ValueError("Invalid JSON on line " + str(i) + ": " + str(exc)) from exc
 
 
-def csv_dicts(path: Path) -> Any:
-    """Yield row dicts from a CSV file, using its header to pick the format."""
+def csv_dicts(path: Path, delimiter: str = ",") -> Any:
+    """Yield row dicts from a delimited file, using its header to pick the format."""
     with path.open("r", encoding="utf-8-sig", newline="") as handle:
-        reader = csv.DictReader(handle)
+        reader = csv.DictReader(handle, delimiter=delimiter)
         if reader.fieldnames is None:
             raise ValueError("CSV needs prompt/response columns, or a text column.")
         keys = {str(k).lower(): k for k in reader.fieldnames}
@@ -1828,12 +1828,29 @@ def csv_dicts(path: Path) -> Any:
             raise ValueError("CSV needs prompt/response columns, or a text column.")
 
 
+def parquet_dicts(path: Path) -> Any:
+    """Stream Parquet record batches into the same validated row pipeline."""
+    try:
+        import pyarrow.parquet as parquet
+    except ImportError as exc:
+        raise ValueError("Parquet uploads need PyArrow. Install Forge's dataset dependencies and retry.") from exc
+    try:
+        source = parquet.ParquetFile(path)
+        for batch in source.iter_batches(batch_size=1024):
+            for row in batch.to_pylist():
+                yield row
+    except ValueError:
+        raise
+    except Exception as exc:
+        raise ValueError("Could not read this Parquet dataset: " + str(exc)) from exc
+
+
 @app.post("/api/datasets")
 async def upload_dataset(file: UploadFile = File(...)) -> dict[str, Any]:
     filename = Path(file.filename or "dataset.jsonl").name
     ext = Path(filename).suffix.lower()
-    if ext not in {".jsonl", ".json", ".csv", ".txt", ".zip"}:
-        raise HTTPException(415, "Upload JSONL, JSON, CSV, TXT, or a ZIP bundle (train.jsonl + images/).")
+    if ext not in {".jsonl", ".ndjson", ".json", ".csv", ".tsv", ".parquet", ".txt", ".zip"}:
+        raise HTTPException(415, "Upload JSONL/NDJSON, JSON, CSV/TSV, Parquet, TXT, or a ZIP bundle (train.jsonl + images/).")
     # No size limit: the upload streams to a temp file in 1 MB chunks, and
     # JSONL/CSV/ZIP rows stream through validation, so a multi-gigabyte
     # dataset never sits in server memory. The practical limit is free disk
@@ -1890,7 +1907,7 @@ async def upload_dataset(file: UploadFile = File(...)) -> dict[str, Any]:
                                         continue
                                     if ref not in bundled:
                                         raise ValueError("Image not found in the ZIP bundle: " + ref)
-            elif ext == ".jsonl":
+            elif ext in {".jsonl", ".ndjson"}:
                 with tmp_path.open("r", encoding="utf-8-sig") as handle:
                     count, kind, fields, stats, vstats = write_validated_rows(jsonl_dicts(handle), folder / "train.jsonl")
             elif ext == ".txt":
@@ -1909,6 +1926,10 @@ async def upload_dataset(file: UploadFile = File(...)) -> dict[str, Any]:
                 vstats = vision_stats(rows)
             elif ext == ".csv":
                 count, kind, fields, stats, vstats = write_validated_rows(csv_dicts(tmp_path), folder / "train.jsonl")
+            elif ext == ".tsv":
+                count, kind, fields, stats, vstats = write_validated_rows(csv_dicts(tmp_path, delimiter="\t"), folder / "train.jsonl")
+            elif ext == ".parquet":
+                count, kind, fields, stats, vstats = write_validated_rows(parquet_dicts(tmp_path), folder / "train.jsonl")
             else:
                 text = tmp_path.read_text(encoding="utf-8-sig")
                 parsed = json.loads(text)
@@ -1928,7 +1949,10 @@ async def upload_dataset(file: UploadFile = File(...)) -> dict[str, Any]:
         except OSError as exc:
             shutil.rmtree(folder, ignore_errors=True)
             raise HTTPException(507, "Could not store the dataset (disk full?): " + str(exc)) from exc
-        record = {"id": dataset_id, "name": filename, "examples": count, "format": kind, "fields": fields, "bytes": size, "created_at": now(),
+        except Exception as exc:
+            shutil.rmtree(folder, ignore_errors=True)
+            raise HTTPException(422, "Could not parse this dataset: " + str(exc)) from exc
+        record = {"id": dataset_id, "name": filename, "file_format": ext.lstrip(".").upper(), "examples": count, "format": kind, "fields": fields, "bytes": size, "created_at": now(),
                   "think_rows": stats["think_rows"], "think_blocks": stats["think_blocks"],
                   "reasoning_rows": stats["reasoning_rows"], "reasoning_blocks": stats["reasoning_blocks"],
                   "reasoning_answer_rows": stats["reasoning_answer_rows"], "vision_rows": vstats["vision_rows"], "image_refs": vstats["image_refs"]}
@@ -1937,6 +1961,29 @@ async def upload_dataset(file: UploadFile = File(...)) -> dict[str, Any]:
     finally:
         if tmp_path is not None:
             tmp_path.unlink(missing_ok=True)
+
+@app.delete("/api/datasets/{dataset_id}")
+def delete_dataset(dataset_id: str) -> dict[str, str]:
+    """Delete one uploaded dataset unless a live training run still uses it."""
+    dataset_id = safe_id(dataset_id)
+    folder = DATASETS / dataset_id
+    if not folder.is_dir() or not (folder / "dataset.json").is_file():
+        raise HTTPException(404, "Dataset not found.")
+
+    with LOCK:
+        for job in JOBS.values():
+            if job.get("kind") != "training" or job.get("status") not in {"queued", "running", "paused", "canceling"}:
+                continue
+            job_dataset_ids = job.get("dataset_ids") or ([job.get("dataset_id")] if job.get("dataset_id") else [])
+            if dataset_id in job_dataset_ids:
+                raise HTTPException(409, "This dataset is used by an active training run. Cancel or finish that run before deleting it.")
+
+    try:
+        shutil.rmtree(folder)
+    except OSError as exc:
+        raise HTTPException(500, "Could not delete the dataset: " + str(exc)) from exc
+    return {"deleted": dataset_id}
+
 
 @app.post("/api/train")
 def train(body: TrainRequest) -> dict[str, Any]:
