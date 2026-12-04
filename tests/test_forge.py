@@ -87,6 +87,25 @@ class ServerTests(unittest.TestCase):
         self.assertIn('id="exportDestination"',html)
         self.assertIn('destination_path:selectedExportFormat==="huggingface"?null:',html)
         self.assertIn('model.cached?"Already downloaded',html)
+        for field_id in ("exportDisplayName", "exportDescription", "exportAuthor", "exportVersion",
+                         "exportLicense", "exportPipelineTag", "exportLanguages", "exportTags",
+                         "exportWebsite", "exportSystemPrompt", "exportCardNotes"):
+            self.assertIn('id="' + field_id + '"', html)
+        self.assertIn('model_system_prompt:$("exportSystemPrompt").value', html)
+
+    def test_export_request_model_metadata(self):
+        req = self.server.ExportRequest(
+            model="org/base-model",
+            format="huggingface",
+            model_name="Brand New Assistant",
+            model_description="A specialized assistant.",
+            model_author="Foundation",
+            model_system_prompt="You are the assistant.",
+            model_pipeline_tag="text-generation",
+        )
+        self.assertEqual(req.model_name, "Brand New Assistant")
+        self.assertEqual(req.model_system_prompt, "You are the assistant.")
+        self.assertEqual(req.model_pipeline_tag, "text-generation")
 
     def test_chat_rows_validate(self):
         kind, fields = self.server.validate_rows([{"messages": [{"role": "user", "content": "hi"}]}])
