@@ -3327,6 +3327,109 @@ def export_model(body: ExportRequest) -> dict[str, Any]:
             "source_type": body.source_type, "download_started": False}
 
 
+class ExportMetadataUpdate(BaseModel):
+    model_name: str = Field(min_length=1, max_length=120)
+    model_description: str = Field(default="", max_length=3000)
+    model_author: str = Field(default="", max_length=120)
+    model_version: str = Field(default="", max_length=80)
+    model_license: str = Field(default="", max_length=80)
+    model_pipeline_tag: str = Field(default="", max_length=80)
+    model_tags: str = Field(default="", max_length=2000)
+    model_languages: str = Field(default="", max_length=500)
+    model_website: str = Field(default="", max_length=500)
+    model_system_prompt: str = Field(default="", max_length=12000)
+    model_card_notes: str = Field(default="", max_length=12000)
+
+    @field_validator("model_website")
+    @classmethod
+    def validate_metadata_website(cls, value: str) -> str:
+        if value and not value.startswith(("https://", "http://")):
+            raise ValueError("Project URL must begin with https:// or http://.")
+        return value
+
+
+@app.put("/api/exports/{export_id}/metadata")
+def update_export_metadata(export_id: str, body: ExportMetadataUpdate) -> dict[str, Any]:
+    export_id = safe_id(export_id)
+    record_path = EXPORTS / export_id / "export.json"
+    if not record_path.is_file():
+        raise HTTPException(404, "Export record not found.")
+    try:
+        record = json.loads(record_path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError) as exc:
+        raise HTTPException(500, "Could not read the saved export record.") from exc
+    if record.get("kind") != "export" or record.get("status") != "completed":
+        raise HTTPException(409, "Metadata can only be edited after an export has completed.")
+    metadata = {
+        "name": body.model_name,
+        "description": body.model_description,
+        "author": body.model_author,
+        "version": body.model_version,
+        "license": body.model_license,
+        "pipeline_tag": body.model_pipeline_tag,
+        "tags": body.model_tags,
+        "languages": body.model_languages,
+        "website": body.model_website,
+        "system_prompt": body.model_system_prompt,
+        "notes": body.model_card_notes,
+    }
+    export_format = str(record.get("format") or "mlx")
+    try:
+        from model_metadata import apply_export_metadata
+        if export_format == "huggingface":
+            repo_id = str(record.get("repo_id") or "")
+            if not re.fullmatch(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+", repo_id):
+                raise ValueError("Saved Hugging Face repository ID is invalid.")
+            with tempfile.TemporaryDirectory(prefix="forge-metadata-") as temp:
+                temp_dir = Path(temp)
+                (temp_dir / "config.json").write_text("{}", encoding="utf-8")
+                apply_export_metadata(
+                    temp_dir, metadata, source_model=record.get("model"),
+                    repo_id=repo_id, output_format=export_format,
+                    source_type=record.get("source_type") or "base_model",
+                )
+                try:
+                    from huggingface_hub import HfApi
+                    api = HfApi()
+                    api.upload_file(
+                        path_or_fileobj=str(temp_dir / "README.md"),
+                        path_in_repo="README.md", repo_id=repo_id,
+                        repo_type="model", commit_message="Update Forge model card metadata",
+                    )
+                    api.upload_file(
+                        path_or_fileobj=str(temp_dir / "forge_model_metadata.json"),
+                        path_in_repo="forge_model_metadata.json", repo_id=repo_id,
+                        repo_type="model", commit_message="Update Forge model metadata",
+                    )
+                except ImportError as exc:
+                    raise RuntimeError("Hugging Face publishing requires huggingface_hub.") from exc
+            metadata_result = {"destination": "https://huggingface.co/" + repo_id}
+        else:
+            target = Path(str(record.get("output") or "")).expanduser().resolve()
+            if not target.exists():
+                raise FileNotFoundError("The exported model artifact is no longer at its recorded location.")
+            metadata_result = apply_export_metadata(
+                target, metadata, source_model=record.get("model"),
+                output_format=export_format,
+                source_type=record.get("source_type") or "base_model",
+            )
+        record["model_metadata"] = metadata
+        record["metadata_updated_at"] = now()
+        record["metadata_result"] = metadata_result
+        record_path.write_text(json.dumps(record, indent=2), encoding="utf-8")
+        with LOCK:
+            if export_id in JOBS:
+                JOBS[export_id].update({
+                    "model_metadata": metadata,
+                    "metadata_updated_at": record["metadata_updated_at"],
+                    "metadata_result": metadata_result,
+                })
+        return {"id": export_id, "status": "saved", "metadata": metadata,
+                "metadata_result": metadata_result}
+    except (OSError, ValueError, RuntimeError) as exc:
+        raise HTTPException(400, "Could not update export metadata: " + str(exc)) from exc
+
+
 if (ROOT / "assets").is_dir():
     app.mount("/assets", StaticFiles(directory=ROOT / "assets"), name="assets")
 
