@@ -991,6 +991,47 @@ def start_job(job_id: str, command: list[str], env: dict[str, str] | None = None
                         with LOCK:
                             JOBS[job_id]["error"] = "Ternary artifact verification failed: " + str(exc)
                             JOBS[job_id]["logs"].append({"time": now(), "text": JOBS[job_id]["error"]})
+                if code == 0 and completed_job.get("kind") == "export":
+                    export_format = str(completed_job.get("format") or "mlx")
+                    metadata_target = completed_job.get("working_output") if export_format == "huggingface" else completed_job.get("output")
+                    try:
+                        from model_metadata import apply_export_metadata, publish_to_hub
+
+                        if not metadata_target:
+                            raise RuntimeError("Forge could not resolve the completed export for metadata finalization.")
+                        with LOCK:
+                            JOBS[job_id]["progress"] = 94
+                            JOBS[job_id]["current_stage"] = "Applying model identity and export metadata"
+                            JOBS[job_id]["logs"].append({"time": now(), "text": "Writing model card, Forge metadata, and export identity."})
+                        metadata_result = apply_export_metadata(
+                            metadata_target,
+                            completed_job.get("model_metadata") or {},
+                            source_model=completed_job.get("model"),
+                            repo_id=completed_job.get("repo_id"),
+                            output_format=export_format,
+                            source_type=completed_job.get("source_type") or "base_model",
+                        )
+                        with LOCK:
+                            JOBS[job_id]["metadata_result"] = metadata_result
+                            JOBS[job_id]["logs"].append({"time": now(), "text": "Model metadata finalized: " + metadata_result["metadata_path"]})
+                        if export_format == "huggingface":
+                            with LOCK:
+                                JOBS[job_id]["progress"] = 97
+                                JOBS[job_id]["current_stage"] = "Publishing finalized model to Hugging Face"
+                                JOBS[job_id]["logs"].append({"time": now(), "text": "Uploading the finalized model folder and custom model card to Hugging Face."})
+                            hub_url = publish_to_hub(
+                                metadata_target,
+                                str(completed_job.get("repo_id") or ""),
+                                token=launch_env.get("HF_TOKEN"),
+                            )
+                            with LOCK:
+                                JOBS[job_id]["published_url"] = hub_url
+                                JOBS[job_id]["logs"].append({"time": now(), "text": "Published finalized model: " + hub_url})
+                    except Exception as exc:
+                        code = 1
+                        with LOCK:
+                            JOBS[job_id]["error"] = "Model metadata finalization or publishing failed: " + str(exc)
+                            JOBS[job_id]["logs"].append({"time": now(), "text": JOBS[job_id]["error"]})
                 if code == 0 and completed_job.get("kind") == "export" and completed_job.get("format") in {"gguf", "huggingface"}:
                     working_output = completed_job.get("working_output")
                     if working_output:
@@ -1014,7 +1055,7 @@ def start_job(job_id: str, command: list[str], env: dict[str, str] | None = None
                     record_path = (RUNS / job_id / "run.json") if job.get("kind") == "training" else (EVALUATIONS / job_id / "evaluation.json") if job.get("kind") == "evaluation" else (EXPORTS / job_id / "export.json")
                     if record_path.exists():
                         record = json.loads(record_path.read_text(encoding="utf-8"))
-                        for key in ("status", "progress", "step", "loss", "val_loss", "current_stage", "ended_at", "error", "ternary_verification", *_PARAMETER_COUNT_KEYS, *_TRAINED_TOKEN_KEYS, "memory_guard", "memory_profile", "memory_reserve_gb", "memory_limit_gb", "memory_pressure", "memory_guard_enabled", "memory_cap_strategy"):
+                        for key in ("status", "progress", "step", "loss", "val_loss", "current_stage", "ended_at", "error", "ternary_verification", "metadata_result", "published_url", *_PARAMETER_COUNT_KEYS, *_TRAINED_TOKEN_KEYS, "memory_guard", "memory_profile", "memory_reserve_gb", "memory_limit_gb", "memory_pressure", "memory_guard_enabled", "memory_cap_strategy"):
                             if key in job:
                                 record[key] = job[key]
                         record_path.write_text(json.dumps(record, indent=2), encoding="utf-8")
@@ -1360,6 +1401,24 @@ class ExportRequest(BaseModel):
     ternary_threshold_mode: str = "auto"
     ternary_preserve_embeddings: bool = True
     ternary_preserve_vision: bool = True
+    model_name: str | None = Field(default=None, max_length=120)
+    model_description: str | None = Field(default=None, max_length=3000)
+    model_author: str | None = Field(default=None, max_length=120)
+    model_version: str | None = Field(default=None, max_length=80)
+    model_license: str | None = Field(default=None, max_length=80)
+    model_pipeline_tag: str | None = Field(default=None, max_length=80)
+    model_tags: str | None = Field(default=None, max_length=2000)
+    model_languages: str | None = Field(default=None, max_length=500)
+    model_website: str | None = Field(default=None, max_length=500)
+    model_system_prompt: str | None = Field(default=None, max_length=12000)
+    model_card_notes: str | None = Field(default=None, max_length=12000)
+
+    @field_validator("model_website")
+    @classmethod
+    def validate_model_website(cls, value: str | None) -> str | None:
+        if value and not value.startswith(("https://", "http://")):
+            raise ValueError("Project URL must begin with https:// or http://.")
+        return value
 
     @field_validator("source_type")
     @classmethod
@@ -3116,6 +3175,19 @@ def export_model(body: ExportRequest) -> dict[str, Any]:
                 raise HTTPException(400, "Choose a complete cached Hugging Face model, a valid account/model ID, or a local model directory containing config.json.")
 
     name = re.sub(r"[^A-Za-z0-9_.-]+", "-", body.output_name).strip("-.")[:90] or "forge-export"
+    model_metadata = {
+        "name": (body.model_name or body.output_name or name).strip(),
+        "description": body.model_description or "",
+        "author": body.model_author or "",
+        "version": body.model_version or "",
+        "license": body.model_license or "",
+        "pipeline_tag": body.model_pipeline_tag or "",
+        "tags": body.model_tags or "",
+        "languages": body.model_languages or "",
+        "website": body.model_website or "",
+        "system_prompt": body.model_system_prompt or "",
+        "notes": body.model_card_notes or "",
+    }
     export_id = uuid.uuid4().hex[:12]
     env = os.environ.copy()
     if body.format == "huggingface" and body.hf_token:
@@ -3194,8 +3266,7 @@ def export_model(body: ExportRequest) -> dict[str, Any]:
         ]
         if body.format == "gguf":
             command += ["--export-gguf", "--gguf-path", str(destination)]
-        elif body.format == "huggingface":
-            command += ["--upload-repo", body.repo_id]
+        # Hub publishing happens after Forge writes the custom model card and metadata.
 
     export_output = str(destination)
     export_record = {
@@ -3208,6 +3279,7 @@ def export_model(body: ExportRequest) -> dict[str, Any]:
         "destination_path": export_output if body.format != "huggingface" else None,
         "repo_id": repo_destination,
         "working_output": str(working_output) if working_output is not None else None,
+        "model_metadata": model_metadata,
         "ternary_group_size": body.ternary_group_size if body.format == "ternary" else None,
         "ternary_threshold": body.ternary_threshold if body.format == "ternary" else None,
         "ternary_threshold_mode": body.ternary_threshold_mode if body.format == "ternary" else None,
