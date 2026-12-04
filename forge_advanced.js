@@ -275,8 +275,8 @@
     storage.append(btn("Refresh storage",loadStorage));storage.appendChild(report);
     var deleteField=el("div","fa-fields");var select=el("select","fa-select");select.id="faDeleteEvaluation";
     field(deleteField,"Delete completed evaluation",select);
-    var delete=btn("Delete selected evaluation",deleteSelectedEvaluation);delete.classList.add("danger");
-    storage.append(deleteField,delete);
+    var deleteButton=btn("Delete selected evaluation",deleteSelectedEvaluation);deleteButton.classList.add("danger");
+    storage.append(deleteField,deleteButton);
     var quant=card(page,"Quantization analyzer","Forge Ternary artifact quality and storage analysis");
     var quantList=el("div");quantList.id="faQuantReports";quantList.appendChild(el("div","fa-empty","Loading ternary reports…"));
     quant.appendChild(quantList);
