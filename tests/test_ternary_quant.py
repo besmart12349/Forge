@@ -202,7 +202,7 @@ class TernaryArtifactTests(unittest.TestCase):
                 quantize_model_directory(source, destination, group_size=64)
             with (destination / "weights.forgebin").open("ab") as payload:
                 payload.write(b"corrupt")
-            with self.assertRaisesRegex(ValueError, "payload has an overlap or gap|byte count"):
+            with self.assertRaisesRegex(ValueError, "payload has an overlap or gap|byte count|not fully referenced"):
                 verify_ternary_artifact(destination)
 
 
