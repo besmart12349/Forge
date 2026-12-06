@@ -57,8 +57,9 @@ Forge binds to localhost. The browser UI talks to the local Python API; datasets
 - **Test connection** checks a cloud or server endpoint: it lists the models, confirms your model is present, and sends a one-word test reply with timing. Keys are never echoed back.
 - Remote calls retry rate limits and server errors with backoff and report failures with the endpoint and status code.
 - Fuse adapters into standard MLX model folders, export GGUF where the base model type is supported by MLX-LM, or push to a Hugging Face repository.
-- Convert a pretrained Hugging Face model without training: select **Export → Base model · no training**, enter a Hub model ID or choose a cached/local model, then export directly to MLX, GGUF (supported architectures), Hugging Face, or Forge Ternary. Hub models are downloaded automatically and conversion starts when the download completes. Optional 4-bit quantization is available for MLX and Hugging Face outputs.
+- Convert a pretrained Hugging Face model without training: select **Export → Base model · no training**, enter a Hub model ID or choose a cached/local model, then export directly to MLX, GGUF (supported architectures), Hugging Face, Forge Ternary, or **Ternary MLX**. Hub models are downloaded automatically and conversion starts when the download completes. Optional 4-bit quantization is available for MLX and Hugging Face outputs.
 - Create an experimental **Forge Ternary** export from either a pretrained base checkpoint or a locally fused CPT/LoRA model. It packs eligible matrices as 2-bit ternary codes with FP16 group scales and preserves embeddings/output heads by default.
+- Create a **Ternary MLX** export from a pretrained base checkpoint or locally trained MLX adapter. Forge dequantizes the source, ternarizes eligible dense matrices, and writes standard indexed MLX safetensors that stock MLX-LM can load. This is compatibility-first and does not provide 2-bit storage savings.
 
 The first MLX use may download model weights. Hugging Face upload requires a write token. GGUF export is limited by MLX-LM support for the base model architecture. Forge Ternary is a custom storage artifact, not a standard MLX-LM or Transformers checkpoint; direct ternary inference is not available yet. Keep the original checkpoint and benchmark the compressed artifact before relying on it. Native Metal GPU utilization is not exposed by MLX to this app, so Forge shows measured host/process CPU and memory and clearly labels GPU utilization as unavailable.
 
@@ -109,9 +110,20 @@ The exporter reads safetensors one tensor at a time and appends results to a sin
 
 The per-group auto-calibration objective is local weight reconstruction error, **not end-to-end language-model quality**. Lower weight MSE does not guarantee better perplexity or benchmark scores. Preserve the original model and compare model outputs and task benchmarks before selecting a quantization configuration.
 
-**Compatibility limitation:** Forge Ternary v2 is a Forge-specific storage artifact, not a standard MLX-LM or Transformers checkpoint. Stock runtimes cannot load it for inference yet; a native ternary kernel/loader is still required. The benchmark runner cannot score the artifact directly until that runtime exists. Keep the fused source checkpoint.
+**Compatibility limitation:** Forge Ternary v2 is a Forge-specific packed storage artifact, not a standard MLX-LM or Transformers checkpoint. Stock runtimes cannot load it for inference yet; a native ternary kernel/loader is still required. The benchmark runner cannot score that packed artifact directly until the runtime exists.
 
-This is post-training quantization (PTQ), not ternary-aware CPT or quantization-aware training (QAT). It does not update model weights or train the model to compensate for ternary error.
+### Ternary MLX (stock MLX-LM compatible)
+
+Choose **Ternary MLX** on the Export page when you want a regular MLX model folder whose eligible matrix values have been ternarized and which can be loaded by the normal MLX-LM runtime. It works with a pretrained base model or a locally trained MLX adapter:
+
+- For a base model, Forge converts the source checkpoint to MLX with dequantization enabled.
+- For an adapter, Forge fuses it into the base model and dequantizes the result.
+- Eligible dense 2D floating-point weight matrices are ternarized group-by-group. Embeddings/output heads and vision/image matrices are preserved by default; norms, biases, and non-matrix tensors are always preserved.
+- Weights are written as ordinary indexed safetensors shards with MLX metadata, and Forge verifies the index and checks that every reported ternary group contains only `{-scale, 0, +scale}` values.
+
+**Storage trade-off:** Ternary MLX writes the reconstructed values in the source floating-point dtype. It is intended for MLX interoperability, not packed 2-bit compression, so model files will not shrink to one quarter of their original size. Use **Ternary Quantization** when you want the compact Forge-only archive, or **Ternary MLX** when standard MLX-LM loading is the priority.
+
+Both modes use post-training quantization (PTQ), not ternary-aware CPT or quantization-aware training (QAT). Their per-group auto-calibration minimizes local weight reconstruction error, not end-to-end model quality. Preserve the original checkpoint and compare perplexity, task benchmarks, and actual model outputs before selecting a configuration.
 ## Continued pretraining (CPT) on this Mac
 
 CPT teaches a base model a new domain, vocabulary, or code style from raw text, before any instruction tuning. In Forge, choose **CPT · continued pretraining** on the Train page:
