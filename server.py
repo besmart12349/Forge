@@ -2663,9 +2663,40 @@ def _evaluation_record(eval_id: str) -> dict[str, Any]:
     return json.loads(path.read_text(encoding="utf-8"))
 
 
-def _evaluation_predictions(eval_id: str) -> list[dict[str, Any]]:
-    path = EVALUATIONS / safe_id(eval_id) / "predictions.jsonl"
-    if not path.exists():
+def _suite_benchmark_ids(record: dict[str, Any]) -> list[str]:
+    raw = record.get("benchmarks")
+    if not isinstance(raw, list):
+        raw = (record.get("results") or {}).get("benchmarks", [])
+    return [
+        str(item.get("benchmark")) if isinstance(item, dict) else str(item)
+        for item in raw
+        if (item.get("benchmark") if isinstance(item, dict) else item)
+    ]
+
+
+def _evaluation_predictions(eval_id: str, benchmark: str | None = None) -> list[dict[str, Any]]:
+    record = _evaluation_record(eval_id)
+    folder = EVALUATIONS / safe_id(eval_id)
+    if record.get("benchmark") == "suite":
+        if not benchmark:
+            raise HTTPException(400, "Choose a benchmark from the suite to compare.")
+        if benchmark not in _suite_benchmark_ids(record):
+            raise HTTPException(400, "The requested benchmark is not part of this suite.")
+        path = folder / "predictions" / (safe_id(benchmark) + ".jsonl")
+    else:
+        if benchmark and benchmark != record.get("benchmark"):
+            raise HTTPException(400, "The requested benchmark does not match this evaluation.")
+        result = record.get("results") if isinstance(record.get("results"), dict) else {}
+        filename = record.get("predictions_file") or result.get("predictions_file") or "predictions.jsonl"
+        relative = Path(str(filename))
+        if relative.is_absolute() or ".." in relative.parts:
+            raise HTTPException(400, "Invalid predictions file path in evaluation record.")
+        candidates = []
+        if record.get("benchmark") in {"humaneval", "mbpp", "bigcodebench"}:
+            candidates.append(folder / "predictions" / (str(record.get("benchmark")) + ".jsonl"))
+        candidates.append(folder / relative)
+        path = next((candidate for candidate in candidates if candidate.is_file()), candidates[0])
+    if not path.is_file():
         raise HTTPException(404, "No item-level predictions were saved for evaluation " + eval_id + ". Run it again with this version of Forge.")
     rows = []
     for line in path.read_text(encoding="utf-8").splitlines():
@@ -2676,32 +2707,83 @@ def _evaluation_predictions(eval_id: str) -> list[dict[str, Any]]:
 
 @app.get("/api/evaluations/compare")
 def compare_evaluations(a: str, b: str) -> dict[str, Any]:
-    """Paired item-by-item comparison of two saved evaluations of the same benchmark.
-
-    Use it to answer "did fine-tuning help?": evaluate the base model and the
-    adapter on the same benchmark, then compare. Items are matched by index,
-    and McNemar's exact test says whether the difference is larger than noise.
-    """
+    """Paired comparison of saved evaluations using the same sampled items."""
     first, second = _evaluation_record(a), _evaluation_record(b)
-    if first.get("benchmark") == "suite" or second.get("benchmark") == "suite":
-        raise HTTPException(400, "Paired comparison is available for individual benchmark runs. Compare each benchmark separately.")
-    if first.get("benchmark") != second.get("benchmark"):
-        raise HTTPException(400, "Compare two evaluations of the same benchmark.")
+    first_suite = first.get("benchmark") == "suite"
+    second_suite = second.get("benchmark") == "suite"
+    if first_suite != second_suite:
+        raise HTTPException(400, "Compare two individual evaluations or two benchmark suites.")
     if first.get("max_samples") != second.get("max_samples"):
         raise HTTPException(400, "Compare evaluations run with the same sample count, so they score the same items.")
+
+    def summary(record: dict[str, Any]) -> dict[str, Any]:
+        return {
+            "id": record.get("id"), "model": record.get("model"), "runtime": record.get("runtime"),
+            "adapter_path": record.get("adapter_path"),
+        }
+
+    if first_suite:
+        first_ids = _suite_benchmark_ids(first)
+        second_ids = _suite_benchmark_ids(second)
+        if not first_ids or set(first_ids) != set(second_ids):
+            raise HTTPException(400, "Suite comparisons require the same selected benchmarks in both runs.")
+        first_results = {
+            item.get("benchmark"): item for item in first.get("benchmarks", [])
+            if isinstance(item, dict) and item.get("benchmark")
+        }
+        second_results = {
+            item.get("benchmark"): item for item in second.get("benchmarks", [])
+            if isinstance(item, dict) and item.get("benchmark")
+        }
+        comparisons = []
+        for benchmark in first_ids:
+            result_a = first_results.get(benchmark, {})
+            result_b = second_results.get(benchmark, {})
+            row = {
+                "benchmark": benchmark,
+                "name": result_a.get("name") or result_b.get("name") or benchmark,
+                "a_score": result_a.get("score"),
+                "b_score": result_b.get("score"),
+            }
+            if result_a.get("status") == "failed" or result_b.get("status") == "failed":
+                row.update({"status": "unavailable", "reason": "This benchmark failed in one of the runs."})
+            else:
+                try:
+                    stats = compare_predictions(
+                        _evaluation_predictions(a, benchmark),
+                        _evaluation_predictions(b, benchmark),
+                    )
+                    row.update({"status": "compared", "comparison": stats})
+                except (HTTPException, ValueError) as exc:
+                    row.update({
+                        "status": "unavailable",
+                        "reason": exc.detail if isinstance(exc, HTTPException) else str(exc),
+                    })
+            comparisons.append(row)
+        return {
+            "benchmark": "suite", "a": summary(first), "b": summary(second),
+            "comparisons": comparisons,
+        }
+
+    if first.get("benchmark") != second.get("benchmark"):
+        raise HTTPException(400, "Compare two evaluations of the same benchmark.")
     try:
         stats = compare_predictions(_evaluation_predictions(a), _evaluation_predictions(b))
     except ValueError as exc:
         raise HTTPException(400, str(exc)) from exc
 
-    def summary(record: dict[str, Any]) -> dict[str, Any]:
-        return {"id": record.get("id"), "model": record.get("model"), "runtime": record.get("runtime"),
-                "adapter_path": record.get("adapter_path"), "score": record.get("score"),
-                "ci95_low": record.get("ci95_low"), "ci95_high": record.get("ci95_high"),
-                "correct": record.get("correct"), "total": record.get("total")}
+    def individual_summary(record: dict[str, Any]) -> dict[str, Any]:
+        return {
+            **summary(record), "score": record.get("score"),
+            "ci95_low": record.get("ci95_low"), "ci95_high": record.get("ci95_high"),
+            "correct": record.get("correct"), "total": record.get("total"),
+        }
 
-    return {"benchmark": first.get("benchmark"), "a": summary(first), "b": summary(second), "comparison": stats}
-
+    return {
+        "benchmark": first.get("benchmark"),
+        "a": individual_summary(first), "b": individual_summary(second),
+        "comparison": stats,
+    }
 
 @app.get("/api/metrics")
 def metrics(job_id: str | None = None) -> dict[str, Any]:
