@@ -69,9 +69,10 @@ def verify_ternary_mlx_directory(model_dir: str | Path) -> dict[str, Any]:
     except Exception as exc:
         raise RuntimeError("Verifying a Ternary MLX export requires safetensors.") from exc
 
-    files = sorted(set(weight_map.values()))
-    if any(not isinstance(name, str) or Path(name).name != name or not name.endswith(".safetensors") for name in files):
+    shard_values = list(weight_map.values())
+    if any(not isinstance(name, str) or Path(name).name != name or not name.endswith(".safetensors") for name in shard_values):
         raise ValueError("The MLX index contains an invalid shard filename.")
+    files = sorted(set(shard_values))
 
     seen: set[str] = set()
     for filename in files:
@@ -204,7 +205,6 @@ def export_ternary_mlx_directory(
     try:
         _copy_non_weight_files(source, stage)
         for shard_index, shard in enumerate(shards, 1):
-            original_weight_bytes += shard.stat().st_size
             log("Ternary MLX: reading source shard " + str(shard_index) + "/" + str(len(shards)) + " (" + shard.name + ").")
             with safe_open(str(shard), framework="np") as reader:
                 keys = list(reader.keys())
@@ -214,6 +214,7 @@ def export_ternary_mlx_directory(
                         raise ValueError("Packed MLX tensors remain in the source. Re-export with MLX dequantization enabled.")
                 for key in keys:
                     value = np.asarray(reader.get_tensor(key))
+                    original_weight_bytes += int(value.nbytes)
                     if should_quantize_weight(key, value, preserve_embeddings, preserve_vision):
                         quant_input = value.astype(np.float32, copy=False)
                         packed, scales, _padding, stats = quantize_weight(
@@ -312,7 +313,11 @@ def export_ternary_mlx_directory(
         if destination.exists():
             destination.rmdir()
         os.replace(stage, destination)
-        verification = verify_ternary_mlx_directory(destination)
+        try:
+            verification = verify_ternary_mlx_directory(destination)
+        except Exception:
+            shutil.rmtree(destination, ignore_errors=True)
+            raise
         report["verification"] = verification
         (destination / "forge_ternary_mlx.json").write_text(json.dumps(report, indent=2), encoding="utf-8")
         log(
