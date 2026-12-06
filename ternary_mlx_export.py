@@ -28,7 +28,9 @@ def main(argv: list[str] | None = None) -> int:
     args = parse_args(argv)
     working = Path(args.working_path).expanduser().resolve()
     destination = Path(args.save_path).expanduser().resolve()
-    if working == destination or working.exists() or destination.exists() and any(destination.iterdir()):
+    if working == destination or working.exists() or (
+        destination.exists() and (not destination.is_dir() or any(destination.iterdir()))
+    ):
         raise ValueError("Choose unused, separate temporary and output directories.")
     working.parent.mkdir(parents=True, exist_ok=True)
     print("FORGE_PROGRESS 5 Fusing the trained adapter and dequantizing MLX weights.", flush=True)
