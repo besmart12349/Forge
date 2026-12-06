@@ -3242,7 +3242,7 @@ def export_model(body: ExportRequest) -> dict[str, Any]:
             command += ["--working-path", str(working_output)]
         command.append("--quantize-mlx" if body.mlx_quantize else "--no-quantize-mlx")
         command.append("--preserve-embeddings" if body.ternary_preserve_embeddings else "--no-preserve-embeddings")
-        command.append("--preserve-vision" if body.ternary_preserve_vision else "--quantize-vision")
+        command.append("--preserve-vision" if body.ternary_preserve_vision else "--no-preserve-vision")
         if body.repo_id:
             command += ["--repo-id", body.repo_id]
     elif body.format == "ternary":
