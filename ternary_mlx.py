@@ -1,9 +1,4 @@
-"""Write ternary-valued weights as a standard, stock-MLX-compatible checkpoint.
-
-The ternary values are reconstructed into the source floating-point dtype and
-saved in ordinary safetensors shards. This is an interoperability export, not
-a packed 2-bit format: storage size is therefore similar to the source dtype.
-"""
+"""Ternary-valued checkpoints in the standard, stock-MLX-compatible format."""
 from __future__ import annotations
 
 import json
@@ -35,18 +30,22 @@ def _copy_non_weight_files(source: Path, destination: Path) -> None:
             shutil.copy2(root_path / filename, target_dir / filename)
 
 
-def _is_bfloat16(dtype: Any) -> bool:
-    return "bfloat16" in str(dtype).lower()
+def _load_mlx_core():
+    try:
+        import mlx.core as mx
+    except Exception as exc:
+        raise RuntimeError("Ternary MLX export requires Apple's MLX runtime on Apple silicon.") from exc
+    return mx
 
 
 def verify_ternary_mlx_directory(model_dir: str | Path) -> dict[str, Any]:
-    """Verify standard MLX shard/index structure and exact ternary group values."""
+    """Verify indexed MLX Safetensors shards and ternary groups using native MLX I/O."""
     root = Path(model_dir).expanduser().resolve()
     config_path = root / "config.json"
     index_path = root / "model.safetensors.index.json"
     report_path = root / "forge_ternary_mlx.json"
     if not root.is_dir() or not config_path.is_file() or not index_path.is_file() or not report_path.is_file():
-        raise ValueError("Ternary MLX export is missing config.json, its safetensors index, or its report.")
+        raise ValueError("Ternary MLX export is missing config.json, its Safetensors index, or its report.")
 
     try:
         config = json.loads(config_path.read_text(encoding="utf-8"))
@@ -62,54 +61,60 @@ def verify_ternary_mlx_directory(model_dir: str | Path) -> dict[str, Any]:
 
     weight_map = index.get("weight_map")
     if not isinstance(weight_map, dict) or not weight_map:
-        raise ValueError("The MLX safetensors index has no weight map.")
-
-    try:
-        # safetensors.numpy maps BF16 through ml_dtypes; register the dtype
-        # before its NumPy backend is imported by a reader or writer.
-        import importlib
-        importlib.import_module("ml_dtypes")
-        from safetensors import safe_open
-    except Exception as exc:
-        raise RuntimeError("Verifying a Ternary MLX export requires safetensors and ml-dtypes for BF16 support.") from exc
-
+        raise ValueError("The MLX Safetensors index has no weight map.")
     shard_values = list(weight_map.values())
     if any(not isinstance(name, str) or Path(name).name != name or not name.endswith(".safetensors") for name in shard_values):
         raise ValueError("The MLX index contains an invalid shard filename.")
     files = sorted(set(shard_values))
-
-    seen: set[str] = set()
     for filename in files:
-        path = root / filename
-        if not path.is_file():
+        if not (root / filename).is_file():
             raise ValueError("The MLX index references a missing shard: " + filename)
-        with safe_open(str(path), framework="np") as reader:
-            shard_keys = set(reader.keys())
-            expected_keys = {key for key, shard in weight_map.items() if shard == filename}
-            if shard_keys != expected_keys:
-                raise ValueError("The MLX shard contents do not match the index: " + filename)
-            seen.update(shard_keys)
-
-    if seen != set(weight_map):
-        raise ValueError("The MLX weight index contains missing or duplicate tensor entries.")
 
     quantized_tensors = report.get("quantized_tensors")
     group_size = report.get("group_size")
-    if not isinstance(quantized_tensors, list) or not quantized_tensors or not isinstance(group_size, int) or group_size < 1:
-        raise ValueError("The export report is missing its ternary tensor list or group size.")
+    if (
+        not isinstance(quantized_tensors, list)
+        or not quantized_tensors
+        or any(not isinstance(name, str) for name in quantized_tensors)
+        or len(set(quantized_tensors)) != len(quantized_tensors)
+        or not isinstance(group_size, int)
+        or group_size < 1
+    ):
+        raise ValueError("The export report is missing a valid ternary tensor list or group size.")
 
-    # Check that every saved quantized group contains only {-scale, 0, +scale}.
+    quantized_by_shard: dict[str, list[str]] = {filename: [] for filename in files}
     for tensor_name in quantized_tensors:
         filename = weight_map.get(tensor_name)
-        if filename is None:
-            raise ValueError("The report references a missing ternary tensor: " + str(tensor_name))
-        with safe_open(str(root / filename), framework="np") as reader:
-            values = np.asarray(reader.get_tensor(tensor_name), dtype=np.float32).reshape(-1)
-        for start in range(0, values.size, group_size):
-            group = values[start:start + group_size]
-            nonzero = group[np.nonzero(group)]
-            if nonzero.size and not np.allclose(np.abs(nonzero), abs(float(nonzero[0])), rtol=1e-2, atol=1e-7):
-                raise ValueError("A saved tensor is not ternary within group: " + tensor_name)
+        if filename not in quantized_by_shard:
+            raise ValueError("The report references a missing ternary tensor: " + tensor_name)
+        quantized_by_shard[filename].append(tensor_name)
+
+    mx = _load_mlx_core()
+    seen: set[str] = set()
+    for filename in files:
+        shard_weights = mx.load(str(root / filename))
+        if not isinstance(shard_weights, dict):
+            raise ValueError("MLX did not load a tensor dictionary from shard: " + filename)
+        shard_keys = set(shard_weights)
+        expected_keys = {key for key, shard in weight_map.items() if shard == filename}
+        if shard_keys != expected_keys:
+            raise ValueError("The MLX shard contents do not match the index: " + filename)
+        seen.update(shard_keys)
+
+        for tensor_name in quantized_by_shard[filename]:
+            values = np.asarray(shard_weights[tensor_name].astype(mx.float32)).reshape(-1)
+            if not np.isfinite(values).all():
+                raise ValueError("A saved ternary tensor contains NaN or infinity: " + tensor_name)
+            for start in range(0, values.size, group_size):
+                group = values[start:start + group_size]
+                nonzero = group[np.nonzero(group)]
+                if nonzero.size and not np.allclose(
+                    np.abs(nonzero), abs(float(nonzero[0])), rtol=1e-2, atol=1e-7
+                ):
+                    raise ValueError("A saved tensor is not ternary within group: " + tensor_name)
+
+    if seen != set(weight_map):
+        raise ValueError("The MLX weight index contains missing or duplicate tensor entries.")
 
     quantized_parameters = int(report.get("quantized_parameters", 0))
     quantized_matrices = int(report.get("quantized_matrices", 0))
@@ -137,20 +142,7 @@ def export_ternary_mlx_directory(
     shard_bytes: int = DEFAULT_SHARD_BYTES,
     log=print,
 ) -> dict[str, Any]:
-    """Ternarize eligible dense MLX matrices and write ordinary MLX safetensors.
-
-    Source model must already be dequantized. Weights are processed one tensor
-    at a time and output is sharded to bound peak host-memory use.
-    """
-    try:
-        # safetensors.numpy maps BF16 through ml_dtypes; register the dtype
-        # before importing its NumPy backend during shard writes.
-        import importlib
-        importlib.import_module("ml_dtypes")
-        from safetensors import safe_open
-    except Exception as exc:
-        raise RuntimeError("Ternary MLX export requires safetensors and ml-dtypes for BF16 support.") from exc
-
+    """Ternarize dense MLX matrices and write ordinary MLX Safetensors shards."""
     source = Path(source_dir).expanduser().resolve()
     destination = Path(output_dir).expanduser().resolve()
     if not source.is_dir():
@@ -180,15 +172,17 @@ def export_ternary_mlx_directory(
 
     shards = sorted(source.rglob("*.safetensors"))
     if not shards:
-        raise ValueError("No MLX safetensors weight files were found.")
+        raise ValueError("No MLX Safetensors weight files were found.")
 
+    mx = _load_mlx_core()
     destination.parent.mkdir(parents=True, exist_ok=True)
     if destination.exists() and (not destination.is_dir() or any(destination.iterdir())):
         raise FileExistsError("The Ternary MLX destination already exists and is not empty.")
     stage = Path(tempfile.mkdtemp(prefix=destination.name + ".ternary-mlx-tmp-", dir=destination.parent))
     temp_shards: list[Path] = []
+    temp_shard_keys: list[list[str]] = []
     weight_map: dict[str, str] = {}
-    buffer: dict[str, np.ndarray] = {}
+    buffer: dict[str, Any] = {}
     buffer_bytes = 0
     total_parameters = 0
     quantized_parameters = 0
@@ -202,10 +196,10 @@ def export_ternary_mlx_directory(
         nonlocal buffer, buffer_bytes
         if not buffer:
             return
-        from safetensors.numpy import save_file
         shard_path = stage / ("forge-weights-" + str(len(temp_shards) + 1).zfill(5) + ".safetensors")
-        save_file(buffer, str(shard_path), metadata={"format": "mlx"})
+        mx.save_safetensors(str(shard_path), buffer, metadata={"format": "mlx"})
         temp_shards.append(shard_path)
+        temp_shard_keys.append(list(buffer))
         buffer = {}
         buffer_bytes = 0
 
@@ -213,52 +207,53 @@ def export_ternary_mlx_directory(
         _copy_non_weight_files(source, stage)
         for shard_index, shard in enumerate(shards, 1):
             log("Ternary MLX: reading source shard " + str(shard_index) + "/" + str(len(shards)) + " (" + shard.name + ").")
-            with safe_open(str(shard), framework="np") as reader:
-                keys = list(reader.keys())
-                key_set = set(keys)
-                for key in keys:
-                    if key.endswith(".scales") and key[:-len(".scales")] + ".weight" in key_set:
-                        raise ValueError("Packed MLX tensors remain in the source. Re-export with MLX dequantization enabled.")
-                for key in keys:
-                    value = np.asarray(reader.get_tensor(key))
-                    original_weight_bytes += int(value.nbytes)
-                    if should_quantize_weight(key, value, preserve_embeddings, preserve_vision):
-                        quant_input = value.astype(np.float32, copy=False)
-                        packed, scales, _padding, stats = quantize_weight(
-                            quant_input,
-                            group_size=group_size,
-                            threshold_factor=threshold_factor,
-                            threshold_mode=threshold_mode,
-                            return_stats=True,
-                        )
-                        decoded = dequantize_weight(packed, scales, tuple(int(d) for d in value.shape), group_size)
-                        # Keep the original checkpoint dtype so MLX can load the
-                        # normal tensors without any custom layer or runtime.
-                        if _is_bfloat16(value.dtype):
-                            ternary_value = decoded.astype(value.dtype)
-                        elif value.dtype.kind == "f":
-                            ternary_value = decoded.astype(value.dtype, copy=False)
-                        else:
-                            ternary_value = decoded.astype(np.float16)
-                        quantized_tensors.append(key)
-                        quantized_parameters += int(value.size)
-                        quantized_matrices += 1
-                        quality["squared_error"] += float(stats["mse"]) * int(value.size)
-                        quality["original_sq"] += float(stats["original_l2"]) ** 2
-                        quality["reconstructed_sq"] += float(stats["reconstructed_l2"]) ** 2
-                        quality["dot"] += float(stats["dot_product"])
-                        del quant_input, packed, scales, decoded
-                    else:
-                        ternary_value = value
+            source_weights = mx.load(str(shard))
+            if not isinstance(source_weights, dict) or not source_weights:
+                raise ValueError("MLX could not load the source Safetensors shard: " + shard.name)
+            keys = list(source_weights)
+            key_set = set(keys)
+            for key in keys:
+                if key.endswith(".scales") and key[:-len(".scales")] + ".weight" in key_set:
+                    raise ValueError("Packed MLX tensors remain in the source. Re-export with MLX dequantization enabled.")
 
-                    tensor_bytes = int(ternary_value.nbytes)
-                    if buffer and buffer_bytes + tensor_bytes > shard_bytes:
-                        flush_shard()
-                    buffer[key] = np.ascontiguousarray(ternary_value)
-                    buffer_bytes += tensor_bytes
-                    total_parameters += int(value.size)
-                    output_weight_bytes += tensor_bytes
-                    del value, ternary_value
+            for key in keys:
+                value = source_weights.pop(key)
+                tensor_shape = tuple(int(dim) for dim in value.shape)
+                original_weight_bytes += int(value.nbytes)
+
+                if should_quantize_weight(key, value, preserve_embeddings, preserve_vision):
+                    quant_input = np.asarray(value.astype(mx.float32))
+                    packed, scales, _padding, stats = quantize_weight(
+                        quant_input,
+                        group_size=group_size,
+                        threshold_factor=threshold_factor,
+                        threshold_mode=threshold_mode,
+                        return_stats=True,
+                    )
+                    decoded = dequantize_weight(packed, scales, tensor_shape, group_size)
+                    ternary_value = mx.array(decoded).astype(value.dtype)
+
+                    quantized_tensors.append(key)
+                    quantized_parameters += int(value.size)
+                    quantized_matrices += 1
+                    quality["squared_error"] += float(stats["mse"]) * int(value.size)
+                    quality["original_sq"] += float(stats["original_l2"]) ** 2
+                    quality["reconstructed_sq"] += float(stats["reconstructed_l2"]) ** 2
+                    quality["dot"] += float(stats["dot_product"])
+                    del quant_input, packed, scales, decoded
+                else:
+                    ternary_value = value
+
+                tensor_bytes = int(ternary_value.nbytes)
+                if buffer and buffer_bytes + tensor_bytes > shard_bytes:
+                    flush_shard()
+                buffer[key] = ternary_value
+                buffer_bytes += tensor_bytes
+                total_parameters += int(value.size)
+                output_weight_bytes += tensor_bytes
+                del value, ternary_value
+
+            del source_weights
             log("Ternary MLX: processed " + str(shard_index) + "/" + str(len(shards)) + " source shards.")
 
         flush_shard()
@@ -275,30 +270,27 @@ def export_ternary_mlx_directory(
             temp_path.rename(stage / final_name)
             final_names.append(final_name)
 
-        for temp_path, final_name in zip(temp_shards, final_names):
-            # Map each key to its final ordinary safetensors shard.
-            # The temporary mapping is recovered by reading the saved shard.
-            with safe_open(str(stage / final_name), framework="np") as reader:
-                for key in reader.keys():
-                    weight_map[key] = final_name
+        for final_name, tensor_names in zip(final_names, temp_shard_keys):
+            for key in tensor_names:
+                weight_map[key] = final_name
 
         output_config = dict(config)
         output_config.pop("quantization", None)
         output_config.pop("quantization_config", None)
         output_config.pop("forge_ternary", None)
         (stage / "config.json").write_text(json.dumps(output_config, indent=2), encoding="utf-8")
-
         (stage / "model.safetensors.index.json").write_text(
             json.dumps({"metadata": {"total_size": output_weight_bytes}, "weight_map": weight_map}, indent=2),
             encoding="utf-8",
         )
+
         original_norm = math.sqrt(max(0.0, quality["original_sq"]))
         reconstructed_norm = math.sqrt(max(0.0, quality["reconstructed_sq"]))
         cosine = quality["dot"] / (original_norm * reconstructed_norm) if original_norm and reconstructed_norm else 1.0
         report = {
             "format": FORMAT_NAME,
             "compatibility": "stock-mlx-lm",
-            "storage": "ordinary safetensors shards; ternary values stored in the source floating-point dtype",
+            "storage": "ordinary MLX Safetensors shards; ternary values stored in the source MLX dtype",
             "packed_2bit_storage": False,
             "group_size": group_size,
             "threshold_mode": threshold_mode,
