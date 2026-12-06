@@ -101,6 +101,42 @@ class TernaryMlxExportTests(unittest.TestCase):
             self.assertTrue(np.isfinite(quantized).all())
             self.assertEqual(weights["model.embed_tokens.weight"].dtype, np.dtype(np.float32))
 
+    def test_real_bfloat16_safetensors_export_and_verification(self):
+        try:
+            import ml_dtypes
+            from safetensors import safe_open
+            from safetensors.numpy import save_file
+        except ImportError as exc:
+            self.skipTest("safetensors and ml-dtypes are required for the BF16 reader test: " + str(exc))
+
+        weights = {
+            "model.layers.0.self_attn.q_proj.weight": np.linspace(
+                -1.0, 1.0, 128, dtype=np.float32
+            ).reshape(2, 64).astype(ml_dtypes.bfloat16),
+            "model.norm.weight": np.ones(4, dtype=np.float32),
+        }
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            source = root / "source"
+            destination = root / "ternary-mlx"
+            source.mkdir()
+            save_file(weights, str(source / "model.safetensors"), metadata={"format": "mlx"})
+            (source / "config.json").write_text(
+                json.dumps({"model_type": "test", "torch_dtype": "bfloat16"}),
+                encoding="utf-8",
+            )
+
+            report = export_ternary_mlx_directory(source, destination, group_size=64)
+            verification = verify_ternary_mlx_directory(destination)
+            self.assertTrue(verification["valid"])
+            self.assertEqual(report["quantized_parameters"], 128)
+
+            output_shard = destination / "model.safetensors"
+            with safe_open(str(output_shard), framework="np") as reader:
+                exported = reader.get_tensor("model.layers.0.self_attn.q_proj.weight")
+            self.assertIn("bfloat16", str(exported.dtype))
+            self.assertEqual(exported.shape, (2, 64))
+
     def test_rejects_source_that_still_declares_mlx_quantization(self):
         safetensors_module = types.ModuleType("safetensors")
         safetensors_module.__path__ = []
