@@ -65,9 +65,13 @@ def verify_ternary_mlx_directory(model_dir: str | Path) -> dict[str, Any]:
         raise ValueError("The MLX safetensors index has no weight map.")
 
     try:
+        # safetensors.numpy maps BF16 through ml_dtypes; register the dtype
+        # before its NumPy backend is imported by a reader or writer.
+        import importlib
+        importlib.import_module("ml_dtypes")
         from safetensors import safe_open
     except Exception as exc:
-        raise RuntimeError("Verifying a Ternary MLX export requires safetensors.") from exc
+        raise RuntimeError("Verifying a Ternary MLX export requires safetensors and ml-dtypes for BF16 support.") from exc
 
     shard_values = list(weight_map.values())
     if any(not isinstance(name, str) or Path(name).name != name or not name.endswith(".safetensors") for name in shard_values):
@@ -139,9 +143,13 @@ def export_ternary_mlx_directory(
     at a time and output is sharded to bound peak host-memory use.
     """
     try:
+        # safetensors.numpy maps BF16 through ml_dtypes; register the dtype
+        # before importing its NumPy backend during shard writes.
+        import importlib
+        importlib.import_module("ml_dtypes")
         from safetensors import safe_open
     except Exception as exc:
-        raise RuntimeError("Ternary MLX export requires safetensors in Forge's Python environment.") from exc
+        raise RuntimeError("Ternary MLX export requires safetensors and ml-dtypes for BF16 support.") from exc
 
     source = Path(source_dir).expanduser().resolve()
     destination = Path(output_dir).expanduser().resolve()
