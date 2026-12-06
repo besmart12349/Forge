@@ -140,7 +140,6 @@ def export_ternary_mlx_directory(
     """
     try:
         from safetensors import safe_open
-        from safetensors.numpy import save_file
     except Exception as exc:
         raise RuntimeError("Ternary MLX export requires safetensors in Forge's Python environment.") from exc
 
