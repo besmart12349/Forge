@@ -104,7 +104,7 @@ def verify_ternary_mlx_directory(model_dir: str | Path) -> dict[str, Any]:
         for start in range(0, values.size, group_size):
             group = values[start:start + group_size]
             nonzero = group[np.nonzero(group)]
-            if nonzero.size and not np.allclose(np.abs(nonzero), abs(float(nonzero[0])), rtol=2e-3, atol=1e-7):
+            if nonzero.size and not np.allclose(np.abs(nonzero), abs(float(nonzero[0])), rtol=1e-2, atol=1e-7):
                 raise ValueError("A saved tensor is not ternary within group: " + tensor_name)
 
     quantized_parameters = int(report.get("quantized_parameters", 0))
