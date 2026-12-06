@@ -194,6 +194,7 @@ def export_ternary_mlx_directory(
         nonlocal buffer, buffer_bytes
         if not buffer:
             return
+        from safetensors.numpy import save_file
         shard_path = stage / ("forge-weights-" + str(len(temp_shards) + 1).zfill(5) + ".safetensors")
         save_file(buffer, str(shard_path), metadata={"format": "mlx"})
         temp_shards.append(shard_path)
