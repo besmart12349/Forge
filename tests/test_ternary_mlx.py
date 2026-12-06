@@ -11,6 +11,7 @@ from unittest.mock import patch
 import numpy as np
 
 from ternary_mlx import export_ternary_mlx_directory, verify_ternary_mlx_directory
+from ternary_mlx_export import parse_args as parse_adapter_export_args
 
 
 class FakeReader:
@@ -31,6 +32,11 @@ class FakeReader:
 
 
 class TernaryMlxExportTests(unittest.TestCase):
+    def test_adapter_cli_accepts_both_vision_preservation_flags(self):
+        base_args = ["--model", "example/model", "--adapter-path", "adapters", "--working-path", "/tmp/work", "--save-path", "/tmp/out"]
+        self.assertTrue(parse_adapter_export_args(base_args + ["--preserve-vision"]).preserve_vision)
+        self.assertFalse(parse_adapter_export_args(base_args + ["--no-preserve-vision"]).preserve_vision)
+
     def test_exports_standard_indexed_safetensors_with_ternary_values(self):
         source_tensors = {
             "model.layers.0.self_attn.q_proj.weight": np.linspace(-1.5, 1.5, 128, dtype=np.float32).reshape(2, 64),
