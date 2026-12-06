@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import shutil
 import subprocess
 import sys
 from pathlib import Path
@@ -31,7 +32,9 @@ def read_config(model_path: Path) -> dict[str, Any]:
     return value
 
 
-def run_mlx_convert(source: str, destination: Path, quantize: bool) -> None:
+def run_mlx_convert(source: str, destination: Path, quantize: bool, dequantize: bool = False) -> None:
+    if quantize and dequantize:
+        raise ValueError("Choose either MLX quantization or dequantization, not both.")
     command = [
         sys.executable, "-m", "mlx_lm.convert",
         "--hf-path", source,
@@ -39,6 +42,8 @@ def run_mlx_convert(source: str, destination: Path, quantize: bool) -> None:
     ]
     if quantize:
         command.append("--quantize")
+    if dequantize:
+        command.append("--dequantize")
     subprocess.run(command, check=True)
 
 
@@ -78,7 +83,7 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(description="Convert a pretrained model directly in Forge.")
     parser.add_argument("--model", required=True, help="Local source model directory or cached HF snapshot.")
     parser.add_argument("--source-id", required=True, help="Original model ID or source path for metadata.")
-    parser.add_argument("--format", required=True, choices=("mlx", "gguf", "huggingface", "ternary"))
+    parser.add_argument("--format", required=True, choices=("mlx", "gguf", "huggingface", "ternary", "ternary_mlx"))
     parser.add_argument("--save-path", required=True, help="Final output directory or GGUF file.")
     parser.add_argument("--working-path", default=None, help="Temporary/intermediate MLX output directory.")
     parser.add_argument("--repo-id", default=None, help="Destination HF repository for publish operations.")
@@ -100,6 +105,8 @@ def main(argv: list[str] | None = None) -> int:
     print("Source checkpoint: " + str(args.source_id), flush=True)
     output = Path(args.save_path).expanduser().resolve()
     working = Path(args.working_path).expanduser().resolve() if args.working_path else output
+    if args.format == "ternary_mlx" and working == output:
+        working = output.with_name(output.name + ".mlx-source")
     if args.format != "huggingface" and output.exists():
         raise FileExistsError(f"The export destination already exists: {output}")
     if args.format == "ternary":
@@ -125,6 +132,31 @@ def main(argv: list[str] | None = None) -> int:
         }, separators=(",", ":")), flush=True)
         progress(100, "Verified Forge Ternary artifact saved to " + str(output))
         return 0
+
+    if args.format == "ternary_mlx":
+        working.parent.mkdir(parents=True, exist_ok=True)
+        progress(8, "Converting and dequantizing the source checkpoint to dense MLX weights.")
+        try:
+            run_mlx_convert(str(source), working, quantize=False, dequantize=True)
+            progress(62, "Ternarizing eligible matrices and writing standard MLX safetensors.")
+            from ternary_mlx import export_ternary_mlx_directory
+            report = export_ternary_mlx_directory(
+                working,
+                output,
+                group_size=args.group_size,
+                threshold_factor=args.threshold,
+                threshold_mode=args.threshold_mode,
+                preserve_embeddings=args.preserve_embeddings,
+                preserve_vision=args.preserve_vision,
+            )
+            verification = report.get("verification", {})
+            if not verification.get("valid") or verification.get("compatibility") != "stock-mlx-lm":
+                raise RuntimeError("Ternary MLX output did not pass stock-MLX verification.")
+            print("FORGE_RESULT " + json.dumps(report, separators=(",", ":")), flush=True)
+            progress(100, "Verified stock-MLX ternary model saved to " + str(output))
+            return 0
+        finally:
+            shutil.rmtree(working, ignore_errors=True)
 
     working.parent.mkdir(parents=True, exist_ok=True)
     progress(8, "Converting the pretrained checkpoint to MLX.")
