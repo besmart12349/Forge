@@ -195,9 +195,8 @@ def export_ternary_mlx_directory(
         nonlocal buffer, buffer_bytes
         if not buffer:
             return
-        from safetensors.numpy import save_file as save_safetensors
         shard_path = stage / ("forge-weights-" + str(len(temp_shards) + 1).zfill(5) + ".safetensors")
-        save_safetensors(buffer, str(shard_path))
+        save_file(buffer, str(shard_path), metadata={"format": "mlx"})
         temp_shards.append(shard_path)
         buffer = {}
         buffer_bytes = 0
@@ -261,7 +260,10 @@ def export_ternary_mlx_directory(
         shard_count = len(temp_shards)
         final_names = []
         for index, temp_path in enumerate(temp_shards, 1):
-            final_name = "model-" + str(index).zfill(5) + "-of-" + str(shard_count).zfill(5) + ".safetensors"
+            final_name = (
+                "model.safetensors" if shard_count == 1
+                else "model-" + str(index).zfill(5) + "-of-" + str(shard_count).zfill(5) + ".safetensors"
+            )
             temp_path.rename(stage / final_name)
             final_names.append(final_name)
 
@@ -275,11 +277,11 @@ def export_ternary_mlx_directory(
         output_config = dict(config)
         output_config.pop("quantization", None)
         output_config.pop("quantization_config", None)
+        output_config.pop("forge_ternary", None)
         (stage / "config.json").write_text(json.dumps(output_config, indent=2), encoding="utf-8")
 
-        total_bytes = sum((stage / name).stat().st_size for name in final_names)
         (stage / "model.safetensors.index.json").write_text(
-            json.dumps({"metadata": {"total_size": total_bytes}, "weight_map": weight_map}, indent=2),
+            json.dumps({"metadata": {"total_size": output_weight_bytes}, "weight_map": weight_map}, indent=2),
             encoding="utf-8",
         )
         original_norm = math.sqrt(max(0.0, quality["original_sq"]))
