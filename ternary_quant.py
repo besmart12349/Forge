@@ -348,7 +348,12 @@ def _quantizable_name(
 
 def _is_float_dtype(dtype: Any) -> bool:
     """Recognize NumPy floating types and BF16 dtypes exposed by ml_dtypes."""
-    return getattr(dtype, "kind", None) == "f" or "bfloat16" in str(dtype).lower()
+    dtype_name = str(dtype).lower()
+    return (
+        getattr(dtype, "kind", None) == "f"
+        or "bfloat16" in dtype_name
+        or any(token in dtype_name for token in ("float16", "float32", "float64"))
+    )
 
 
 def should_quantize_weight(

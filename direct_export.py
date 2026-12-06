@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import shutil
 import subprocess
 import sys
 from pathlib import Path
@@ -31,7 +32,9 @@ def read_config(model_path: Path) -> dict[str, Any]:
     return value
 
 
-def run_mlx_convert(source: str, destination: Path, quantize: bool) -> None:
+def run_mlx_convert(source: str, destination: Path, quantize: bool, dequantize: bool = False) -> None:
+    if quantize and dequantize:
+        raise ValueError("Choose either MLX quantization or dequantization, not both.")
     command = [
         sys.executable, "-m", "mlx_lm.convert",
         "--hf-path", source,
@@ -39,7 +42,29 @@ def run_mlx_convert(source: str, destination: Path, quantize: bool) -> None:
     ]
     if quantize:
         command.append("--quantize")
+    if dequantize:
+        command.append("--dequantize")
     subprocess.run(command, check=True)
+
+
+def _paths_overlap(first: Path, second: Path) -> bool:
+    return first == second or first in second.parents or second in first.parents
+
+
+def prepare_ternary_mlx_working_path(
+    source: Path, output: Path, requested: Path | None = None
+) -> Path:
+    """Choose a new scratch directory that cannot overlap user model data."""
+    working = requested.expanduser().resolve() if requested else output.with_name(output.name + ".mlx-source")
+    if _paths_overlap(source, output):
+        raise ValueError("The Ternary MLX output must be separate from the source model directory.")
+    if _paths_overlap(source, working):
+        raise ValueError("The temporary MLX working directory must be separate from the source model directory.")
+    if _paths_overlap(output, working):
+        raise ValueError("The temporary MLX working directory and final output must be separate.")
+    if working.exists() or working.is_symlink():
+        raise FileExistsError(f"The temporary MLX working directory already exists: {working}")
+    return working
 
 
 def export_gguf(mlx_dir: Path, destination: Path) -> None:
@@ -78,7 +103,7 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(description="Convert a pretrained model directly in Forge.")
     parser.add_argument("--model", required=True, help="Local source model directory or cached HF snapshot.")
     parser.add_argument("--source-id", required=True, help="Original model ID or source path for metadata.")
-    parser.add_argument("--format", required=True, choices=("mlx", "gguf", "huggingface", "ternary"))
+    parser.add_argument("--format", required=True, choices=("mlx", "gguf", "huggingface", "ternary", "ternary_mlx"))
     parser.add_argument("--save-path", required=True, help="Final output directory or GGUF file.")
     parser.add_argument("--working-path", default=None, help="Temporary/intermediate MLX output directory.")
     parser.add_argument("--repo-id", default=None, help="Destination HF repository for publish operations.")
@@ -99,9 +124,16 @@ def main(argv: list[str] | None = None) -> int:
     source_config = read_config(source)
     print("Source checkpoint: " + str(args.source_id), flush=True)
     output = Path(args.save_path).expanduser().resolve()
-    working = Path(args.working_path).expanduser().resolve() if args.working_path else output
-    if args.format != "huggingface" and output.exists():
+    if args.format != "huggingface" and (output.exists() or output.is_symlink()):
         raise FileExistsError(f"The export destination already exists: {output}")
+    if args.format == "ternary_mlx":
+        working = prepare_ternary_mlx_working_path(
+            source,
+            output,
+            Path(args.working_path) if args.working_path else None,
+        )
+    else:
+        working = Path(args.working_path).expanduser().resolve() if args.working_path else output
     if args.format == "ternary":
         progress(5, "Preparing pretrained weights for direct ternary conversion.")
         from ternary_quant import quantize_model_directory, verify_ternary_artifact
@@ -125,6 +157,34 @@ def main(argv: list[str] | None = None) -> int:
         }, separators=(",", ":")), flush=True)
         progress(100, "Verified Forge Ternary artifact saved to " + str(output))
         return 0
+
+    if args.format == "ternary_mlx":
+        working.parent.mkdir(parents=True, exist_ok=True)
+        progress(8, "Converting and dequantizing the source checkpoint to dense MLX weights.")
+        try:
+            run_mlx_convert(str(source), working, quantize=False, dequantize=True)
+            progress(62, "Ternarizing eligible matrices and writing standard MLX safetensors.")
+            from ternary_mlx import export_ternary_mlx_directory
+            report = export_ternary_mlx_directory(
+                working,
+                output,
+                group_size=args.group_size,
+                threshold_factor=args.threshold,
+                threshold_mode=args.threshold_mode,
+                preserve_embeddings=args.preserve_embeddings,
+                preserve_vision=args.preserve_vision,
+            )
+            verification = report.get("verification", {})
+            if not verification.get("valid") or verification.get("compatibility") != "stock-mlx-lm":
+                raise RuntimeError("Ternary MLX output did not pass stock-MLX verification.")
+            print("FORGE_RESULT " + json.dumps(report, separators=(",", ":")), flush=True)
+            progress(100, "Verified stock-MLX ternary model saved to " + str(output))
+            return 0
+        finally:
+            # The path was verified absent before conversion and is owned by this job.
+            # Do not follow a symlink or remove a non-directory left by an interrupted tool.
+            if working.is_dir() and not working.is_symlink():
+                shutil.rmtree(working, ignore_errors=True)
 
     working.parent.mkdir(parents=True, exist_ok=True)
     progress(8, "Converting the pretrained checkpoint to MLX.")
