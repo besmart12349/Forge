@@ -7,3 +7,4 @@ datasets>=3,<5
 pyarrow>=15
 
 ml-dtypes>=0.4,<1
+safetensors>=0.4,<1
