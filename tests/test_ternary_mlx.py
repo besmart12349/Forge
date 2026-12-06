@@ -42,7 +42,12 @@ class TernaryMlxExportTests(unittest.TestCase):
         safetensors_module.__path__ = []
 
         def fake_safe_open(path, framework=None):
-            return FakeReader(saved_tensors.get(str(path), source_tensors))
+            key = str(path)
+            if key in saved_tensors:
+                return FakeReader(saved_tensors[key])
+            if Path(key).name.startswith("model-") and saved_tensors:
+                return FakeReader(next(reversed(saved_tensors.values())))
+            return FakeReader(source_tensors)
 
         def fake_save_file(tensors, path):
             saved_tensors[str(path)] = {key: np.asarray(value).copy() for key, value in tensors.items()}
