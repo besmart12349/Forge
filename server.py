@@ -991,6 +991,18 @@ def start_job(job_id: str, command: list[str], env: dict[str, str] | None = None
                         with LOCK:
                             JOBS[job_id]["error"] = "Ternary artifact verification failed: " + str(exc)
                             JOBS[job_id]["logs"].append({"time": now(), "text": JOBS[job_id]["error"]})
+                elif completed_job.get("kind") == "export" and completed_job.get("format") == "ternary_mlx":
+                    try:
+                        from ternary_mlx import verify_ternary_mlx_directory
+                        verification = verify_ternary_mlx_directory(completed_job.get("output", ""))
+                        with LOCK:
+                            JOBS[job_id]["ternary_verification"] = verification
+                            JOBS[job_id]["logs"].append({"time": now(), "text": "Ternary MLX export independently verified: " + str(verification["quantized_matrices"]) + " matrices · " + str(verification["quantized_parameters"]) + " quantized parameters."})
+                    except Exception as exc:
+                        code = 1
+                        with LOCK:
+                            JOBS[job_id]["error"] = "Ternary MLX verification failed: " + str(exc)
+                            JOBS[job_id]["logs"].append({"time": now(), "text": JOBS[job_id]["error"]})
                 if code == 0 and completed_job.get("kind") == "export":
                     export_format = str(completed_job.get("format") or "mlx")
                     metadata_target = completed_job.get("working_output") if export_format == "huggingface" else completed_job.get("output")
