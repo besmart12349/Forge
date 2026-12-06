@@ -113,7 +113,7 @@ class ServerTests(unittest.TestCase):
                 for name, rows in (("boolq", boolq_rows), ("humaneval", code_rows)):
                     with (predictions / (name + ".jsonl")).open("w", encoding="utf-8") as sink:
                         for row in rows:
-                            sink.write(json.dumps(row) + "\\n")
+                            sink.write(json.dumps(row) + "\n")
 
             try:
                 write_run("baseline", "base-model", True)
