@@ -146,6 +146,10 @@ class ServerTests(unittest.TestCase):
                          "exportWebsite", "exportSystemPrompt", "exportCardNotes"):
             self.assertIn('id="' + field_id + '"', html)
         self.assertIn('model_system_prompt:$("exportSystemPrompt").value', html)
+        self.assertIn('id="evalCodeAck"', html)
+        self.assertIn('not a secure sandbox', html)
+        self.assertIn('id="evalCompareButton"', html)
+        self.assertIn('coding:["humaneval","mbpp","bigcodebench"]', html)
 
     def test_export_request_model_metadata(self):
         req = self.server.ExportRequest(
