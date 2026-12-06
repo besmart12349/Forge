@@ -1032,6 +1032,7 @@ def run_suite(request: dict, folder: Path, generate=None) -> dict:
         raise ValueError("SWE-bench is not supported by Forge's native benchmark runner.")
 
     started = time.monotonic()
+    started_at = time.strftime("%Y-%m-%d %H:%M:%S")
     results = []
     generate = generate or build_generator(request)
     predictions_dir = folder / "predictions"
@@ -1075,7 +1076,7 @@ def run_suite(request: dict, folder: Path, generate=None) -> dict:
         "model": request["model"], "runtime": request["runtime"], "reasoning_effort": request.get("reasoning_effort", "auto"),
         "benchmarks": results, "completed": completed, "failed": failed,
         "duration_seconds": round(time.monotonic() - started, 1),
-        "started_at": time.strftime("%Y-%m-%d %H:%M:%S"),
+        "started_at": started_at,
         "finished_at": time.strftime("%Y-%m-%d %H:%M:%S"),
     }
 

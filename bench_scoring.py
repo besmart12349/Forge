@@ -417,6 +417,13 @@ def compare_predictions(rows_a: list[dict[str, Any]], rows_b: list[dict[str, Any
         if other is None or other.get("expected") != row.get("expected"):
             mismatched += 1
             continue
+        # Code benchmarks often have no scalar gold answer. When a stable task
+        # identifier is present, require it to match as well as the row index.
+        task_a = next((row.get(key) for key in ("task_id", "problem_id", "example_id") if row.get(key) is not None), None)
+        task_b = next((other.get(key) for key in ("task_id", "problem_id", "example_id") if other.get(key) is not None), None)
+        if (task_a is not None or task_b is not None) and task_a != task_b:
+            mismatched += 1
+            continue
         pairs.append((bool(row.get("correct")), bool(other.get("correct"))))
     n = len(pairs)
     if n == 0:
