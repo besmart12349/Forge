@@ -1669,7 +1669,7 @@ def create_vision_project(body: VisionProjectRequest):
     encoder = body.vision_encoder.strip()
     if not model or not encoder:
         raise HTTPException(400, "A base model and vision encoder are required.")
-    if any(ch in body.name for ch in ("/", "\\\\", "..")):
+    if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]{0,79}", body.name):
         raise HTTPException(400, "Project name must be a simple folder name.")
     project_id = uuid.uuid4().hex[:12]
     project_dir = VISION_PROJECTS / project_id
