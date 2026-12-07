@@ -35,6 +35,8 @@ PROCESSES: dict[str, subprocess.Popen[str]] = {}
 PROCESS_SAMPLERS: dict[int, psutil.Process] = {}
 METRIC_HISTORY: deque[dict[str, Any]] = deque(maxlen=90)
 DEFAULT_MODEL = "mlx-community/Qwen2.5-1.5B-Instruct-4bit"
+VISION_PROJECTS = DATA / "vision_projects"
+VISION_PROJECTS.mkdir(parents=True, exist_ok=True)
 _STATUS = {"time": 0.0, "value": None}
 
 def now() -> str:
@@ -1364,6 +1366,35 @@ class TrainRequest(BaseModel):
     ssh_host: str | None = None
     remote_directory: str = "/workspace/forge"
 
+class VisionProjectRequest(BaseModel):
+    base_model: str = Field(min_length=2, max_length=240)
+    vision_encoder: str = Field(min_length=2, max_length=240)
+    projector: str = "mlp2x_gelu"
+    strategy: str = "projector_then_lora"
+    compute_target: str = "local"
+    name: str = Field(min_length=1, max_length=80)
+
+    @field_validator("projector")
+    @classmethod
+    def validate_projector(cls, value: str) -> str:
+        if value not in {"mlp2x_gelu", "mlp3x_gelu", "linear"}:
+            raise ValueError("Unsupported projector type")
+        return value
+
+    @field_validator("strategy")
+    @classmethod
+    def validate_strategy(cls, value: str) -> str:
+        if value not in {"projector_then_lora", "projector_only", "joint_lora"}:
+            raise ValueError("Unsupported vision training strategy")
+        return value
+
+    @field_validator("compute_target")
+    @classmethod
+    def validate_compute_target(cls, value: str) -> str:
+        if value not in {"local", "ssh_cuda"}:
+            raise ValueError("Compute target must be local or ssh_cuda")
+        return value
+
 class ChatRequest(BaseModel):
     model: str = Field(min_length=2, max_length=240)
     message: str = Field(min_length=1, max_length=20000)
@@ -1630,6 +1661,43 @@ def apply_update() -> dict[str, Any]:
         return {"updated": True, "current": remote, "restarting": True, "message": "Update installed. Forge is restarting with the new version."}
     finally:
         _UPDATE_LOCK.release()
+
+@app.post("/api/vision/projects")
+def create_vision_project(body: VisionProjectRequest):
+    """Persist a VLM conversion plan; this endpoint does not train or alter model weights."""
+    model = body.base_model.strip()
+    encoder = body.vision_encoder.strip()
+    if not model or not encoder:
+        raise HTTPException(400, "A base model and vision encoder are required.")
+    if any(ch in body.name for ch in ("/", "\\\\", "..")):
+        raise HTTPException(400, "Project name must be a simple folder name.")
+    project_id = uuid.uuid4().hex[:12]
+    project_dir = VISION_PROJECTS / project_id
+    project_dir.mkdir(parents=True, exist_ok=False)
+    manifest = {
+        "id": project_id,
+        "name": body.name,
+        "status": "plan_created",
+        "base_model": model,
+        "vision_encoder": encoder,
+        "projector": body.projector,
+        "strategy": body.strategy,
+        "compute_target": body.compute_target,
+        "architecture_requirements": [
+            "Inspect the language backbone configuration and embedding dimensions",
+            "Implement a model-specific visual-token injection path",
+            "Align image features with the language model embedding space",
+            "Train the connector on image-text instruction data",
+            "Optionally LoRA-adapt supported language layers",
+            "Evaluate OCR, visual question answering, charts, and general image understanding",
+        ],
+        "execution_status": "not_started",
+        "execution_note": "This is a saved project plan. Forge does not yet execute arbitrary text-only-to-VLM conversion; a compatible backbone-specific multimodal trainer is required.",
+        "created_at": now(),
+    }
+    (project_dir / "project.json").write_text(json.dumps(manifest, indent=2), encoding="utf-8")
+    return manifest
+
 
 @app.get("/api/status")
 def status() -> dict[str, Any]:
