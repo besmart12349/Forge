@@ -983,7 +983,7 @@ $("createVisionPlan").onclick=async()=>{
  const button=$("createVisionPlan"),error=$("visionError"),card=$("visionPlanCard");
  error.textContent="";card.classList.add("hidden");button.disabled=true;button.textContent="Creating plan…";
  try{
-  const result=await api("/api/vision/projects",{method:"POST",body:JSON.stringify({
+  const result=await api("/api/vision/projects",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({
    base_model:$("visionBaseModel").value.trim(),
    vision_encoder:$("visionEncoder").value,
    projector:$("visionProjector").value,
