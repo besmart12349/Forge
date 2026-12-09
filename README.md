@@ -39,7 +39,9 @@ Forge binds to localhost. The browser UI talks to the local Python API; datasets
 
 ## What works
 
-- Upload and validate JSONL, JSON, CSV, and TXT datasets. Supported MLX-LM rows include chat `messages`, `prompt` + `completion`, and `text`.
+- Import JSONL/NDJSON/JSON, CSV/TSV, Parquet, Arrow IPC, and Feather, including gzip-compressed JSONL/NDJSON/JSON/CSV/TSV/text. Common SFT schemas normalize automatically: OpenAI `messages`, ShareGPT `conversations` (`human`/`gpt` roles), Alpaca/Dolly `instruction` + `input/context` + `output/response`, prompt/completion, question/answer, and plain text.
+- Import source documents as raw-text CPT corpora: TXT, Markdown, reStructuredText, HTML, XML, RTF, selectable-text PDF, DOCX, PPTX, ODT, and EPUB. PDF extraction uses pypdf; scanned/image-only PDFs need OCR before import. Documents are not converted into synthetic SFT question/answer pairs.
+- ZIP vision bundles continue to use a JSONL file plus referenced image assets. Preference records containing `chosen`/`rejected` are identified and rejected clearly because the current trainers support SFT and CPT, not DPO/preference optimization.
 - Start real LoRA, DoRA, or full fine-tuning through `mlx_lm.lora`; resume training from a saved adapter checkpoint.
 - Train reasoning-capable models with reasoning-aware SFT, preserving inline `<think>` spans, structured `reasoning_content` fields, and assistant analysis channels when the model's chat template supports them. Optional Low/Medium/High/Ultra emphasis uses bounded rebalancing of reasoning-rich examples; Preserve is the default.
 - Start real LoRA fine-tuning on an NVIDIA cloud machine over SSH/SCP. The remote worker uses PyTorch, Transformers, Datasets, and PEFT, streams its logs back, and copies the finished adapter into the local Forge workspace.

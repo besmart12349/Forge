@@ -1,3 +1,11 @@
+## Expanded training-data ingestion (unreleased)
+
+- Added ShareGPT and Alpaca/Dolly normalization plus common question/answer and input/output aliases across JSONL, JSON, CSV/TSV, Parquet, and Arrow/Feather.
+- Added Arrow IPC and Feather readers, gzip-compressed JSONL/NDJSON/JSON/CSV/TSV/text, and JSON wrappers such as `train`, `data`, `examples`, `records`, and `rows`.
+- Added raw-text document imports for Markdown, reStructuredText, HTML, XML, RTF, selectable-text PDF, DOCX, PPTX, ODT, and EPUB. Documents become CPT corpora, not fabricated SFT examples. PDF extraction uses pypdf; scanned PDFs require OCR beforehand.
+- Preference records with `chosen`/`rejected` pairs receive an explicit unsupported-DPO error instead of being misread as SFT.
+- Added regression tests for schema normalization, compressed files, document extraction, and slide ordering.
+
 ## Reasoning preservation and effort controls (unreleased)
 
 - Added dataset recognition for inline think spans, assistant reasoning fields, and analysis/reasoning channels.

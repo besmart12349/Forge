@@ -13,6 +13,11 @@ from pydantic import BaseModel, Field, field_validator
 
 from bench_scoring import compare_predictions
 from cpt_data import write_cpt_jsonl_stream
+from dataset_ingest import (
+    DOCUMENT_EXTENSIONS, SUPPORTED_UPLOAD_SUFFIXES, arrow_dicts,
+    csv_dicts as ingest_csv_dicts, dataset_suffix, document_text,
+    json_rows, normalize_training_row, open_dataset_text,
+)
 from benchmark_eval import BENCHMARKS, SUPPORTED_BENCHMARKS
 import deps
 from engines import DEFAULT_OLLAMA, ENGINES, REMOTE_ENGINES, EngineError, remote_engine, split_thinking, test_connection, transformers_status, validate_endpoint
@@ -1990,6 +1995,7 @@ def write_validated_rows(rows_iter, out_path: Path) -> tuple[int, str, list[str]
         for row in rows_iter:
             if not isinstance(row, dict):
                 raise ValueError("Dataset must contain JSON objects.")
+            row = normalize_training_row(row)
             row_kind, row_fields = validate_rows([row])
             if kind is None:
                 kind, fields = row_kind, row_fields
@@ -2020,23 +2026,9 @@ def jsonl_dicts(lines) -> Any:
             raise ValueError("Invalid JSON on line " + str(i) + ": " + str(exc)) from exc
 
 
-def csv_dicts(path: Path, delimiter: str = ",") -> Any:
-    """Yield row dicts from a delimited file, using its header to pick the format."""
-    with path.open("r", encoding="utf-8-sig", newline="") as handle:
-        reader = csv.DictReader(handle, delimiter=delimiter)
-        if reader.fieldnames is None:
-            raise ValueError("CSV needs prompt/response columns, or a text column.")
-        keys = {str(k).lower(): k for k in reader.fieldnames}
-        q = next((keys[k] for k in ("prompt", "input", "question") if k in keys), None)
-        a = next((keys[k] for k in ("completion", "output", "response", "answer") if k in keys), None)
-        if q and a:
-            for row in reader:
-                yield {"prompt": row[q], "completion": row[a]}
-        elif "text" in keys:
-            for row in reader:
-                yield {"text": row[keys["text"]]}
-        else:
-            raise ValueError("CSV needs prompt/response columns, or a text column.")
+def csv_dicts(path: Path, delimiter: str = ",", compressed: bool = False) -> Any:
+    """Compatibility wrapper for the shared CSV/TSV schema normalizer."""
+    return ingest_csv_dicts(path, delimiter=delimiter, compressed=compressed)
 
 
 def parquet_dicts(path: Path) -> Any:
@@ -2059,9 +2051,13 @@ def parquet_dicts(path: Path) -> Any:
 @app.post("/api/datasets")
 async def upload_dataset(file: UploadFile = File(...)) -> dict[str, Any]:
     filename = Path(file.filename or "dataset.jsonl").name
-    ext = Path(filename).suffix.lower()
-    if ext not in {".jsonl", ".ndjson", ".json", ".csv", ".tsv", ".parquet", ".txt", ".zip"}:
-        raise HTTPException(415, "Upload JSONL/NDJSON, JSON, CSV/TSV, Parquet, TXT, or a ZIP bundle (train.jsonl + images/).")
+    suffix = dataset_suffix(filename)
+    compressed = suffix.endswith(".gz")
+    ext = suffix[:-3] if compressed else suffix
+    if suffix not in SUPPORTED_UPLOAD_SUFFIXES:
+        raise HTTPException(415, "Unsupported upload. Use JSONL/NDJSON/JSON, CSV/TSV, Parquet/Arrow/Feather, "
+                                "TXT/Markdown/HTML/XML/RTF, PDF, DOCX/PPTX/ODT/EPUB, gzip text datasets, "
+                                "or a ZIP vision bundle.")
     # No size limit: the upload streams to a temp file in 1 MB chunks, and
     # JSONL/CSV/ZIP rows stream through validation, so a multi-gigabyte
     # dataset never sits in server memory. The practical limit is free disk
@@ -2119,41 +2115,38 @@ async def upload_dataset(file: UploadFile = File(...)) -> dict[str, Any]:
                                     if ref not in bundled:
                                         raise ValueError("Image not found in the ZIP bundle: " + ref)
             elif ext in {".jsonl", ".ndjson"}:
-                with tmp_path.open("r", encoding="utf-8-sig") as handle:
-                    count, kind, fields, stats, vstats = write_validated_rows(jsonl_dicts(handle), folder / "train.jsonl")
-            elif ext == ".txt":
-                # A TXT file is a raw-text corpus, not one example per line:
-                # one document, chunked later at CPT train time.
-                text = tmp_path.read_text(encoding="utf-8-sig")
-                rows = [{"text": text.strip()}] if text.strip() else []
-                if not rows:
-                    raise ValueError("The dataset has no examples.")
-                kind, fields = validate_rows(rows)
-                with (folder / "train.jsonl").open("w", encoding="utf-8") as out:
-                    for row in rows:
-                        out.write(json.dumps(row, ensure_ascii=False) + "\n")
-                count = len(rows)
-                stats = think_stats(rows)
-                vstats = vision_stats(rows)
+                with open_dataset_text(tmp_path, compressed=compressed) as handle:
+                    count, kind, fields, stats, vstats = write_validated_rows(
+                        jsonl_dicts(handle), folder / "train.jsonl"
+                    )
+            elif ext in DOCUMENT_EXTENSIONS:
+                # Source documents become raw-text CPT corpora, not fabricated SFT pairs.
+                source_text = document_text(tmp_path, ext, compressed=compressed)
+                count, kind, fields, stats, vstats = write_validated_rows(
+                    iter([{"text": source_text}]), folder / "train.jsonl"
+                )
             elif ext == ".csv":
-                count, kind, fields, stats, vstats = write_validated_rows(csv_dicts(tmp_path), folder / "train.jsonl")
+                count, kind, fields, stats, vstats = write_validated_rows(
+                    csv_dicts(tmp_path, compressed=compressed), folder / "train.jsonl"
+                )
             elif ext == ".tsv":
-                count, kind, fields, stats, vstats = write_validated_rows(csv_dicts(tmp_path, delimiter="\t"), folder / "train.jsonl")
+                count, kind, fields, stats, vstats = write_validated_rows(
+                    csv_dicts(tmp_path, delimiter="\t", compressed=compressed), folder / "train.jsonl"
+                )
             elif ext == ".parquet":
-                count, kind, fields, stats, vstats = write_validated_rows(parquet_dicts(tmp_path), folder / "train.jsonl")
+                count, kind, fields, stats, vstats = write_validated_rows(
+                    parquet_dicts(tmp_path), folder / "train.jsonl"
+                )
+            elif ext in {".arrow", ".feather"}:
+                count, kind, fields, stats, vstats = write_validated_rows(
+                    arrow_dicts(tmp_path, ext), folder / "train.jsonl"
+                )
             else:
-                text = tmp_path.read_text(encoding="utf-8-sig")
-                parsed = json.loads(text)
-                rows = parsed if isinstance(parsed, list) else parsed.get("data", [parsed])
-                if not isinstance(rows, list) or any(not isinstance(row, dict) for row in rows):
-                    raise ValueError("Dataset must contain JSON objects.")
-                kind, fields = validate_rows(rows)
-                with (folder / "train.jsonl").open("w", encoding="utf-8") as out:
-                    for row in rows:
-                        out.write(json.dumps(row, ensure_ascii=False) + "\n")
-                count = len(rows)
-                stats = think_stats(rows)
-                vstats = vision_stats(rows)
+                with open_dataset_text(tmp_path, compressed=compressed) as handle:
+                    parsed = json.load(handle)
+                count, kind, fields, stats, vstats = write_validated_rows(
+                    json_rows(parsed), folder / "train.jsonl"
+                )
         except (UnicodeDecodeError, json.JSONDecodeError, ValueError, AttributeError, zipfile.BadZipFile) as exc:
             shutil.rmtree(folder, ignore_errors=True)
             raise HTTPException(422, str(exc)) from exc
@@ -2163,7 +2156,8 @@ async def upload_dataset(file: UploadFile = File(...)) -> dict[str, Any]:
         except Exception as exc:
             shutil.rmtree(folder, ignore_errors=True)
             raise HTTPException(422, "Could not parse this dataset: " + str(exc)) from exc
-        record = {"id": dataset_id, "name": filename, "file_format": ext.lstrip(".").upper(), "examples": count, "format": kind, "fields": fields, "bytes": size, "created_at": now(),
+        display_format = suffix.lstrip(".").upper().replace(".", "+")
+        record = {"id": dataset_id, "name": filename, "file_format": display_format, "compressed": compressed, "examples": count, "format": kind, "fields": fields, "bytes": size, "created_at": now(),
                   "think_rows": stats["think_rows"], "think_blocks": stats["think_blocks"],
                   "reasoning_rows": stats["reasoning_rows"], "reasoning_blocks": stats["reasoning_blocks"],
                   "reasoning_answer_rows": stats["reasoning_answer_rows"], "vision_rows": vstats["vision_rows"], "image_refs": vstats["image_refs"]}

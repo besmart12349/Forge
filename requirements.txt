@@ -5,4 +5,5 @@ mlx-lm[train]>=0.25,<1; platform_system == "Darwin" and platform_machine == "arm
 psutil>=5.9,<8
 datasets>=3,<5
 pyarrow>=15
+pypdf>=5,<7
 
