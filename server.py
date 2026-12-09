@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Forge local web harness. Model files and jobs stay on this machine."""
 from __future__ import annotations
-import csv, importlib.util, json, os, platform, re, select, shlex, shutil, signal, subprocess, sys, tarfile, tempfile, threading, time, uuid, urllib.error, urllib.parse, urllib.request, io, zipfile
+import importlib.util, json, os, platform, re, select, shlex, shutil, signal, subprocess, sys, tarfile, tempfile, threading, time, uuid, urllib.error, urllib.parse, urllib.request, io, zipfile
 from collections import deque
 from pathlib import Path
 from typing import Any
