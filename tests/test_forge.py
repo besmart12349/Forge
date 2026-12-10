@@ -518,6 +518,38 @@ class CacheTests(unittest.TestCase):
             "mlx-community/Ministral-3-3B-Base-2512-bf16",
         )
 
+
+    def test_local_discovery_finds_nested_checkpoints_and_marks_gguf_inference_only(self):
+        import os
+        search_root = self._root / "external-models"
+        mlx = search_root / "publisher" / "local-mlx"
+        mlx.mkdir(parents=True)
+        (mlx / "config.json").write_text(json.dumps({"model_type": "llama"}))
+        (mlx / "model.safetensors").write_bytes(b"mlx-weights")
+        gguf = search_root / "gguf-model"
+        gguf.mkdir()
+        (gguf / "model.gguf").write_bytes(b"gguf-weights")
+        partial = search_root / "partial"
+        partial.mkdir()
+        (partial / "config.json").write_text("{}")
+        old_paths = os.environ.get("FORGE_MODEL_SEARCH_PATHS")
+        os.environ["FORGE_MODEL_SEARCH_PATHS"] = str(search_root)
+        try:
+            found = self.server.discover_local_checkpoint_dirs()
+        finally:
+            if old_paths is None:
+                os.environ.pop("FORGE_MODEL_SEARCH_PATHS", None)
+            else:
+                os.environ["FORGE_MODEL_SEARCH_PATHS"] = old_paths
+        by_name = {item["name"]: item for item in found}
+        self.assertIn("local-mlx", by_name)
+        self.assertIn("gguf-model", by_name)
+        self.assertNotIn("partial", by_name)
+        self.assertIn("training", by_name["local-mlx"]["usable_for"])
+        self.assertEqual(by_name["gguf-model"]["usable_for"], ["inference"])
+        self.assertEqual(by_name["gguf-model"]["format"], "GGUF")
+
+
 class DownloadTests(unittest.TestCase):
     """Model downloads with progress: validation, states, failure handling."""
 
