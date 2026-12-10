@@ -848,7 +848,7 @@ function applyRemoteSettings(){$("remoteKind").value=sessionStorage.getItem("for
  setRuntime();
 }
 window.addEventListener("forge:setup",event=>applyForgeProfile(event.detail));
-applyRemoteSettings();setRuntime();loadStatus();loadModels();loadCache();loadDatasets();loadJobs();loadMetrics();checkForUpdates();setInterval(()=>{loadJobs();loadMetrics();loadDownloads()},2000);setInterval(()=>{loadStatus();loadModels()},15000);setInterval(checkForUpdates,10*60*1000);
+applyRemoteSettings();setRuntime();loadStatus();loadModels();loadCache();loadDownloads();loadDatasets();loadJobs();loadMetrics();checkForUpdates();setInterval(()=>{loadJobs();loadMetrics();loadDownloads()},2000);setInterval(()=>{loadStatus();loadModels()},15000);setInterval(checkForUpdates,10*60*1000);
 
 /* Hugging Face Hub model picker: search public repositories and show useful metadata. */
 (function setupHubModelPicker(){
