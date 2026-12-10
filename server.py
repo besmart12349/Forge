@@ -2749,19 +2749,21 @@ def jobs() -> dict[str, Any]:
         return {"jobs": sorted((_with_job_timing(item) for item in items), key=lambda item: item.get("started_at", item.get("created_at", "")), reverse=True)}
 
 def _is_mlx_vlm_checkpoint(model_path: str) -> bool:
+    """Detect common MLX-VLM architectures from local config or a Hub model ID."""
     path = Path(model_path).expanduser()
-    config_path = path / "config.json" if path.is_dir() else None
-    if not config_path or not config_path.is_file():
-        return False
-    try:
-        config = json.loads(config_path.read_text(encoding="utf-8"))
-    except (OSError, json.JSONDecodeError):
-        return False
-    model_type = str(config.get("model_type") or "").lower()
-    architectures = " ".join(str(item) for item in config.get("architectures", [])).lower()
     markers = ("mistral3", "qwen2_vl", "qwen2_5_vl", "qwen3_vl", "llava",
                "gemma3", "paligemma", "idefics", "smolvlm", "pixtral",
                "internvl", "minicpmv", "vision")
+    identity = str(model_path).lower().replace("-", "_").replace(".", "_")
+    config_path = path / "config.json" if path.is_dir() else None
+    if not config_path or not config_path.is_file():
+        return any(marker in identity for marker in markers)
+    try:
+        config = json.loads(config_path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError):
+        return any(marker in identity for marker in markers)
+    model_type = str(config.get("model_type") or "").lower()
+    architectures = " ".join(str(item) for item in config.get("architectures", [])).lower()
     return any(marker in model_type or marker in architectures for marker in markers) or bool(config.get("vision_config"))
 
 
@@ -2803,6 +2805,7 @@ def create_evaluation(body: EvaluationRequest) -> dict[str, Any]:
         raise HTTPException(400, "Choose a supported benchmark. See GET /api/benchmarks.")
     exported_model, export_record = _resolve_evaluation_export(body.export_id)
     runtime = "mlx" if exported_model else body.runtime
+    requested_model = body.model
     model_id = exported_model or body.model
     adapter_path = None if exported_model else body.adapter_path
     if runtime not in ENGINES:
@@ -2832,6 +2835,8 @@ def create_evaluation(body: EvaluationRequest) -> dict[str, Any]:
     if not needs["ready"]:
         return dependency_response("benchmark_datasets", needs)
     checkpoint_path = _resolve_model_argument(model_id) if runtime == "mlx" else model_id
+    if runtime == "mlx":
+        model_id = checkpoint_path
     if runtime == "mlx" and (_is_mlx_vlm_checkpoint(checkpoint_path) or body.benchmark == "chartqa"):
         needs = deps.check("mlx_vision")
         if not needs["ready"]:
@@ -2839,7 +2844,7 @@ def create_evaluation(body: EvaluationRequest) -> dict[str, Any]:
     eval_id = uuid.uuid4().hex[:12]
     folder = EVALUATIONS / eval_id
     folder.mkdir(parents=True)
-    meta = {"id": eval_id, "kind": "evaluation", "benchmark": body.benchmark, "model": model_id, "model_label": (export_record.get("model_metadata", {}).get("name") or Path(model_id).name) if export_record else model_id, "runtime": runtime, "export_id": body.export_id, "export_format": export_record.get("format") if export_record else None, "adapter_path": adapter_path if runtime in {"mlx", "transformers"} else None, "max_samples": body.max_samples, "max_new_tokens": body.max_new_tokens, "reasoning_effort": body.reasoning_effort, "cost_limit": body.cost_limit, "status": "queued", "progress": 0, "step": 0, "iterations": body.max_samples, "created_at": now(), "logs": []}
+    meta = {"id": eval_id, "kind": "evaluation", "benchmark": body.benchmark, "model": model_id, "model_label": (export_record.get("model_metadata", {}).get("name") or Path(model_id).name) if export_record else requested_model, "runtime": runtime, "export_id": body.export_id, "export_format": export_record.get("format") if export_record else None, "adapter_path": adapter_path if runtime in {"mlx", "transformers"} else None, "max_samples": body.max_samples, "max_new_tokens": body.max_new_tokens, "reasoning_effort": body.reasoning_effort, "cost_limit": body.cost_limit, "status": "queued", "progress": 0, "step": 0, "iterations": body.max_samples, "created_at": now(), "logs": []}
     (folder / "evaluation.json").write_text(json.dumps(meta, indent=2), encoding="utf-8")
     with LOCK:
         JOBS[eval_id] = meta
@@ -2883,6 +2888,8 @@ def create_evaluation_suite(body: EvaluationSuiteRequest) -> Any:
     if not needs["ready"]:
         return dependency_response("benchmark_datasets", needs)
     checkpoint_path = _resolve_model_argument(model_id) if runtime == "mlx" else model_id
+    if runtime == "mlx":
+        model_id = checkpoint_path
     if runtime == "mlx" and (_is_mlx_vlm_checkpoint(checkpoint_path) or "chartqa" in benchmarks):
         needs = deps.check("mlx_vision")
         if not needs["ready"]:
