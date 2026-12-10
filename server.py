@@ -1216,10 +1216,13 @@ def start_job(job_id: str, command: list[str], env: dict[str, str] | None = None
             if code == 0:
                 with LOCK:
                     completed_job = dict(JOBS[job_id])
-                if completed_job.get("kind") == "export" and completed_job.get("format") == "ternary":
+                if completed_job.get("kind") == "export" and completed_job.get("format") in {"ternary", "ternary_mlx"}:
                     try:
                         from ternary_quant import verify_ternary_artifact
-                        verification = verify_ternary_artifact(completed_job.get("output", ""))
+                        ternary_output = Path(completed_job.get("output", ""))
+                        if completed_job.get("format") == "ternary_mlx":
+                            ternary_output = ternary_output / "Ternary"
+                        verification = verify_ternary_artifact(ternary_output)
                         with LOCK:
                             JOBS[job_id]["ternary_verification"] = verification
                             JOBS[job_id]["logs"].append({"time": now(), "text": "Ternary artifact verified: " + str(verification["quantized_matrices"]) + " matrices · " + str(verification["quantized_parameters"]) + " quantized parameters."})
@@ -1231,6 +1234,8 @@ def start_job(job_id: str, command: list[str], env: dict[str, str] | None = None
                 if code == 0 and completed_job.get("kind") == "export":
                     export_format = str(completed_job.get("format") or "mlx")
                     metadata_target = completed_job.get("working_output") if export_format == "huggingface" else completed_job.get("output")
+                    if export_format == "ternary_mlx" and metadata_target:
+                        metadata_target = str(Path(metadata_target) / "MLX")
                     try:
                         from model_metadata import apply_export_metadata, publish_to_hub
 
@@ -3529,19 +3534,19 @@ def export_model(body: ExportRequest) -> dict[str, Any]:
     metal, message = cached_metal_status()
     if not metal:
         raise HTTPException(503, message)
-    if body.format not in {"mlx", "gguf", "huggingface", "ternary"}:
-        raise HTTPException(400, "Choose MLX, GGUF, Hugging Face, or Forge Ternary export.")
+    if body.format not in {"mlx", "gguf", "huggingface", "ternary", "ternary_mlx"}:
+        raise HTTPException(400, "Choose MLX, GGUF, Hugging Face, Forge Ternary, or Ternary + MLX export.")
     if body.format == "huggingface" and not re.fullmatch(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+", body.repo_id or ""):
         raise HTTPException(400, "Enter a Hugging Face repository as account/model.")
     if body.format == "huggingface" and body.destination_path:
         raise HTTPException(400, "For Hugging Face exports, use the destination repository field.")
-    if body.format == "ternary" and body.ternary_group_size not in {64, 128, 256}:
+    if body.format in {"ternary", "ternary_mlx"} and body.ternary_group_size not in {64, 128, 256}:
         raise HTTPException(400, "Ternary group size must be 64, 128, or 256.")
-    if body.format == "ternary" and not 0.25 <= body.ternary_threshold <= 1.5:
+    if body.format in {"ternary", "ternary_mlx"} and not 0.25 <= body.ternary_threshold <= 1.5:
         raise HTTPException(400, "Ternary threshold must be between 0.25 and 1.5.")
 
     # All standalone conversions and ternary exports need the local MLX toolchain.
-    if body.source_type == "base_model" or body.format == "ternary":
+    if body.source_type == "base_model" or body.format in {"ternary", "ternary_mlx"}:
         needs = deps.check("mlx_training")
         if not needs["ready"]:
             return dependency_response("mlx_training", needs)
@@ -3643,12 +3648,13 @@ def export_model(body: ExportRequest) -> dict[str, Any]:
         command.append("--preserve-vision" if body.ternary_preserve_vision else "--quantize-vision")
         if body.repo_id:
             command += ["--repo-id", body.repo_id]
-    elif body.format == "ternary":
+    elif body.format in {"ternary", "ternary_mlx"}:
+        ternary_destination = Path(destination) / "Ternary" if body.format == "ternary_mlx" else Path(destination)
         command = [
             sys.executable, str(ROOT / "ternary_export.py"),
             "--model", model_argument,
             "--adapter-path", str(adapter),
-            "--save-path", str(destination),
+            "--save-path", str(ternary_destination),
             "--group-size", str(body.ternary_group_size),
             "--threshold", str(body.ternary_threshold),
             "--threshold-mode", body.ternary_threshold_mode,
@@ -3656,6 +3662,8 @@ def export_model(body: ExportRequest) -> dict[str, Any]:
         command.append("--preserve-embeddings" if body.ternary_preserve_embeddings else "--no-preserve-embeddings")
         if not body.ternary_preserve_vision:
             command.append("--quantize-vision")
+        if body.format == "ternary_mlx":
+            command += ["--mlx-output-path", str(Path(destination) / "MLX")]
     else:
         save_path = working_output if working_output is not None else destination
         command = [
@@ -3680,9 +3688,9 @@ def export_model(body: ExportRequest) -> dict[str, Any]:
         "repo_id": repo_destination,
         "working_output": str(working_output) if working_output is not None else None,
         "model_metadata": model_metadata,
-        "ternary_group_size": body.ternary_group_size if body.format == "ternary" else None,
-        "ternary_threshold": body.ternary_threshold if body.format == "ternary" else None,
-        "ternary_threshold_mode": body.ternary_threshold_mode if body.format == "ternary" else None,
+        "ternary_group_size": body.ternary_group_size if body.format in {"ternary", "ternary_mlx"} else None,
+        "ternary_threshold": body.ternary_threshold if body.format in {"ternary", "ternary_mlx"} else None,
+        "ternary_threshold_mode": body.ternary_threshold_mode if body.format in {"ternary", "ternary_mlx"} else None,
         "created_at": now(), "started_at": now(), "started_epoch": time.time(),
     }
     (export_dir / "export.json").write_text(json.dumps(export_record, indent=2), encoding="utf-8")
@@ -3806,6 +3814,8 @@ def update_export_metadata(export_id: str, body: ExportMetadataUpdate) -> dict[s
             metadata_result = {"destination": "https://huggingface.co/" + repo_id}
         else:
             target = Path(str(record.get("output") or "")).expanduser().resolve()
+            if export_format == "ternary_mlx":
+                target = target / "MLX"
             if not target.exists():
                 raise FileNotFoundError("The exported model artifact is no longer at its recorded location.")
             metadata_result = apply_export_metadata(
