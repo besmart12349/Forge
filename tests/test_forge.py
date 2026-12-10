@@ -85,7 +85,12 @@ class ServerTests(unittest.TestCase):
         self.assertIn('event.key==="Enter"&&!event.shiftKey',html)
         self.assertIn("No second generation was started.",html)
         self.assertIn('id="exportDestination"',html)
-        self.assertIn('destination_path:selectedExportFormat==="huggingface"?null:',html)
+        self.assertIn('destination_path:exportFormat==="huggingface"?null:',html)
+        self.assertIn('format:exportFormat,',html)
+        self.assertIn('data-format="ternary_mlx"',html)
+        self.assertIn('id="startTernaryMlxExport"',html)
+        self.assertIn('id="modelDownloadActivity"',html)
+        self.assertIn('id="notifReadBtn"',html)
         self.assertIn('model.cached?"Already downloaded',html)
         for field_id in ("exportDisplayName", "exportDescription", "exportAuthor", "exportVersion",
                          "exportLicense", "exportPipelineTag", "exportLanguages", "exportTags",
