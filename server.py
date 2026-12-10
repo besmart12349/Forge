@@ -1590,6 +1590,7 @@ class EvaluationRequest(BaseModel):
     benchmark: str
     model: str = Field(min_length=2, max_length=240)
     runtime: str = "mlx"
+    export_id: str | None = Field(default=None, max_length=80)
     adapter_path: str | None = None
     endpoint: str | None = None
     api_key: str | None = None
@@ -1610,6 +1611,7 @@ class EvaluationSuiteRequest(BaseModel):
     benchmarks: list[str] = Field(min_length=1, max_length=20)
     model: str = Field(min_length=2, max_length=240)
     runtime: str = "mlx"
+    export_id: str | None = Field(default=None, max_length=80)
     adapter_path: str | None = None
     endpoint: str | None = None
     api_key: str | None = None
@@ -2746,13 +2748,51 @@ def jobs() -> dict[str, Any]:
                 pass
         return {"jobs": sorted((_with_job_timing(item) for item in items), key=lambda item: item.get("started_at", item.get("created_at", "")), reverse=True)}
 
+def _resolve_evaluation_export(export_id: str | None) -> tuple[str | None, dict[str, Any] | None]:
+    """Resolve a completed local MLX or Forge Ternary export for benchmarking."""
+    if not export_id:
+        return None, None
+    export_id = safe_id(export_id)
+    record_path = EXPORTS / export_id / "export.json"
+    if not record_path.is_file():
+        raise HTTPException(404, "The selected exported model was not found.")
+    try:
+        record = json.loads(record_path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError) as exc:
+        raise HTTPException(500, "The selected export record could not be read.") from exc
+    with LOCK:
+        live = JOBS.get(export_id, {})
+        status = live.get("status", record.get("status"))
+    if status != "completed":
+        raise HTTPException(409, "Wait for the export to finish before benchmarking it.")
+    output_format = record.get("format")
+    if output_format not in {"mlx", "ternary"}:
+        raise HTTPException(400, "Benchmarking exported artifacts currently supports MLX and Forge Ternary exports. GGUF and Hub exports need a compatible inference runtime.")
+    output = Path(str(record.get("output") or "")).expanduser().resolve()
+    if not output.is_dir() or not (output / "config.json").is_file():
+        raise HTTPException(400, "The exported model directory is missing config.json. Re-export the model before benchmarking.")
+    if output_format == "ternary":
+        try:
+            from ternary_quant import verify_ternary_artifact
+            verify_ternary_artifact(output)
+        except Exception as exc:
+            raise HTTPException(400, "The Forge Ternary artifact failed verification: " + str(exc)[:500]) from exc
+    return str(output), record
+
+
 @app.post("/api/evaluations")
 def create_evaluation(body: EvaluationRequest) -> dict[str, Any]:
     if body.benchmark not in SUPPORTED_BENCHMARKS:
         raise HTTPException(400, "Choose a supported benchmark. See GET /api/benchmarks.")
-    if body.runtime not in ENGINES:
+    exported_model, export_record = _resolve_evaluation_export(body.export_id)
+    runtime = "mlx" if exported_model else body.runtime
+    model_id = exported_model or body.model
+    adapter_path = None if exported_model else body.adapter_path
+    if runtime not in ENGINES:
         raise HTTPException(400, "Choose one of: " + ", ".join(ENGINES) + ".")
-    if body.runtime in REMOTE_ENGINES:
+    if exported_model and body.runtime not in {"mlx", "transformers"}:
+        raise HTTPException(400, "An exported local model must be benchmarked with a local runtime.")
+    if runtime in REMOTE_ENGINES:
         if body.runtime == "openai_compatible" and not body.endpoint:
             raise HTTPException(400, "Add an endpoint URL in connection settings first.")
         try:
@@ -2760,8 +2800,8 @@ def create_evaluation(body: EvaluationRequest) -> dict[str, Any]:
         except ValueError as exc:
             raise HTTPException(400, str(exc)) from exc
     else:
-        _local_ready(body.runtime)
-        _local_adapter(body.adapter_path, body.runtime)
+        _local_ready(runtime)
+        _local_adapter(adapter_path, runtime)
     if body.benchmark.startswith("swebench_"):
         if not shutil.which("docker"):
             raise HTTPException(400, "SWE-bench requires a running Docker-compatible container runtime. Install and start one first.")
@@ -2774,18 +2814,18 @@ def create_evaluation(body: EvaluationRequest) -> dict[str, Any]:
     needs = deps.check("benchmark_datasets")
     if not needs["ready"]:
         return dependency_response("benchmark_datasets", needs)
-    if body.benchmark == "chartqa" and body.runtime == "mlx":
+    if body.benchmark == "chartqa" and runtime == "mlx":
         needs = deps.check("mlx_vision")
         if not needs["ready"]:
             return dependency_response("mlx_vision", needs)
     eval_id = uuid.uuid4().hex[:12]
     folder = EVALUATIONS / eval_id
     folder.mkdir(parents=True)
-    meta = {"id": eval_id, "kind": "evaluation", "benchmark": body.benchmark, "model": body.model, "runtime": body.runtime, "adapter_path": body.adapter_path if body.runtime in {"mlx", "transformers"} else None, "max_samples": body.max_samples, "max_new_tokens": body.max_new_tokens, "reasoning_effort": body.reasoning_effort, "cost_limit": body.cost_limit, "status": "queued", "progress": 0, "step": 0, "iterations": body.max_samples, "created_at": now(), "logs": []}
+    meta = {"id": eval_id, "kind": "evaluation", "benchmark": body.benchmark, "model": model_id, "model_label": (export_record.get("model_metadata", {}).get("name") or Path(model_id).name) if export_record else model_id, "runtime": runtime, "export_id": body.export_id, "export_format": export_record.get("format") if export_record else None, "adapter_path": adapter_path if runtime in {"mlx", "transformers"} else None, "max_samples": body.max_samples, "max_new_tokens": body.max_new_tokens, "reasoning_effort": body.reasoning_effort, "cost_limit": body.cost_limit, "status": "queued", "progress": 0, "step": 0, "iterations": body.max_samples, "created_at": now(), "logs": []}
     (folder / "evaluation.json").write_text(json.dumps(meta, indent=2), encoding="utf-8")
     with LOCK:
         JOBS[eval_id] = meta
-    request_data = {"id": eval_id, "benchmark": body.benchmark, "model": body.model, "runtime": body.runtime, "adapter_path": (str(_local_adapter(body.adapter_path, body.runtime)) if body.adapter_path else None) if body.runtime in {"mlx", "transformers"} else None, "endpoint": body.endpoint, "api_key": body.api_key, "max_samples": body.max_samples, "cost_limit": body.cost_limit, "max_new_tokens": body.max_new_tokens, "reasoning_effort": body.reasoning_effort, "output": str(folder / "evaluation.json")}
+    request_data = {"id": eval_id, "benchmark": body.benchmark, "model": model_id, "runtime": runtime, "adapter_path": (str(_local_adapter(adapter_path, runtime)) if adapter_path else None) if runtime in {"mlx", "transformers"} else None, "endpoint": body.endpoint, "api_key": body.api_key, "max_samples": body.max_samples, "cost_limit": body.cost_limit, "max_new_tokens": body.max_new_tokens, "reasoning_effort": body.reasoning_effort, "export_id": body.export_id, "output": str(folder / "evaluation.json")}
     start_job(eval_id, [sys.executable, str(ROOT / "benchmark_eval.py")], input_data=json.dumps(request_data))
     return {"id": eval_id, "status": "queued"}
 
@@ -2802,9 +2842,15 @@ def create_evaluation_suite(body: EvaluationSuiteRequest) -> Any:
     if any(key.startswith("swebench_") for key in benchmarks):
         raise HTTPException(400, "SWE-bench requires a separate repository test environment and is not supported by the native benchmark runner.")
 
-    if body.runtime not in ENGINES:
+    exported_model, export_record = _resolve_evaluation_export(body.export_id)
+    runtime = "mlx" if exported_model else body.runtime
+    model_id = exported_model or body.model
+    adapter_path = None if exported_model else body.adapter_path
+    if runtime not in ENGINES:
         raise HTTPException(400, "Choose one of: " + ", ".join(ENGINES) + ".")
-    if body.runtime in REMOTE_ENGINES:
+    if exported_model and body.runtime not in {"mlx", "transformers"}:
+        raise HTTPException(400, "An exported local model must be benchmarked with a local runtime.")
+    if runtime in REMOTE_ENGINES:
         if body.runtime == "openai_compatible" and not body.endpoint:
             raise HTTPException(400, "Add an endpoint URL in connection settings first.")
         try:
@@ -2812,14 +2858,14 @@ def create_evaluation_suite(body: EvaluationSuiteRequest) -> Any:
         except ValueError as exc:
             raise HTTPException(400, str(exc)) from exc
     else:
-        _local_ready(body.runtime)
-        _local_adapter(body.adapter_path, body.runtime)
+        _local_ready(runtime)
+        _local_adapter(adapter_path, runtime)
 
     needs = deps.check("benchmark_datasets")
     if not needs["ready"]:
         return dependency_response("benchmark_datasets", needs)
     if "chartqa" in benchmarks:
-        if body.runtime == "mlx":
+        if runtime == "mlx":
             needs = deps.check("mlx_vision")
             if not needs["ready"]:
                 return dependency_response("mlx_vision", needs)
@@ -2829,8 +2875,8 @@ def create_evaluation_suite(body: EvaluationSuiteRequest) -> Any:
     folder.mkdir(parents=True)
     meta = {
         "id": eval_id, "kind": "evaluation", "benchmark": "suite",
-        "benchmarks": benchmarks, "model": body.model, "runtime": body.runtime,
-        "adapter_path": body.adapter_path if body.runtime in {"mlx", "transformers"} else None,
+        "benchmarks": benchmarks, "model": model_id, "model_label": (export_record.get("model_metadata", {}).get("name") or Path(model_id).name) if export_record else model_id, "runtime": runtime, "export_id": body.export_id, "export_format": export_record.get("format") if export_record else None,
+        "adapter_path": adapter_path if runtime in {"mlx", "transformers"} else None,
         "max_samples": body.max_samples, "max_new_tokens": body.max_new_tokens,
         "reasoning_effort": body.reasoning_effort, "status": "queued", "progress": 0, "step": 0,
         "iterations": len(benchmarks), "created_at": now(), "logs": [],
@@ -2840,12 +2886,12 @@ def create_evaluation_suite(body: EvaluationSuiteRequest) -> Any:
         JOBS[eval_id] = meta
     request_data = {
         "id": eval_id, "benchmark": "suite", "benchmarks": benchmarks,
-        "model": body.model, "runtime": body.runtime,
-        "adapter_path": (str(_local_adapter(body.adapter_path, body.runtime)) if body.adapter_path else None)
-            if body.runtime in {"mlx", "transformers"} else None,
+        "model": model_id, "runtime": runtime,
+        "adapter_path": (str(_local_adapter(adapter_path, runtime)) if adapter_path else None)
+            if runtime in {"mlx", "transformers"} else None,
         "endpoint": body.endpoint, "api_key": body.api_key,
         "max_samples": body.max_samples, "max_new_tokens": body.max_new_tokens,
-        "reasoning_effort": body.reasoning_effort, "output": str(folder / "evaluation.json"),
+        "reasoning_effort": body.reasoning_effort, "export_id": body.export_id, "output": str(folder / "evaluation.json"),
     }
     start_job(eval_id, [sys.executable, str(ROOT / "benchmark_eval.py")], input_data=json.dumps(request_data))
     return {"id": eval_id, "status": "queued", "benchmarks": benchmarks}
