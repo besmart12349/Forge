@@ -277,7 +277,7 @@ setTimeout(hide,4000);
 <div class="grow"></div><div class="profile"><div class="avatar">BW</div><div class="person">Brennan Wells<br><small>Local workspace</small></div></div>
 </aside>
 <main>
-<section id="modelDownloadActivity" class="global-download-activity hidden" role="region" aria-label="Model download progress" aria-live="polite">
+<section id="modelDownloadActivity" class="global-download-activity hidden" role="region" aria-label="Model download progress" aria-live="off">
   <div class="global-download-head"><div><div class="global-download-kicker">MODEL DOWNLOADS</div><strong>Downloading models</strong></div><span id="modelDownloadCount">0 active</span></div>
   <div id="modelDownloadCards"></div>
 </section>
@@ -404,8 +404,10 @@ function notifyProgress(key,title,detail,percent,tag){
  return notify(title,detail,"info",{key:key,persistent:true,progress:percent,tag:tag,silent:true});
 }
 function notifyFinish(key,title,detail,type){
- const existing=forgeNotifications.find(n=>n.key===key);
+ const existingIndex=forgeNotifications.findIndex(n=>n.key===key);
+ const existing=existingIndex>=0?forgeNotifications[existingIndex]:null;
  if(existing&&existing.tag)closeBrowserNotification(existing.tag);
+ if(existingIndex>=0&&existingIndex<forgeNotifUnread)forgeNotifUnread=Math.max(0,forgeNotifUnread-1);
  if(existing)delete forgeDownloadMilestones[key];
  forgeNotifications=forgeNotifications.filter(n=>n.key!==key);
  writeNotificationState();
@@ -434,12 +436,12 @@ function announceJobStarted(j,silent){
 }
 $("notifBtn").onclick=()=>{const panel=$("notifPanel"),opening=panel.classList.contains("hidden");panel.classList.toggle("hidden",!opening);$("notifBtn").setAttribute("aria-expanded",String(opening));if(opening){forgeNotifUnread=0;writeNotificationState();renderNotifications()}};
 $("notifReadBtn").onclick=()=>{forgeNotifUnread=0;writeNotificationState();renderNotifications();toast("All notifications marked as read","success")};
-$("notifClearBtn").onclick=()=>{forgeNotifications=[];forgeNotifUnread=0;writeNotificationState();renderNotifications();toast("Notification history cleared","success")};
+$("notifClearBtn").onclick=()=>{forgeNotifications.forEach(n=>{if(n.tag)closeBrowserNotification(n.tag);if(n.key)delete forgeDownloadMilestones[n.key]});forgeNotifications=[];forgeNotifUnread=0;writeNotificationState();renderNotifications();toast("Notification history cleared","success")};
 $("notifPermBtn").onclick=async()=>{if(!("Notification" in window)){toast("Browser notifications are not supported here","warning");return}try{const p=await Notification.requestPermission();toast(p==="granted"?"Browser alerts enabled":p==="denied"?"Browser alerts blocked in site settings":"Browser alerts not enabled",p==="granted"?"success":"warning");if(p==="granted"){try{new Notification("Browser alerts enabled",{body:"Forge will alert you when training and downloads finish, even while this tab is in the background."})}catch{}}}catch{toast("Could not request browser notification permission","error")}};
 document.addEventListener("keydown",event=>{if(event.key==="Escape"&&!$("notifPanel").classList.contains("hidden")){$("notifPanel").classList.add("hidden");$("notifBtn").setAttribute("aria-expanded","false")}});
 document.addEventListener("pointerdown",event=>{if(!$("notifPanel").classList.contains("hidden")&&!$("notifPanel").contains(event.target)&&!$("notifBtn").contains(event.target)){$("notifPanel").classList.add("hidden");$("notifBtn").setAttribute("aria-expanded","false")}});
 renderNotifications();
-$("notifList").addEventListener("click",event=>{const btn=event.target.closest("[data-dismiss-id]");if(!btn)return;const id=btn.getAttribute("data-dismiss-id");const entry=forgeNotifications.find(n=>n.id===id);if(entry&&entry.tag)closeBrowserNotification(entry.tag);if(entry&&entry.key)delete forgeDownloadMilestones[entry.key];forgeNotifications=forgeNotifications.filter(n=>n.id!==id);writeNotificationState();renderNotifications();});
+$("notifList").addEventListener("click",event=>{const btn=event.target.closest("[data-dismiss-id]");if(!btn)return;const id=btn.getAttribute("data-dismiss-id"),index=forgeNotifications.findIndex(n=>n.id===id);const entry=index>=0?forgeNotifications[index]:null;if(entry&&entry.tag)closeBrowserNotification(entry.tag);if(index>=0&&index<forgeNotifUnread)forgeNotifUnread=Math.max(0,forgeNotifUnread-1);if(entry&&entry.key)delete forgeDownloadMilestones[entry.key];forgeNotifications=forgeNotifications.filter(n=>n.id!==id);writeNotificationState();renderNotifications();});
 async function api(path,opts={}){if(window.location.protocol==="file:")throw Error("This page is running as a local file. Start the Forge Python backend to use this feature.");const response=await fetch(path,opts);let data={};try{data=await response.json()}catch{}if(!response.ok)throw Error(data.detail||("Request failed ("+response.status+")"));return data}
 function go(name){document.querySelectorAll(".page").forEach(p=>p.classList.toggle("active",p.id==="page-"+name));document.querySelectorAll(".nav [data-page]").forEach(b=>b.classList.toggle("active",b.dataset.page===name));$("sidebar").classList.remove("open");if(name==="export"){const model=$("chatModel").value.trim();if(model)$("exportModel").value=model}window.scrollTo(0,0)}
 let chatHasRun=localStorage.getItem("forge.chatHasRun")==="true";
