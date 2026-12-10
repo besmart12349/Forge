@@ -23,7 +23,16 @@ import numpy as np
 FORMAT_NAME = "forge-ternary-v2"
 DATA_FILE = "weights.forgebin"
 PROTECTED_ALWAYS = ("norm", "bias")
-PROTECTED_EMBEDDINGS = ("embed", "embedding", "lm_head", "output", "shared")
+# Match embedding/output-head modules, not arbitrary substrings. In particular,
+# "output" also appears in ordinary attention output projections that should
+# remain eligible for quantization.
+PROTECTED_EMBEDDING_MODULES = {
+    "embed", "embedding", "embeddings", "embed_tokens", "embed_in", "embed_out",
+    "word_embeddings", "token_embeddings", "tok_embeddings", "wte", "shared",
+}
+PROTECTED_OUTPUT_HEAD_MODULES = {
+    "lm_head", "output", "output_layer", "output_projection", "embed_out",
+}
 GROUP_SIZES = (64, 128, 256)
 THRESHOLD_MODES = ("auto", "fixed")
 
@@ -238,7 +247,9 @@ def quantize_weight(
 
         if threshold_mode == "auto":
             best_score = np.full(current_groups, -1.0, dtype=np.float64)
-            for factor in np.linspace(0.25, 1.5, 26, dtype=np.float32):
+            # A 0.0125 factor interval is materially more precise than the
+            # original 0.05 grid while keeping calibration bounded and deterministic.
+            for factor in np.linspace(0.25, 1.5, 101, dtype=np.float32):
                 active_candidate = (absolute >= factor * means[:, None]) & (absolute > 0)
                 counts = active_candidate.sum(axis=1).astype(np.float64)
                 sums = np.where(active_candidate, absolute, 0.0).sum(axis=1, dtype=np.float64)
@@ -339,11 +350,19 @@ def _quantizable_name(
     lower = key.lower()
     if any(token in lower for token in PROTECTED_ALWAYS):
         return False
-    if preserve_embeddings and any(token in lower for token in PROTECTED_EMBEDDINGS):
+    if not lower.endswith("weight"):
+        return False
+    modules = lower[:-len("weight")].rstrip(".").split(".")
+    if preserve_embeddings and any(
+        module in PROTECTED_EMBEDDING_MODULES or module.endswith("_embeddings")
+        for module in modules
+    ):
+        return False
+    if preserve_embeddings and modules and modules[-1] in PROTECTED_OUTPUT_HEAD_MODULES:
         return False
     if preserve_vision and any(token in lower for token in ("vision", "visual", "image", "projector", "connector")):
         return False
-    return lower.endswith("weight")
+    return True
 
 
 def _is_float_dtype(dtype: Any) -> bool:
