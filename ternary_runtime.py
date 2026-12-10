@@ -63,11 +63,24 @@ def materialize_ternary_model(artifact_dir: str | Path, output_dir: str | Path) 
     verification = verify_ternary_artifact(root)
     manifest = json.loads((root / "forge_ternary.json").read_text(encoding="utf-8"))
     config = json.loads((root / "config.json").read_text(encoding="utf-8"))
-    if manifest.get("source_quantization") or config.get("quantization") or config.get("quantization_config"):
-        raise ValueError("This Ternary artifact originated from a quantized checkpoint. Forge cannot safely reconstruct its original quantization metadata yet.")
+    if config.get("quantization") or config.get("quantization_config"):
+        raise ValueError("The Ternary artifact config still contains source quantization metadata. Re-export it with a current Forge build.")
     tensor_map = manifest["tensor_map"]
-    if any(entry.get("source_quantization") for entry in tensor_map.values() if isinstance(entry, dict)):
-        raise ValueError("This Ternary artifact contains preserved quantized tensors and cannot yet be reconstructed safely.")
+    # Matrices already converted to ternary can be reconstructed directly. Any
+    # preserved MLX-packed layers (usually protected embeddings/output heads)
+    # are dequantized here so the resulting MLX folder is a dense, loadable model.
+    preserved_quantized = {
+        name: entry for name, entry in tensor_map.items()
+        if isinstance(entry, dict) and entry.get("kind") == "preserved"
+        and entry.get("source_quantization") and name.endswith(".weight")
+    }
+    skipped_quantization_tensors: set[str] = set()
+    for name in preserved_quantized:
+        prefix = name[:-len(".weight")]
+        skipped_quantization_tensors.add(prefix + ".scales")
+        skipped_quantization_tensors.add(prefix + ".biases")
+    if any(name not in tensor_map for name in skipped_quantization_tensors if not name.endswith(".biases")):
+        raise ValueError("A preserved MLX-quantized weight is missing its companion scales tensor.")
     if output == root or root in output.parents or output in root.parents:
         raise ValueError("The temporary evaluation workspace must be separate from the exported artifact.")
     if output.exists() and any(output.iterdir()):
@@ -87,21 +100,67 @@ def materialize_ternary_model(artifact_dir: str | Path, output_dir: str | Path) 
     header: dict[str, Any] = {}
     offset = 0
     with tempfile.TemporaryFile() as raw:
+        mx = None
+        if preserved_quantized:
+            try:
+                import mlx.core as mx
+            except ImportError as exc:
+                raise RuntimeError("Rebuilding preserved MLX-quantized tensors requires MLX in Forge's Python environment.") from exc
         for name, entry in tensor_map.items():
+            if name in skipped_quantization_tensors:
+                continue
             kind = entry.get("kind")
             if kind == "preserved":
                 descriptor = entry["storage"]
-                dtype = _numpy_dtype(entry.get("dtype") or descriptor["dtype"])
-                shape = tuple(int(dim) for dim in entry.get("shape") or descriptor["shape"])
-                count = int(np.prod(shape, dtype=np.int64)) if shape else 1
-                nbytes = int(descriptor["nbytes"])
-                start = int(descriptor["offset"])
-                raw.write(memoryview(payload[start:start + nbytes]))
+                source_quant = entry.get("source_quantization")
+                if source_quant:
+                    if not name.endswith(".weight"):
+                        raise ValueError("Unexpected preserved quantization metadata on a non-weight tensor: " + name)
+                    prefix = name[:-len(".weight")]
+                    scales_name, biases_name = prefix + ".scales", prefix + ".biases"
+                    scales_entry = tensor_map.get(scales_name)
+                    biases_entry = tensor_map.get(biases_name)
+                    if not isinstance(scales_entry, dict) or scales_entry.get("kind") != "preserved":
+                        raise ValueError("A preserved MLX-quantized weight is missing its scales tensor: " + name)
+                    if biases_entry is not None and biases_entry.get("kind") != "preserved":
+                        raise ValueError("A preserved MLX-quantized weight has an invalid biases tensor: " + name)
+                    bits = int(source_quant.get("bits") or 0)
+                    group_size = int(source_quant.get("group_size") or 0)
+                    mode = str(source_quant.get("mode") or "affine")
+                    if bits not in (2, 4, 8) or group_size < 1 or mode not in {"affine", "mxfp4", "mxfp8", "nvfp4"}:
+                        raise ValueError("Unsupported source MLX quantization metadata on " + name + ".")
+                    packed = _read_array(payload, descriptor)
+                    scales = _read_array(payload, scales_entry["storage"])
+                    biases = _read_array(payload, biases_entry["storage"]) if biases_entry else None
+                    dense = mx.dequantize(
+                        mx.array(packed),
+                        mx.array(scales),
+                        mx.array(biases) if biases is not None else None,
+                        group_size=group_size,
+                        bits=bits,
+                        mode=mode,
+                    )
+                    values = np.asarray(dense.astype(mx.float16))
+                    dtype = np.dtype(np.float16)
+                    shape = tuple(int(dim) for dim in entry.get("shape") or values.shape)
+                    if tuple(values.shape) != shape:
+                        raise ValueError("Dequantized tensor shape does not match the Ternary manifest for " + name + ".")
+                    raw.write(memoryview(np.ascontiguousarray(values)).cast("B"))
+                    nbytes = int(values.nbytes)
+                    del packed, scales, biases, dense, values
+                else:
+                    dtype = _numpy_dtype(entry.get("dtype") or descriptor["dtype"])
+                    shape = tuple(int(dim) for dim in entry.get("stored_shape") or descriptor["shape"])
+                    nbytes = int(descriptor["nbytes"])
+                    start = int(descriptor["offset"])
+                    raw.write(memoryview(payload[start:start + nbytes]))
             elif kind == "ternary":
                 codes = _read_array(payload, entry["codes_storage"])
                 scales = _read_array(payload, entry["scales_storage"])
                 values = dequantize_weight(codes, scales, tuple(entry["shape"]), int(entry["group_size"]))
-                dtype = _numpy_dtype(entry["source_dtype"])
+                # MLX's packed source weights are dequantized to dense float16
+                # before ternarization, so their reconstructed weights use F16.
+                dtype = np.dtype(np.float16) if entry.get("source_quantization") else _numpy_dtype(entry["source_dtype"])
                 values = values.astype(dtype, copy=False)
                 shape = tuple(int(dim) for dim in values.shape)
                 raw.write(memoryview(np.ascontiguousarray(values)).cast("B"))
