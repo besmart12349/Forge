@@ -246,22 +246,32 @@ def quantize_weight(
         factors = np.full(current_groups, float(threshold_factor), dtype=np.float32)
 
         if threshold_mode == "auto":
-            best_score = np.full(current_groups, -1.0, dtype=np.float64)
-            # A 0.0125 factor interval is materially more precise than the
-            # original 0.05 grid while keeping calibration bounded and deterministic.
-            for factor in np.linspace(0.25, 1.5, 101, dtype=np.float32):
-                active_candidate = (absolute >= factor * means[:, None]) & (absolute > 0)
-                counts = active_candidate.sum(axis=1).astype(np.float64)
-                sums = np.where(active_candidate, absolute, 0.0).sum(axis=1, dtype=np.float64)
-                # Score the scale after FP16 storage rounding, not only its
-                # ideal FP32 value. Maximizing this is exactly minimizing the
-                # group's squared reconstruction error for that candidate.
-                candidate_scale = np.divide(sums, counts, out=np.zeros_like(sums), where=counts > 0)
-                candidate_scale = candidate_scale.astype(np.float16).astype(np.float64)
-                score = 2.0 * sums * candidate_scale - counts * np.square(candidate_scale)
-                better = score > best_score
-                factors[better] = factor
-                best_score[better] = score[better]
+            # Every distinct nonzero magnitude defines a possible active-set
+            # boundary. Testing midpoints between adjacent sorted magnitudes
+            # finds the exact best threshold for this group (within the allowed
+            # factor range), rather than approximating it with a fixed grid.
+            ordered = np.sort(absolute, axis=1)[:, ::-1]
+            following = np.concatenate(
+                (ordered[:, 1:], np.zeros((current_groups, 1), dtype=np.float32)), axis=1
+            )
+            boundaries = (ordered > following) & (ordered > 0)
+            midpoint = (ordered.astype(np.float64) + following.astype(np.float64)) * 0.5
+            candidate_factors = midpoint / means[:, None].astype(np.float64)
+            valid = boundaries & (candidate_factors >= 0.25) & (candidate_factors <= 1.5)
+
+            cumulative = np.cumsum(ordered, axis=1, dtype=np.float64)
+            counts = np.arange(1, group_size + 1, dtype=np.float64)[None, :]
+            candidate_scales = (cumulative / counts).astype(np.float16).astype(np.float64)
+            # Score using the scale after FP16 rounding, matching the values
+            # that will actually be written to the artifact.
+            scores = 2.0 * cumulative * candidate_scales - counts * np.square(candidate_scales)
+            scores[~valid] = -np.inf
+            best_indices = np.argmax(scores, axis=1)
+            has_candidate = valid.any(axis=1)
+            rows = np.arange(current_groups)
+            factors[has_candidate] = candidate_factors[rows[has_candidate], best_indices[has_candidate]].astype(np.float32)
+            del ordered, following, boundaries, midpoint, candidate_factors
+            del valid, cumulative, counts, candidate_scales, scores, best_indices, rows
 
         active = (absolute >= factors[:, None] * means[:, None]) & (absolute > 0)
         active_counts = active.sum(axis=1).astype(np.float32)
