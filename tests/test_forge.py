@@ -424,6 +424,7 @@ class CacheTests(unittest.TestCase):
         d = self._hub / dirname / "snapshots" / "abc"
         d.mkdir(parents=True)
         (d / "config.json").write_text("{}")
+        (d / "model.safetensors").write_bytes(b"weights")
         return d
 
     def test_decode_preserves_double_hyphen_and_single_segment(self):
@@ -436,11 +437,15 @@ class CacheTests(unittest.TestCase):
         self._complete("models--org--model--v2")
         self._complete("models--gpt2")
         (self._hub / "models--org--incomplete-model" / "snapshots").mkdir(parents=True)
+        config_only = self._hub / "models--org--config-only" / "snapshots" / "abc"
+        config_only.mkdir(parents=True)
+        (config_only / "config.json").write_text("{}")
         models = self.server.cached_models()
         self.assertIn("mlx-community/Qwen2.5-1.5B-Instruct-4bit", models)
         self.assertIn("org/model--v2", models)
         self.assertIn("gpt2", models)
         self.assertNotIn("org/incomplete-model", models)
+        self.assertNotIn("org/config-only", models)
         self.assertNotIn("org/model/v2", models)
 
     def test_cleanup_removes_only_incomplete_and_respects_pins(self):
@@ -482,6 +487,35 @@ class CacheTests(unittest.TestCase):
         folder.mkdir()
         (folder/"weights.safetensors").write_bytes(b"weights")
         self.assertEqual(self.server._resolve_model_argument("locally-exported"),str(folder.resolve()))
+
+    def test_sharded_snapshot_requires_every_indexed_weight_file(self):
+        folder = self._complete("models--org--sharded") 
+        (folder / "model.safetensors").unlink()
+        index = {
+            "metadata": {"total_size": 10},
+            "weight_map": {
+                "layer.0.weight": "model-00001-of-00002.safetensors",
+                "layer.1.weight": "model-00002-of-00002.safetensors",
+            },
+        }
+        (folder / "model.safetensors.index.json").write_text(json.dumps(index))
+        (folder / "model-00001-of-00002.safetensors").write_bytes(b"part-1")
+        self.assertFalse(self.server._local_model_dir_is_complete(folder))
+        (folder / "model-00002-of-00002.safetensors").write_bytes(b"part-2")
+        self.assertTrue(self.server._local_model_dir_is_complete(folder))
+
+    def test_ministral3_is_detected_and_uses_verified_mlx_checkpoint(self):
+        model = "mistralai/Ministral-3-3B-Base-2512"
+        self.assertTrue(self.server._is_ministral3_model(model))
+        self.assertTrue(self.server._is_ministral3_model("local-model", {"model_type": "mistral3"}))
+        self.assertEqual(
+            self.server._resolve_mlx_vlm_model(model),
+            "mlx-community/Ministral-3-3B-Base-2512-bf16",
+        )
+        self.assertEqual(
+            self.server._resolve_mlx_vlm_model("mlx-community/Ministral-3-3B-Base-2512-bf16"),
+            "mlx-community/Ministral-3-3B-Base-2512-bf16",
+        )
 
 class DownloadTests(unittest.TestCase):
     """Model downloads with progress: validation, states, failure handling."""
