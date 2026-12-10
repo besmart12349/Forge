@@ -57,6 +57,17 @@ class TernaryPackingTests(unittest.TestCase):
         self.assertTrue(0.0 <= automatic["zero_fraction"] <= 1.0)
         self.assertTrue(-1.0 <= automatic["cosine_similarity"] <= 1.0)
 
+    def test_auto_threshold_uses_finer_calibration_grid(self):
+        rng = np.random.default_rng(987)
+        matrix = rng.normal(size=(1, 64)).astype(np.float32)
+        _, _, _, stats = quantize_weight(
+            matrix, group_size=64, threshold_mode="auto", return_stats=True
+        )
+        # One group is calibrated, so the selected factor must lie on the
+        # refined 0.0125 grid (rather than the previous 0.05 grid).
+        steps = stats["threshold_factor_mean"] / 0.0125
+        self.assertAlmostEqual(steps, round(steps), places=4)
+
     def test_large_matrix_crosses_internal_group_batch_boundary(self):
         matrix = np.linspace(-2.0, 2.0, 64 * 8193, dtype=np.float32).reshape(1, -1)
         packed, scales, padding, stats = quantize_weight(
@@ -90,8 +101,14 @@ class TernaryPackingTests(unittest.TestCase):
     def test_protected_tensors(self):
         matrix = np.ones((4, 4), dtype=np.float16)
         self.assertTrue(should_quantize_weight("model.layers.0.self_attn.q_proj.weight", matrix))
+        self.assertTrue(should_quantize_weight("model.layers.0.self_attn.o_proj.weight", matrix))
+        # Legacy architectures name the attention output projection "output.dense";
+        # it is a transformer block weight, not the final language-model head.
+        self.assertTrue(should_quantize_weight("model.layers.0.attention.output.dense.weight", matrix))
         self.assertFalse(should_quantize_weight("model.embed_tokens.weight", matrix))
         self.assertFalse(should_quantize_weight("lm_head.weight", matrix))
+        self.assertFalse(should_quantize_weight("model.output.weight", matrix))
+        self.assertFalse(should_quantize_weight("model.decoder.output_layer.weight", matrix))
         self.assertFalse(should_quantize_weight("model.layers.0.input_layernorm.weight", matrix))
         self.assertFalse(should_quantize_weight("model.layers.0.self_attn.q_proj.bias", matrix))
         self.assertTrue(should_quantize_weight("model.embed_tokens.weight", matrix, preserve_embeddings=False))
