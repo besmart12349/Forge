@@ -1015,7 +1015,7 @@ async function startForgeExport(formatOverride){
     });
     activeJob=result.id;
     try{localStorage.setItem("forge.activeJob",result.id)}catch{/* Job remains active in this tab. */}
-    toast(result.download_started?"Download started · conversion will begin automatically":(exportFormat==="ternary"?"Forge Ternary export queued":"Model export queued"));
+    toast(result.download_started?"Download started · conversion will begin automatically":(exportFormat==="ternary_mlx"?"Ternary + MLX export queued":(exportFormat==="ternary"?"Forge Ternary export queued":"Model export queued")));
     await loadJobs();
     await loadMetrics();
   }catch(err){
