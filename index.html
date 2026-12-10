@@ -968,6 +968,7 @@ function setExportFormat(format){
     ?"Select a Hugging Face model ID, a downloaded Forge model, or a local model directory. Forge automatically downloads Hub models that are not cached."
     :"Uses a completed local MLX training adapter. Switch to Base model to export pretrained weights without training.";
   $("startExport").textContent=selectedExportFormat==="ternary_mlx"?"Export Ternary + MLX":(baseSource?"Download & convert":"Start export");
+  $("startTernaryMlxExport").classList.toggle("hidden",selectedExportFormat==="ternary_mlx");
 }
 document.querySelectorAll(".format[data-format]").forEach(button=>{
   button.addEventListener("click",()=>setExportFormat(button.dataset.format));
