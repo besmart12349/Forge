@@ -214,7 +214,7 @@
       { title:"Run a model", detail:"Open local or connected model chat", group:"Navigate", icon:"03", key:"R", action:function(){ navigate("run"); } },
       { title:"Evaluate benchmarks", detail:"Run model evaluations and compare results", group:"Navigate", icon:"04", action:function(){ navigate("evaluate"); } },
       { title:"Export a model", detail:"Choose MLX, GGUF, Hub, or ternary export", group:"Navigate", icon:"05", action:function(){ navigate("export"); } },
-      { title:"Connections and model cache", detail:"Manage runtimes, servers, and downloaded models", group:"Navigate", icon:"↗", action:function(){ navigate("compute"); } },
+      { title:"Model Manager", detail:"Browse downloaded models, inspect storage, pin, delete, and download checkpoints", group:"Navigate", icon:"M", action:function(){ navigate("compute"); } },
       { title:"Add training data", detail:"Choose one or more local dataset files", group:"Actions", icon:"+", key:"U", action:function(){ var input=$("#upload"); if(input) input.click(); } },
       { title:"Choose base model", detail:"Focus the model ID or local path field", group:"Actions", icon:"M", action:function(){ navigate("prepare"); var input=$("#baseModel"); if(input) input.focus(); } }
     ];
