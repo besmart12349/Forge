@@ -86,7 +86,7 @@ class TernaryRuntimeTests(unittest.TestCase):
             np.testing.assert_array_equal(restored_ternary[0], np.full(64, 2.0, dtype=np.float32))
             np.testing.assert_array_equal(restored_ternary[1], np.full(64, 3.0, dtype=np.float32))
 
-    def test_rejects_preserved_source_quantization_instead_of_guessing(self):
+    def test_rejects_incomplete_artifact_before_reconstruction(self):
         with tempfile.TemporaryDirectory() as temp:
             root = Path(temp) / "ternary"
             root.mkdir()
