@@ -769,22 +769,120 @@ def _snapshot_file_count(path: Path) -> int:
 
 
 _MODEL_FILE_SUFFIXES = (".safetensors", ".bin", ".gguf", ".pt", ".pth")
+_MODEL_INDEX_FILES = ("model.safetensors.index.json", "pytorch_model.bin.index.json")
+MINISTRAL3_MLX_CHECKPOINTS = {
+    "mistralai/Ministral-3-3B-Base-2512": "mlx-community/Ministral-3-3B-Base-2512-bf16",
+}
 
 
 def _local_model_dir_is_complete(path: Path) -> bool:
-    return any(
-        p.is_file() and (p.suffix in _MODEL_FILE_SUFFIXES or p.name in ("config.json", "adapter_config.json"))
-        for p in path.iterdir()
-    ) if path.is_dir() else False
+    """Return true only when a model folder has usable, non-empty weight files.
+
+    A config/tokenizer-only Hugging Face snapshot is not a model. For sharded
+    checkpoints, every shard referenced by the index must exist and be non-empty.
+    This prevents partial snapshots from being selected as ready-to-train models.
+    """
+    if not path.is_dir():
+        return False
+    try:
+        files = [p for p in path.iterdir() if p.is_file() and p.stat().st_size > 0]
+    except OSError:
+        return False
+    weights = [p for p in files if p.suffix.lower() in _MODEL_FILE_SUFFIXES]
+    if not weights:
+        return False
+    has_config = (path / "config.json").is_file() or (path / "adapter_config.json").is_file()
+    if not has_config and not any(p.suffix.lower() == ".gguf" for p in weights):
+        return False
+    for index_name in _MODEL_INDEX_FILES:
+        index_path = path / index_name
+        if not index_path.is_file():
+            continue
+        try:
+            index = json.loads(index_path.read_text(encoding="utf-8"))
+            weight_map = index.get("weight_map") if isinstance(index, dict) else None
+            shards = set(weight_map.values()) if isinstance(weight_map, dict) else set()
+            if not shards:
+                return False
+            for shard in shards:
+                shard_path = (path / str(shard)).resolve()
+                root = path.resolve()
+                if (shard_path != root and root not in shard_path.parents) or not shard_path.is_file() or shard_path.stat().st_size <= 0:
+                    return False
+        except (OSError, ValueError, TypeError):
+            return False
+    # Numbered shard files without an index cannot be loaded reliably.
+    if any(re.search(r"-\d{5}-of-\d{5}\.(?:safetensors|bin)$", p.name) for p in weights):
+        if not any((path / name).is_file() for name in _MODEL_INDEX_FILES):
+            return False
+    return True
+
+
+def _read_model_config(model: str) -> dict[str, Any]:
+    """Read config.json from a local path or any cached HF snapshot, even if partial."""
+    candidates: list[Path] = []
+    local = Path(str(model or "")).expanduser()
+    if local.is_dir():
+        candidates.append(local)
+    else:
+        resolved = _resolve_cached_model_path(str(model or ""))
+        if resolved is not None:
+            candidates.append(resolved)
+        if str(model or "").count("/") == 1 and not str(model).startswith("/"):
+            encoded = "models--" + str(model).replace("/", "--")
+            snapshots = hub_cache_root() / encoded / "snapshots"
+            if snapshots.is_dir():
+                candidates.extend(sorted((p for p in snapshots.iterdir() if p.is_dir()),
+                                         key=lambda p: p.stat().st_mtime, reverse=True))
+    for folder in candidates:
+        try:
+            config = json.loads((folder / "config.json").read_text(encoding="utf-8"))
+            if isinstance(config, dict):
+                return config
+        except (OSError, ValueError):
+            continue
+    return {}
+
+
+def _is_ministral3_model(model: str, config: dict[str, Any] | None = None) -> bool:
+    config = config or _read_model_config(model)
+    architectures = config.get("architectures") or []
+    if isinstance(architectures, str):
+        architectures = [architectures]
+    text_config = config.get("text_config") if isinstance(config.get("text_config"), dict) else {}
+    return (
+        str(model or "").lower().find("ministral-3") >= 0
+        or str(config.get("model_type", "")).lower() == "mistral3"
+        or str(text_config.get("model_type", "")).lower() == "mistral3"
+        or any("Mistral3ForConditionalGeneration" in str(name) for name in architectures)
+    )
+
+
+def _resolve_mlx_vlm_model(model: str) -> str:
+    """Use the published MLX-native conversion for Ministral 3 when the HF source is PyTorch."""
+    value = str(model or "").strip()
+    if value in MINISTRAL3_MLX_CHECKPOINTS:
+        return MINISTRAL3_MLX_CHECKPOINTS[value]
+    if value.startswith("mlx-community/") and "ministral-3-" in value.lower():
+        return value
+    if Path(value).expanduser().is_dir():
+        raise ValueError(
+            "This Ministral 3 folder is a Transformers/PyTorch checkpoint. "
+            "Forge's local MLX-VLM trainer needs an MLX-converted checkpoint. "
+            "Select the official MLX Community BF16 conversion or the original supported Hub model ID."
+        )
+    raise ValueError(
+        "Forge detected the Ministral 3 architecture, but does not yet have a verified MLX conversion "
+        "mapping for this checkpoint. Use a compatible MLX Community Ministral 3 checkpoint."
+    )
 
 
 def cache_model_details() -> list[dict[str, Any]]:
     """Every model Forge can actually use, with cache status.
 
-    A hub directory only counts as a cached model when it holds at least
-    one snapshot file. The old code listed any matching directory, so an
-    interrupted download appeared as a ready model, then "dropped" when
-    the incomplete snapshot was cleaned up or failed to load.
+    A Hub repository counts as cached only when at least one snapshot has
+    non-empty weights and all shards referenced by its index are present.
+    Config-only and interrupted snapshots remain visible to cleanup, not training.
     """
     pins = load_cache_pins()
     details: list[dict[str, Any]] = []
@@ -795,10 +893,15 @@ def cache_model_details() -> list[dict[str, Any]]:
                 continue
             model_id = decode_hub_dir(entry.name)
             files = _snapshot_file_count(entry)
+            snapshots = entry / "snapshots"
+            complete = snapshots.is_dir() and any(
+                _local_model_dir_is_complete(snapshot)
+                for snapshot in snapshots.iterdir() if snapshot.is_dir()
+            )
             details.append({
                 "id": model_id, "source": "hub", "path": str(entry),
                 "size_bytes": _dir_size_unique(entry), "files": files,
-                "complete": files > 0, "pinned": model_id in pins,
+                "complete": complete, "pinned": model_id in pins,
             })
     seen = {d["id"] for d in details}
     if MODELS.is_dir():
@@ -1773,9 +1876,9 @@ def cache_delete(body: CacheAction) -> dict[str, Any]:
 def cache_cleanup() -> dict[str, Any]:
     """Remove only incomplete cached models — never a complete model.
 
-    Incomplete means a hub directory with no snapshot files at all (an
-    interrupted download). Complete models, pinned models, and exported
-    models in forge-data/models are left alone.
+    Incomplete means a Hub directory with no snapshot containing a complete
+    weight set. Complete models, pinned models, and exported models in
+    forge-data/models are left alone.
     """
     removed: list[str] = []
     for detail in cache_model_details():
@@ -1847,7 +1950,14 @@ def _snapshot_download_model(repo_id: str, progress_cb) -> str:
                     downloaded[0] += delta
                 progress_cb(downloaded[0], total_bytes, getattr(self, "desc", "") or "")
 
-    return str(snapshot_download(repo_id, tqdm_class=_ProgressTqdm))
+    snapshot_path = Path(snapshot_download(repo_id, tqdm_class=_ProgressTqdm))
+    if not _local_model_dir_is_complete(snapshot_path):
+        raise RuntimeError(
+            "Hugging Face finished downloading " + repo_id + " but the snapshot has no complete, loadable "
+            "weight set. Forge requires non-empty model weights and, for sharded checkpoints, every shard "
+            "listed in the safetensors index. Retry the download after checking available disk space and network stability."
+        )
+    return str(snapshot_path)
 
 
 def _run_model_download(model_id: str) -> None:
@@ -2250,11 +2360,16 @@ def train(body: TrainRequest) -> dict[str, Any]:
         for key in vstats:
             vstats[key] += stats[key]
     is_vision = vstats["vision_rows"] > 0
-    if is_vision and body.training_mode == "cpt":
-        raise HTTPException(400, "Vision datasets need SFT, not CPT: CPT trains on raw text with no image turns.")
-    if is_vision and body.compute_target == "local" and body.fine_tune_type != "lora":
-        raise HTTPException(400, "Vision training on MLX uses LoRA in Forge.")
-    if is_vision and body.compute_target == "local":
+    model_config = _read_model_config(body.model)
+    is_ministral3 = _is_ministral3_model(body.model, model_config)
+    is_mlx_vlm = is_vision or is_ministral3
+    if is_mlx_vlm and body.training_mode == "cpt":
+        raise HTTPException(400, "This model/data combination requires MLX-VLM SFT. CPT is not supported by the MLX-VLM training path.")
+    if is_mlx_vlm and body.compute_target == "local" and body.fine_tune_type != "lora":
+        raise HTTPException(400, "MLX-VLM training in Forge currently supports LoRA adapters.")
+    if is_ministral3 and body.compute_target != "local":
+        raise HTTPException(400, "Ministral 3 training is currently supported through Forge's local MLX-VLM backend. Remote Transformers training for this architecture is not enabled yet.")
+    if is_mlx_vlm and body.compute_target == "local":
         # The mlx-vlm command Forge builds does not take these options, so
         # accepting them would silently ignore a setting the user chose.
         unsupported = []
@@ -2268,8 +2383,14 @@ def train(body: TrainRequest) -> dict[str, Any]:
             unsupported.append("layer count")
         if body.grad_checkpoint:
             unsupported.append("gradient checkpointing")
+        if body.max_seq_length is not None:
+            unsupported.append("custom maximum sequence length")
+        if body.steps_per_report != 10:
+            unsupported.append("custom reporting interval")
+        if body.validation_fraction > 0 and body.steps_per_eval is not None:
+            unsupported.append("custom validation interval")
         if unsupported:
-            raise HTTPException(400, "Vision training on MLX does not support " + ", ".join(unsupported) + " in Forge yet; unset them or train on remote CUDA.")
+            raise HTTPException(400, "MLX-VLM training in Forge does not support " + ", ".join(unsupported) + " yet; unset them or use a compatible training workflow.")
     if body.training_mode == "cpt" and all(cpt_text_stats(d) is None for d in dataset_dirs):
         raise HTTPException(400, "CPT needs a readable dataset with at least one non-empty text, chat, prompt/completion, or Q+A row.")
     if body.compute_target not in {"local", "ssh_cuda"}:
@@ -2278,8 +2399,10 @@ def train(body: TrainRequest) -> dict[str, Any]:
         metal, message = cached_metal_status()
         if not metal:
             raise HTTPException(503, message)
-        if is_vision and importlib.util.find_spec("mlx_vlm.train") is None:
-            raise HTTPException(503, "Vision training needs the mlx-vlm training extra on this Mac: pip install \"mlx-vlm[train]\".")
+        if is_mlx_vlm:
+            needs_vlm = deps.check("mlx_vision")
+            if not needs_vlm["ready"]:
+                return dependency_response("mlx_vision", needs_vlm)
     else:
         if body.fine_tune_type != "lora":
             raise HTTPException(400, "Remote CUDA training currently supports LoRA adapters.")
@@ -2314,6 +2437,12 @@ def train(body: TrainRequest) -> dict[str, Any]:
         needs = deps.check("mlx_training")
         if not needs["ready"]:
             return dependency_response("mlx_training", needs)
+    model_argument = _resolve_model_argument(body.model) if body.compute_target == "local" else body.model
+    if is_ministral3 and body.compute_target == "local":
+        try:
+            model_argument = _resolve_mlx_vlm_model(body.model)
+        except ValueError as exc:
+            raise HTTPException(400, str(exc)) from exc
     run_id = uuid.uuid4().hex[:12]
     run_dir = RUNS / run_id
     adapter_dir = run_dir / "adapters"
@@ -2362,8 +2491,7 @@ def train(body: TrainRequest) -> dict[str, Any]:
     except Exception:
         shutil.rmtree(run_dir, ignore_errors=True)
         raise
-    model_argument = _resolve_model_argument(body.model) if body.compute_target == "local" else body.model
-    if is_vision and body.compute_target == "local":
+    if is_mlx_vlm and body.compute_target == "local":
         # mlx-vlm training: SFT on completions, LoRA adapter to a file.
         # Only flags shown in mlx-vlm's own training examples are passed;
         # unknown flags would fail the run on the Mac instead of training.
@@ -2377,7 +2505,7 @@ def train(body: TrainRequest) -> dict[str, Any]:
             # Same mlx-lm trainer, but with the chunked CPT loss (cpt_loss.py) that never
             # materialises the full [batch, seq, vocab] logits tensor.
             command = [sys.executable, str(Path(__file__).resolve().parent / "cpt_train.py")] + command[4:]
-    if not (is_vision and body.compute_target == "local"):
+    if not (is_mlx_vlm and body.compute_target == "local"):
         # mlx-lm flags do not apply to the mlx-vlm training command above.
         # Frequent recovery points limit lost work if the OS terminates a
         # memory-heavy CPT process. An explicit user interval still wins.
@@ -2409,17 +2537,22 @@ def train(body: TrainRequest) -> dict[str, Any]:
             command += ["--grad-checkpoint"]
     elif body.max_seq_length:
         command += ["--max-seq-length", str(body.max_seq_length)]
-    if not (is_vision and body.compute_target == "local"):
+    if not (is_mlx_vlm and body.compute_target == "local"):
         if body.grad_checkpoint and "--grad-checkpoint" not in command:
             command += ["--grad-checkpoint"]
         if body.resume_run_id and body.compute_target == "local":
             command += ["--resume-adapter-file", str(resume_file)]
     effective_num_layers = body.num_layers if body.num_layers is not None else (-1 if body.fine_tune_type == "full" else None)
     effective_grad_checkpoint = body.grad_checkpoint or body.training_mode == "cpt"
-    meta = {"id": run_id, "model": body.model, "model_path": model_argument if model_argument != body.model else None, "dataset_id": dataset_id, "dataset_ids": dataset_ids, "dataset_formats": known_formats, "cpt_converted_to_text": body.training_mode == "cpt", "iterations": body.iterations, "learning_rate": body.learning_rate, "batch_size": CPT_BATCH_SIZE if body.training_mode == "cpt" else body.batch_size, "fine_tune_type": body.fine_tune_type, "training_mode": body.training_mode, "reasoning_training": body.reasoning_training, "reasoning_emphasis": body.reasoning_emphasis, "think_rows": think["think_rows"], "think_blocks": think["think_blocks"], "reasoning_rows": think["reasoning_rows"], "reasoning_blocks": think["reasoning_blocks"], "reasoning_answer_rows": think["reasoning_answer_rows"], "reasoning_added_rows": plan.get("reasoning_added_rows", 0), "reasoning_train_percent": plan.get("reasoning_train_percent", 0.0), "vision_rows": vstats["vision_rows"], "image_refs": vstats["image_refs"], "max_seq_length": body.max_seq_length or (CPT_CONTEXT_WINDOW_DEFAULT if body.training_mode == "cpt" else None), "save_every": body.save_every or (10 if body.training_mode == "cpt" else None), "steps_per_report": body.steps_per_report, "seed": body.seed, "num_layers": effective_num_layers, "grad_checkpoint": effective_grad_checkpoint, "validation_fraction": body.validation_fraction, "steps_per_eval": body.steps_per_eval, "train_examples": train_examples, "valid_examples": valid_examples, "adapter_path": str(adapter_dir), "compute_target": body.compute_target, "memory_guard_enabled": body.compute_target == "local", "memory_reserve_gb": 4.0 if body.compute_target == "local" else None, "memory_cap_strategy": "dynamic MLX allocation ceiling with a 4 GB host reserve" if body.compute_target == "local" else None, "status": "queued", "base_parameters": None, "adapter_parameters": None, "total_parameters": None, "parameter_count_source": None, "parameter_count_error": None, "trained_tokens": None, "trained_tokens_approximate": False, "trained_tokens_offset": resume_token_offset, "trained_tokens_offset_approximate": resume_token_offset_approximate, "created_at": now()}
+    meta = {"id": run_id, "model": body.model, "model_path": model_argument if model_argument != body.model else None, "training_backend": ("mlx_vlm" if is_mlx_vlm and body.compute_target == "local" else "mlx_lm" if body.compute_target == "local" else "transformers_peft"), "dataset_id": dataset_id, "dataset_ids": dataset_ids, "dataset_formats": known_formats, "cpt_converted_to_text": body.training_mode == "cpt", "iterations": body.iterations, "learning_rate": body.learning_rate, "batch_size": CPT_BATCH_SIZE if body.training_mode == "cpt" else body.batch_size, "fine_tune_type": body.fine_tune_type, "training_mode": body.training_mode, "reasoning_training": body.reasoning_training, "reasoning_emphasis": body.reasoning_emphasis, "think_rows": think["think_rows"], "think_blocks": think["think_blocks"], "reasoning_rows": think["reasoning_rows"], "reasoning_blocks": think["reasoning_blocks"], "reasoning_answer_rows": think["reasoning_answer_rows"], "reasoning_added_rows": plan.get("reasoning_added_rows", 0), "reasoning_train_percent": plan.get("reasoning_train_percent", 0.0), "vision_rows": vstats["vision_rows"], "image_refs": vstats["image_refs"], "max_seq_length": body.max_seq_length or (CPT_CONTEXT_WINDOW_DEFAULT if body.training_mode == "cpt" else None), "save_every": body.save_every or (10 if body.training_mode == "cpt" else None), "steps_per_report": body.steps_per_report, "seed": body.seed, "num_layers": effective_num_layers, "grad_checkpoint": effective_grad_checkpoint, "validation_fraction": body.validation_fraction, "steps_per_eval": body.steps_per_eval, "train_examples": train_examples, "valid_examples": valid_examples, "adapter_path": str(adapter_dir), "compute_target": body.compute_target, "memory_guard_enabled": body.compute_target == "local", "memory_reserve_gb": 4.0 if body.compute_target == "local" else None, "memory_cap_strategy": "dynamic MLX allocation ceiling with a 4 GB host reserve" if body.compute_target == "local" else None, "status": "queued", "base_parameters": None, "adapter_parameters": None, "total_parameters": None, "parameter_count_source": None, "parameter_count_error": None, "trained_tokens": None, "trained_tokens_approximate": False, "trained_tokens_offset": resume_token_offset, "trained_tokens_offset_approximate": resume_token_offset_approximate, "created_at": now()}
     (run_dir / "run.json").write_text(json.dumps(meta, indent=2), encoding="utf-8")
     with LOCK:
         JOBS[run_id] = {**meta, "kind": "training", "status": "queued", "progress": 0, "step": 0, "loss": None, "logs": []}
+        if is_ministral3:
+            JOBS[run_id]["logs"].append({
+                "time": now(),
+                "text": "Detected Ministral 3. Using the MLX-VLM SFT backend and MLX-native BF16 checkpoint " + model_argument + " (source: " + body.model + ").",
+            })
     if body.compute_target == "ssh_cuda":
         with LOCK:
             JOBS[run_id]["remote_host"] = body.ssh_host
