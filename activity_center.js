@@ -5,7 +5,7 @@
   window.__forgeActivityCenter = true;
   var $ = function (id) { return document.getElementById(id); };
   var ACTIVE = new Set(["queued", "running", "paused", "canceling"]);
-  var jobs = [], downloads = [], busy = false, lastSignature = "";
+  var jobs = [], downloads = [], busy = false, lastSignature = "", currentView = "activity";
   var style = document.createElement("style");
   style.id = "forge-activity-center-css";
   style.textContent = [
@@ -22,6 +22,7 @@
     ".forge-task-state{flex:none;border-radius:5px;padding:3px 6px;background:#f0f2ee;color:#68736a;font-size:8px;text-transform:capitalize}",
     ".forge-task-state.running{background:#edf3fb;color:#38669d}.forge-task-state.completed{background:#eaf3ed;color:#42785e}.forge-task-state.failed{background:#fbedeb;color:#b04739}.forge-task-state.paused{background:#fff3df;color:#8a6529}",
     ".forge-task-progress{height:5px;background:#e9ede7;border-radius:20px;overflow:hidden;margin-top:9px}",
+    ".forge-download-task .forge-task-progress{height:10px}",
     ".forge-task-progress i{display:block;height:100%;width:0;background:#5d8a67;border-radius:20px;transition:width .25s ease}",
     ".forge-task-progress.indeterminate i{width:34%;animation:forge-progress-sweep 1.4s ease-in-out infinite}",
     "@keyframes forge-progress-sweep{from{transform:translateX(-110%)}to{transform:translateX(320%)}}",
@@ -45,6 +46,13 @@
     if (m) return m + "m " + String(r).padStart(2, "0") + "s";
     return r + "s";
   }
+  function fmtBytes(value) {
+    var n = Number(value);
+    if (!Number.isFinite(n) || n < 0) return "—";
+    var units = ["B", "KB", "MB", "GB", "TB"], i = 0;
+    while (n >= 1024 && i < units.length - 1) { n /= 1024; i++; }
+    return (i ? n.toFixed(1) : Math.round(n)) + " " + units[i];
+  }
   function kindName(kind) { return ({training:"Training",evaluation:"Evaluation",export:"Export",download:"Download"})[kind] || "Forge task"; }
   function api(path, options) {
     return fetch(path, options || {}).then(function (response) {
@@ -56,7 +64,7 @@
   }
   function makeTask(task, type) {
     var card = document.createElement("article");
-    card.className = "forge-task";
+    card.className = "forge-task" + (type === "download" ? " forge-download-task" : "");
     var top = document.createElement("div"); top.className = "forge-task-top";
     var copy = document.createElement("div"); copy.style.minWidth = "0";
     var name = document.createElement("div"); name.className = "forge-task-name";
@@ -65,6 +73,7 @@
     var details = [];
     if (task.id) details.push("#" + String(task.id).slice(0, 10));
     if (task.current_stage || task.stage) details.push(task.current_stage || task.stage);
+    if (type === "download" && task.total_bytes) details.push(fmtBytes(task.downloaded_bytes) + " / " + fmtBytes(task.total_bytes));
     if (task.step != null && (task.iterations || task.total_steps)) details.push(task.step + " / " + (task.iterations || task.total_steps) + " steps");
     if (task.eta_seconds != null) details.push("ETA " + fmtDuration(task.eta_seconds));
     if (task.current_file) details.push(task.current_file);
@@ -146,36 +155,47 @@
     count.id = "forgeActivityCount"; count.textContent = "Checking tasks…"; head.append(title, count);
     var cards = document.createElement("div"); cards.id = "forgeActivityCards"; activity.append(head, cards);
     var tabs = document.createElement("div"); tabs.className = "forge-notif-tabs"; tabs.setAttribute("role", "tablist");
-    var activityTab = document.createElement("button"); activityTab.type = "button"; activityTab.textContent = "Activity";
-    activityTab.setAttribute("role", "tab"); activityTab.setAttribute("aria-selected", "true");
-    var historyTab = document.createElement("button"); historyTab.type = "button"; historyTab.textContent = "History";
-    historyTab.setAttribute("role", "tab"); historyTab.setAttribute("aria-selected", "false");
-    function selectTab(which) {
-      var active = which === "activity"; activity.hidden = !active; list.hidden = active;
-      activityTab.setAttribute("aria-selected", String(active)); historyTab.setAttribute("aria-selected", String(!active));
+    function makeTab(label, view) {
+      var tab = document.createElement("button"); tab.type = "button"; tab.textContent = label;
+      tab.setAttribute("role", "tab");
+      tab.addEventListener("click", function () { selectTab(view); });
+      return tab;
     }
-    activityTab.addEventListener("click", function () { selectTab("activity"); });
-    historyTab.addEventListener("click", function () { selectTab("history"); });
-    tabs.append(activityTab, historyTab); panel.insertBefore(tabs, list); panel.insertBefore(activity, list);
+    var activityTab = makeTab("Activity", "activity");
+    var downloadsTab = makeTab("Downloads", "downloads");
+    var historyTab = makeTab("History", "history");
+    function selectTab(which) {
+      currentView = which;
+      var history = which === "history";
+      activity.hidden = history; list.hidden = !history;
+      [activityTab, downloadsTab, historyTab].forEach(function (tab) {
+        tab.setAttribute("aria-selected", String(tab === (which === "activity" ? activityTab : which === "downloads" ? downloadsTab : historyTab)));
+      });
+      if (!history) renderActivity();
+    }
+    tabs.append(activityTab, downloadsTab, historyTab); panel.insertBefore(tabs, list); panel.insertBefore(activity, list);
     selectTab("activity");
   }
 
   function renderActivity() {
     var cards = $("forgeActivityCards"), count = $("forgeActivityCount"); if (!cards || !count) return;
+    var isDownloadsView = currentView === "downloads";
     var activeJobs = jobs.filter(function (job) { return ACTIVE.has(job.status); });
-    var activeDownloads = downloads.filter(function (item) { return item.status === "downloading"; });
-    var all = activeJobs.map(function (job) { return {task:job,type:job.kind}; })
+    var activeDownloads = isDownloadsView ? downloads.slice(0, 8) : downloads.filter(function (item) { return item.status === "downloading"; });
+    var all = (isDownloadsView ? [] : activeJobs.map(function (job) { return {task:job,type:job.kind}; }))
       .concat(activeDownloads.map(function (item) { return {task:item,type:"download"}; }));
-    count.textContent = all.length + " active"; cards.replaceChildren();
+    count.textContent = all.length + (isDownloadsView ? " recent" : " active"); cards.replaceChildren();
     if (!all.length) {
       var empty = document.createElement("div"); empty.className = "forge-activity-empty";
-      empty.textContent = "No active tasks. Training, evaluations, exports, and model downloads will appear here.";
+      empty.textContent = isDownloadsView ? "No model downloads recorded in this session yet." : "No active tasks. Training, evaluations, exports, and model downloads will appear here.";
       cards.appendChild(empty); return;
     }
-    all.sort(function (a,b) {
-      var order = {running:0,downloading:0,queued:1,paused:2,canceling:3};
-      return (order[a.task.status] ?? 4) - (order[b.task.status] ?? 4);
-    });
+    if (!isDownloadsView) {
+      all.sort(function (a,b) {
+        var order = {running:0,downloading:0,queued:1,paused:2,canceling:3};
+        return (order[a.task.status] ?? 4) - (order[b.task.status] ?? 4);
+      });
+    }
     all.forEach(function (entry) { cards.appendChild(makeTask(entry.task, entry.type)); });
   }
 
