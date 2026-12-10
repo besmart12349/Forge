@@ -153,6 +153,24 @@ class ExpandedScoringTests(unittest.TestCase):
             self.assertTrue((Path(temp) / "predictions" / "boolq.jsonl").exists())
             self.assertTrue((Path(temp) / "predictions" / "bbh_logical_deduction.jsonl").exists())
 
+    def test_mlx_vlm_architecture_detection(self):
+        with tempfile.TemporaryDirectory() as temp:
+            model = Path(temp) / "mistral3"
+            model.mkdir()
+            (model / "config.json").write_text(
+                '{"model_type":"mistral3","architectures":["Mistral3ForConditionalGeneration"]}',
+                encoding="utf-8",
+            )
+            self.assertTrue(self.runner._is_mlx_vlm_checkpoint(str(model)))
+
+            text_model = Path(temp) / "qwen"
+            text_model.mkdir()
+            (text_model / "config.json").write_text(
+                '{"model_type":"qwen2","architectures":["Qwen2ForCausalLM"]}',
+                encoding="utf-8",
+            )
+            self.assertFalse(self.runner._is_mlx_vlm_checkpoint(str(text_model)))
+
     def test_swebench_registry_includes_lite_and_verified(self):
         self.assertIn("swebench_lite", self.runner.SUPPORTED_BENCHMARKS)
         self.assertIn("swebench_verified", self.runner.SUPPORTED_BENCHMARKS)
