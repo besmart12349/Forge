@@ -611,7 +611,7 @@ $("downloadModelBtn").onclick=async()=>{
   const s=await api("/api/models/download",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({model_id:id})});
   forgeExpectedModels.add(id);
   if(s.status==="complete"){notify("Model download complete",id+" is now cached on this Mac and ready to use","success");loadModels();loadCache()}
-  else{notifyProgress("download:"+id,"Model downloading",id+" · 0%",0,"forge-download-"+id);loadDownloads()}
+  else{forgeDownloadTracking.add(id);notifyProgress("download:"+id,"Model downloading",id+" · 0%",0,"forge-download-"+id);loadDownloads()}
  }catch(e){toast(e.message,"error")}
 };
 async function cachePin(id,pin){try{await api(pin?"/api/cache/pin":"/api/cache/unpin",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({model_id:id})});loadCache()}catch(e){toast(e.message,"error")}}
