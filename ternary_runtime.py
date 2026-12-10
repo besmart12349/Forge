@@ -73,6 +73,14 @@ def materialize_ternary_model(artifact_dir: str | Path, output_dir: str | Path) 
     if output.exists() and any(output.iterdir()):
         raise FileExistsError("The temporary evaluation workspace is not empty.")
     output.mkdir(parents=True, exist_ok=True)
+    required_bytes = int(manifest.get("original_weight_bytes") or 0)
+    free_bytes = shutil.disk_usage(output.parent).free
+    if required_bytes and free_bytes < int(required_bytes * 1.10):
+        raise RuntimeError(
+            "Not enough free disk space to prepare this Ternary model for benchmarking. "
+            f"Need approximately {required_bytes / (1024 ** 3):.2f} GiB plus 10% headroom; "
+            f"only {free_bytes / (1024 ** 3):.2f} GiB is available."
+        )
 
     data_path = root / manifest["data_file"]
     payload = np.memmap(data_path, mode="r", dtype=np.uint8)
