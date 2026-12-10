@@ -1,4 +1,4 @@
-"""Fuse a local MLX adapter, then create a Forge packed-ternary export."""
+"""Fuse a local MLX or MLX-VLM adapter, then create a Forge packed-ternary export."""
 from __future__ import annotations
 
 import argparse
@@ -11,8 +11,49 @@ from pathlib import Path
 from ternary_quant import quantize_model_directory, verify_ternary_artifact
 
 
+def _is_mlx_vlm_checkpoint(model_path: str | Path) -> bool:
+    path = Path(model_path).expanduser()
+    config_path = path / "config.json" if path.is_dir() else None
+    if not config_path or not config_path.is_file():
+        return False
+    try:
+        config = json.loads(config_path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError):
+        return False
+    model_type = str(config.get("model_type") or "").lower()
+    architectures = " ".join(str(item) for item in config.get("architectures", [])).lower()
+    markers = ("mistral3", "qwen2_vl", "qwen2_5_vl", "qwen3_vl", "llava",
+               "gemma3", "paligemma", "idefics", "smolvlm", "pixtral",
+               "internvl", "minicpmv", "vision")
+    return any(marker in model_type or marker in architectures for marker in markers) or bool(config.get("vision_config"))
+
+
+def fuse_adapter(model_path: str, adapter_path: str, fused_path: Path) -> str:
+    """Fuse through the model's native MLX backend and return the backend label."""
+    if _is_mlx_vlm_checkpoint(model_path):
+        try:
+            from mlx_vlm import load
+            from mlx_vlm.export import export_model
+        except ImportError as exc:
+            raise RuntimeError("This architecture needs MLX-VLM export support. Install or update mlx-vlm in Forge's Python environment.") from exc
+        model, processor = load(model_path, adapter_path=adapter_path)
+        export_model(
+            model, processor, fused_path,
+            model_path=model_path, quantize=False,
+        )
+        return "MLX-VLM"
+    command = [
+        sys.executable, "-m", "mlx_lm", "fuse",
+        "--model", model_path,
+        "--adapter-path", adapter_path,
+        "--save-path", str(fused_path),
+    ]
+    subprocess.run(command, check=True)
+    return "MLX-LM"
+
+
 def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
-    parser = argparse.ArgumentParser(description="Export a fused MLX model in Forge's experimental ternary format.")
+    parser = argparse.ArgumentParser(description="Export a trained MLX adapter in Forge's experimental ternary format.")
     parser.add_argument("--model", required=True)
     parser.add_argument("--adapter-path", required=True)
     parser.add_argument("--save-path", required=True)
@@ -28,17 +69,11 @@ def main(argv: list[str] | None = None) -> int:
     args = parse_args(argv)
     destination = Path(args.save_path).expanduser().resolve()
     destination.parent.mkdir(parents=True, exist_ok=True)
-    print("FORGE_PROGRESS 5 Fusing the trained adapter into the base model.", flush=True)
+    print("FORGE_PROGRESS 5 Fusing the trained adapter with its architecture-native exporter.", flush=True)
     with tempfile.TemporaryDirectory(prefix="forge-ternary-") as temp:
         fused = Path(temp) / "fused"
-        command = [
-            sys.executable, "-m", "mlx_lm", "fuse",
-            "--model", args.model,
-            "--adapter-path", args.adapter_path,
-            "--save-path", str(fused),
-        ]
-        print("Running MLX-LM adapter fusion.", flush=True)
-        subprocess.run(command, check=True)
+        backend = fuse_adapter(args.model, args.adapter_path, fused)
+        print("Adapter fused with " + backend + ".", flush=True)
         print("FORGE_PROGRESS 55 Packing ternary weights by shard.", flush=True)
         report = quantize_model_directory(
             fused,
