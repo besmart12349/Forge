@@ -62,6 +62,7 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser.add_argument("--threshold-mode", choices=("auto", "fixed"), default="auto", help="Auto calibrates a separate MSE-minimizing threshold for each group.")
     parser.add_argument("--preserve-embeddings", action=argparse.BooleanOptionalAction, default=True)
     parser.add_argument("--quantize-vision", action="store_true", help="Allow vision/image matrices to be ternarized.")
+    parser.add_argument("--mlx-output-path", default=None, help="Optional path for an MLX-readable reconstruction of the packed ternary weights.")
     return parser.parse_args(argv)
 
 
@@ -85,9 +86,35 @@ def main(argv: list[str] | None = None) -> int:
             preserve_vision=not args.quantize_vision,
         )
         verification = verify_ternary_artifact(destination)
-    print("FORGE_PROGRESS 100 Forge Ternary artifact saved to " + str(destination), flush=True)
+    result = {
+        "artifact_path": str(destination),
+        "artifact_bytes": report["artifact_bytes"],
+        "quantized_matrices": report["quantized_matrices"],
+        "quantized_parameters": report["quantized_parameters"],
+        "verification": verification,
+    }
+    if args.mlx_output_path:
+        mlx_output = Path(args.mlx_output_path).expanduser().resolve()
+        print("FORGE_PROGRESS 80 Rebuilding an MLX-compatible checkpoint from the ternary weights.", flush=True)
+        from ternary_runtime import materialize_ternary_model
+        mlx_report = materialize_ternary_model(destination, mlx_output)
+        bundle_root = destination.parent
+        (bundle_root / "README.md").write_text(
+            "# Forge Ternary + MLX export\\n\\n"
+            "This bundle contains two representations of the same ternary-quantized model:\\n\\n"
+            "- `Ternary/`: compact Forge packed-ternary artifact.\\n"
+            "- `MLX/`: MLX-readable safetensors checkpoint reconstructed from the ternary weights.\\n\\n"
+            "The MLX checkpoint stores reconstructed ternary-valued weights in their source tensor dtype. "
+            "It is intended for MLX compatibility; it does not retain the packed ternary artifact's storage savings. "
+            "Use the `Ternary/` folder when you need the compact Forge representation.\\n",
+            encoding="utf-8",
+        )
+        result["mlx_model_path"] = str(mlx_output)
+        result["mlx_weight_bytes"] = mlx_report["weight_bytes"]
+    print("FORGE_RESULT " + json.dumps(result, separators=(",", ":")), flush=True)
     print("FORGE_TERNARY_REPORT " + str(report["artifact_bytes"]) + " bytes", flush=True)
     print("FORGE_TERNARY_VERIFIED " + json.dumps(verification, separators=(",", ":")), flush=True)
+    print("FORGE_PROGRESS 100 Forge Ternary export bundle saved to " + str(destination.parent if args.mlx_output_path else destination), flush=True)
     return 0
 
 
