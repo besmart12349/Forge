@@ -859,7 +859,7 @@ def _is_ministral3_model(model: str, config: dict[str, Any] | None = None) -> bo
 
 
 def _resolve_mlx_vlm_model(model: str) -> str:
-    """Use a known MLX-native conversion for Ministral 3 when the HF source is PyTorch."""
+    """Use the published MLX-native conversion for Ministral 3 when the HF source is PyTorch."""
     value = str(model or "").strip()
     if value in MINISTRAL3_MLX_CHECKPOINTS:
         return MINISTRAL3_MLX_CHECKPOINTS[value]
