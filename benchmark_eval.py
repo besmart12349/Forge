@@ -770,20 +770,21 @@ def run_swebench_benchmark(request: dict, folder: Path, generate) -> dict:
 
 
 def _is_mlx_vlm_checkpoint(model_path: str) -> bool:
-    """Detect common MLX-VLM architectures from local model metadata."""
+    """Detect common MLX-VLM architectures from local config or a Hub model ID."""
     path = Path(model_path).expanduser()
-    config_path = path / "config.json" if path.is_dir() else None
-    if not config_path or not config_path.is_file():
-        return False
-    try:
-        config = json.loads(config_path.read_text(encoding="utf-8"))
-    except (OSError, json.JSONDecodeError):
-        return False
-    model_type = str(config.get("model_type") or "").lower()
-    architectures = " ".join(str(item) for item in config.get("architectures", [])).lower()
     markers = ("mistral3", "qwen2_vl", "qwen2_5_vl", "qwen3_vl", "llava",
                "gemma3", "paligemma", "idefics", "smolvlm", "pixtral",
                "internvl", "minicpmv", "vision")
+    identity = str(model_path).lower().replace("-", "_").replace(".", "_")
+    config_path = path / "config.json" if path.is_dir() else None
+    if not config_path or not config_path.is_file():
+        return any(marker in identity for marker in markers)
+    try:
+        config = json.loads(config_path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError):
+        return any(marker in identity for marker in markers)
+    model_type = str(config.get("model_type") or "").lower()
+    architectures = " ".join(str(item) for item in config.get("architectures", [])).lower()
     return any(marker in model_type or marker in architectures for marker in markers) or bool(config.get("vision_config"))
 
 
