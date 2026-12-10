@@ -880,10 +880,9 @@ def _resolve_mlx_vlm_model(model: str) -> str:
 def cache_model_details() -> list[dict[str, Any]]:
     """Every model Forge can actually use, with cache status.
 
-    A hub directory only counts as a cached model when it holds at least
-    one snapshot file. The old code listed any matching directory, so an
-    interrupted download appeared as a ready model, then "dropped" when
-    the incomplete snapshot was cleaned up or failed to load.
+    A Hub repository counts as cached only when at least one snapshot has
+    non-empty weights and all shards referenced by its index are present.
+    Config-only and interrupted snapshots remain visible to cleanup, not training.
     """
     pins = load_cache_pins()
     details: list[dict[str, Any]] = []
@@ -1877,9 +1876,9 @@ def cache_delete(body: CacheAction) -> dict[str, Any]:
 def cache_cleanup() -> dict[str, Any]:
     """Remove only incomplete cached models — never a complete model.
 
-    Incomplete means a hub directory with no snapshot files at all (an
-    interrupted download). Complete models, pinned models, and exported
-    models in forge-data/models are left alone.
+    Incomplete means a Hub directory with no snapshot containing a complete
+    weight set. Complete models, pinned models, and exported models in
+    forge-data/models are left alone.
     """
     removed: list[str] = []
     for detail in cache_model_details():
@@ -2384,6 +2383,12 @@ def train(body: TrainRequest) -> dict[str, Any]:
             unsupported.append("layer count")
         if body.grad_checkpoint:
             unsupported.append("gradient checkpointing")
+        if body.max_seq_length is not None:
+            unsupported.append("custom maximum sequence length")
+        if body.steps_per_report != 10:
+            unsupported.append("custom reporting interval")
+        if body.validation_fraction > 0 and body.steps_per_eval is not None:
+            unsupported.append("custom validation interval")
         if unsupported:
             raise HTTPException(400, "MLX-VLM training in Forge does not support " + ", ".join(unsupported) + " yet; unset them or use a compatible training workflow.")
     if body.training_mode == "cpt" and all(cpt_text_stats(d) is None for d in dataset_dirs):
@@ -2432,6 +2437,12 @@ def train(body: TrainRequest) -> dict[str, Any]:
         needs = deps.check("mlx_training")
         if not needs["ready"]:
             return dependency_response("mlx_training", needs)
+    model_argument = _resolve_model_argument(body.model) if body.compute_target == "local" else body.model
+    if is_ministral3 and body.compute_target == "local":
+        try:
+            model_argument = _resolve_mlx_vlm_model(body.model)
+        except ValueError as exc:
+            raise HTTPException(400, str(exc)) from exc
     run_id = uuid.uuid4().hex[:12]
     run_dir = RUNS / run_id
     adapter_dir = run_dir / "adapters"
@@ -2480,9 +2491,6 @@ def train(body: TrainRequest) -> dict[str, Any]:
     except Exception:
         shutil.rmtree(run_dir, ignore_errors=True)
         raise
-    model_argument = _resolve_model_argument(body.model) if body.compute_target == "local" else body.model
-    if is_ministral3 and body.compute_target == "local":
-        model_argument = _resolve_mlx_vlm_model(body.model)
     if is_mlx_vlm and body.compute_target == "local":
         # mlx-vlm training: SFT on completions, LoRA adapter to a file.
         # Only flags shown in mlx-vlm's own training examples are passed;
