@@ -2748,6 +2748,23 @@ def jobs() -> dict[str, Any]:
                 pass
         return {"jobs": sorted((_with_job_timing(item) for item in items), key=lambda item: item.get("started_at", item.get("created_at", "")), reverse=True)}
 
+def _is_mlx_vlm_checkpoint(model_path: str) -> bool:
+    path = Path(model_path).expanduser()
+    config_path = path / "config.json" if path.is_dir() else None
+    if not config_path or not config_path.is_file():
+        return False
+    try:
+        config = json.loads(config_path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError):
+        return False
+    model_type = str(config.get("model_type") or "").lower()
+    architectures = " ".join(str(item) for item in config.get("architectures", [])).lower()
+    markers = ("mistral3", "qwen2_vl", "qwen2_5_vl", "qwen3_vl", "llava",
+               "gemma3", "paligemma", "idefics", "smolvlm", "pixtral",
+               "internvl", "minicpmv", "vision")
+    return any(marker in model_type or marker in architectures for marker in markers) or bool(config.get("vision_config"))
+
+
 def _resolve_evaluation_export(export_id: str | None) -> tuple[str | None, dict[str, Any] | None]:
     """Resolve a completed local MLX or Forge Ternary export for benchmarking."""
     if not export_id:
@@ -2814,7 +2831,8 @@ def create_evaluation(body: EvaluationRequest) -> dict[str, Any]:
     needs = deps.check("benchmark_datasets")
     if not needs["ready"]:
         return dependency_response("benchmark_datasets", needs)
-    if body.benchmark == "chartqa" and runtime == "mlx":
+    checkpoint_path = _resolve_model_argument(model_id) if runtime == "mlx" else model_id
+    if runtime == "mlx" and (_is_mlx_vlm_checkpoint(checkpoint_path) or body.benchmark == "chartqa"):
         needs = deps.check("mlx_vision")
         if not needs["ready"]:
             return dependency_response("mlx_vision", needs)
@@ -2864,11 +2882,11 @@ def create_evaluation_suite(body: EvaluationSuiteRequest) -> Any:
     needs = deps.check("benchmark_datasets")
     if not needs["ready"]:
         return dependency_response("benchmark_datasets", needs)
-    if "chartqa" in benchmarks:
-        if runtime == "mlx":
-            needs = deps.check("mlx_vision")
-            if not needs["ready"]:
-                return dependency_response("mlx_vision", needs)
+    checkpoint_path = _resolve_model_argument(model_id) if runtime == "mlx" else model_id
+    if runtime == "mlx" and (_is_mlx_vlm_checkpoint(checkpoint_path) or "chartqa" in benchmarks):
+        needs = deps.check("mlx_vision")
+        if not needs["ready"]:
+            return dependency_response("mlx_vision", needs)
 
     eval_id = uuid.uuid4().hex[:12]
     folder = EVALUATIONS / eval_id
