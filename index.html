@@ -583,9 +583,12 @@ async function loadDownloads(){try{
  items.forEach(item=>{
   const model=item.model||"",key="download:"+model;
   if(item.status==="downloading"){
-   forgeDownloadTracking.add(model);
+   const wasTracked=forgeDownloadTracking.has(model);
+   forgeDownloadTracking.add(model);forgeExpectedModels.add(model);
    const bytes=item.total_bytes?" · "+formatDownloadBytes(item.downloaded_bytes)+" / "+formatDownloadBytes(item.total_bytes):"";
-   notifyProgress(key,"Model downloading",model+" · "+item.percent+"%"+bytes+(item.current_file?" · "+item.current_file:""),item.percent,"forge-download-"+model);
+   if(!wasTracked||forgeNotifications.some(n=>n.key===key)){
+    notifyProgress(key,"Model downloading",model+" · "+item.percent+"%"+bytes+(item.current_file?" · "+item.current_file:""),item.percent,"forge-download-"+model);
+   }
   }else if(item.status==="complete"){
    if(forgeDownloadTracking.has(model)||forgeNotifications.some(n=>n.key===key)){
     notifyFinish(key,"Model download complete",model+" is now cached on this Mac and ready to use","success");
