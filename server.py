@@ -2385,7 +2385,7 @@ def train(body: TrainRequest) -> dict[str, Any]:
         if body.grad_checkpoint:
             unsupported.append("gradient checkpointing")
         if unsupported:
-            raise HTTPException(400, "Vision training on MLX does not support " + ", ".join(unsupported) + " in Forge yet; unset them or train on remote CUDA.")
+            raise HTTPException(400, "MLX-VLM training in Forge does not support " + ", ".join(unsupported) + " yet; unset them or use a compatible training workflow.")
     if body.training_mode == "cpt" and all(cpt_text_stats(d) is None for d in dataset_dirs):
         raise HTTPException(400, "CPT needs a readable dataset with at least one non-empty text, chat, prompt/completion, or Q+A row.")
     if body.compute_target not in {"local", "ssh_cuda"}:
@@ -2394,9 +2394,10 @@ def train(body: TrainRequest) -> dict[str, Any]:
         metal, message = cached_metal_status()
         if not metal:
             raise HTTPException(503, message)
-        needs_vlm = deps.check("mlx_vision")
-        if not needs_vlm["ready"]:
-            return dependency_response("mlx_vision", needs_vlm)
+        if is_mlx_vlm:
+            needs_vlm = deps.check("mlx_vision")
+            if not needs_vlm["ready"]:
+                return dependency_response("mlx_vision", needs_vlm)
     else:
         if body.fine_tune_type != "lora":
             raise HTTPException(400, "Remote CUDA training currently supports LoRA adapters.")
