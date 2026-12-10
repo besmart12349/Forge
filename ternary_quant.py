@@ -243,7 +243,7 @@ def quantize_weight(
         if group_end == group_count and padding:
             valid_counts[-1] = group_size - padding
         means = absolute.sum(axis=1) / valid_counts
-        factors = np.full(current_groups, float(threshold_factor), dtype=np.float32)
+        factors = np.full(current_groups, float(threshold_factor), dtype=np.float64)
 
         if threshold_mode == "auto":
             # Every distinct nonzero magnitude defines a possible active-set
@@ -256,7 +256,8 @@ def quantize_weight(
             )
             boundaries = (ordered > following) & (ordered > 0)
             midpoint = (ordered.astype(np.float64) + following.astype(np.float64)) * 0.5
-            candidate_factors = midpoint / means[:, None].astype(np.float64)
+            safe_means = np.where(means > 0, means, 1.0).astype(np.float64)
+            candidate_factors = midpoint / safe_means[:, None]
             valid = boundaries & (candidate_factors >= 0.25) & (candidate_factors <= 1.5)
 
             cumulative = np.cumsum(ordered, axis=1, dtype=np.float64)
@@ -270,7 +271,7 @@ def quantize_weight(
             has_candidate = valid.any(axis=1)
             rows = np.arange(current_groups)
             factors[has_candidate] = candidate_factors[rows[has_candidate], best_indices[has_candidate]].astype(np.float32)
-            del ordered, following, boundaries, midpoint, candidate_factors
+            del ordered, following, boundaries, midpoint, candidate_factors, safe_means
             del valid, cumulative, counts, candidate_scales, scores, best_indices, rows
 
         active = (absolute >= factors[:, None] * means[:, None]) & (absolute > 0)
