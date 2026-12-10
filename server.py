@@ -2923,15 +2923,20 @@ def _resolve_evaluation_export(export_id: str | None) -> tuple[str | None, dict[
     if status != "completed":
         raise HTTPException(409, "Wait for the export to finish before benchmarking it.")
     output_format = record.get("format")
-    if output_format not in {"mlx", "ternary"}:
-        raise HTTPException(400, "Benchmarking exported artifacts currently supports MLX and Forge Ternary exports. GGUF and Hub exports need a compatible inference runtime.")
+    if output_format not in {"mlx", "ternary", "ternary_mlx"}:
+        raise HTTPException(400, "Benchmarking exported artifacts currently supports MLX, Forge Ternary, and Ternary + MLX exports. GGUF and Hub exports need a compatible inference runtime.")
     output = Path(str(record.get("output") or "")).expanduser().resolve()
+    if output_format == "ternary_mlx":
+        ternary_output = output / "Ternary"
+        output = output / "MLX"
+    else:
+        ternary_output = output
     if not output.is_dir() or not (output / "config.json").is_file():
         raise HTTPException(400, "The exported model directory is missing config.json. Re-export the model before benchmarking.")
-    if output_format == "ternary":
+    if output_format in {"ternary", "ternary_mlx"}:
         try:
             from ternary_quant import verify_ternary_artifact
-            verify_ternary_artifact(output)
+            verify_ternary_artifact(ternary_output)
         except Exception as exc:
             raise HTTPException(400, "The Forge Ternary artifact failed verification: " + str(exc)[:500]) from exc
     return str(output), record
