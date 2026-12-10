@@ -151,13 +151,13 @@ def main(argv: list[str] | None = None) -> int:
             mlx_output = output / "MLX"
             mlx_report = materialize_ternary_model(artifact_output, mlx_output)
             (output / "README.md").write_text(
-                "# Forge Ternary + MLX export\\n\\n"
-                "This bundle contains two representations of the same ternary-quantized model:\\n\\n"
-                "- `Ternary/`: compact Forge packed-ternary artifact.\\n"
-                "- `MLX/`: MLX-readable safetensors checkpoint reconstructed from the ternary weights.\\n\\n"
+                "# Forge Ternary + MLX export\n\n"
+                "This bundle contains two representations of the same ternary-quantized model:\n\n"
+                "- `Ternary/`: compact Forge packed-ternary artifact.\n"
+                "- `MLX/`: MLX-readable safetensors checkpoint reconstructed from the ternary weights.\n\n"
                 "The MLX checkpoint stores reconstructed ternary-valued weights in their source tensor dtype. "
                 "It is intended for MLX compatibility; it does not retain the packed ternary artifact's storage savings. "
-                "Use the `Ternary/` folder when you need the compact Forge representation.\\n",
+                "Use the `Ternary/` folder when you need the compact Forge representation.\n",
                 encoding="utf-8",
             )
             result["mlx_model_path"] = str(mlx_output)
