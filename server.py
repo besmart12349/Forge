@@ -986,12 +986,13 @@ def discover_local_checkpoint_dirs() -> list[dict[str, Any]]:
                     if key not in visited:
                         visited.add(key)
                         name = folder.name
+                        is_gguf = any(p.suffix.lower() == ".gguf" for p in folder.iterdir() if p.is_file())
                         found[key] = {
                             "id": key, "name": name, "path": key,
                             "source": "Forge model folder" if resolved.is_relative_to(MODELS.resolve()) else str(root),
-                            "format": "GGUF" if any(p.suffix.lower() == ".gguf" for p in folder.iterdir() if p.is_file()) else "MLX/Transformers checkpoint",
+                            "format": "GGUF" if is_gguf else "MLX/Transformers checkpoint",
                             "kind": "checkpoint", "size_bytes": _dir_size_unique(folder),
-                            "usable_for": ["training", "export", "inference"],
+                            "usable_for": ["inference"] if is_gguf else ["training", "export", "inference"],
                         }
                 except (OSError, ValueError):
                     pass
