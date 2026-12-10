@@ -485,6 +485,7 @@ class CacheTests(unittest.TestCase):
     def test_cached_forge_model_resolves_to_local_folder(self):
         folder=self._models/"locally-exported"
         folder.mkdir()
+        (folder/"config.json").write_text("{}")
         (folder/"weights.safetensors").write_bytes(b"weights")
         self.assertEqual(self.server._resolve_model_argument("locally-exported"),str(folder.resolve()))
 
