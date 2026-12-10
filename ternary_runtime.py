@@ -83,8 +83,8 @@ def materialize_ternary_model(artifact_dir: str | Path, output_dir: str | Path) 
             kind = entry.get("kind")
             if kind == "preserved":
                 descriptor = entry["storage"]
-                dtype = _numpy_dtype(descriptor["dtype"])
-                shape = tuple(int(dim) for dim in descriptor["shape"])
+                dtype = _numpy_dtype(entry.get("dtype") or descriptor["dtype"])
+                shape = tuple(int(dim) for dim in entry.get("shape") or descriptor["shape"])
                 count = int(np.prod(shape, dtype=np.int64)) if shape else 1
                 nbytes = int(descriptor["nbytes"])
                 start = int(descriptor["offset"])
