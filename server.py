@@ -923,6 +923,132 @@ def cached_models() -> list[str]:
     return sorted(d["id"] for d in cache_model_details() if d["complete"])
 
 
+def _local_model_search_roots() -> list[Path]:
+    """Standard local checkpoint locations, plus paths explicitly configured by the user."""
+    home = Path.home()
+    candidates = [
+        MODELS, hub_cache_root(), home / "Models", home / "models", home / "model",
+        home / ".cache" / "lm-studio" / "models",
+        home / ".lmstudio" / "models",
+        home / "Library" / "Application Support" / "LM Studio" / "models",
+    ]
+    configured = os.environ.get("FORGE_MODEL_SEARCH_PATHS", "")
+    candidates.extend(Path(item).expanduser() for item in configured.split(os.pathsep) if item.strip())
+    unique: list[Path] = []
+    seen: set[str] = set()
+    for candidate in candidates:
+        try:
+            resolved = candidate.resolve()
+            key = str(resolved)
+            if key not in seen and resolved.is_dir():
+                seen.add(key)
+                unique.append(resolved)
+        except OSError:
+            continue
+    return unique
+
+
+def discover_local_checkpoint_dirs() -> list[dict[str, Any]]:
+    """Find complete model checkpoints in common local folders without scanning the whole disk."""
+    found: dict[str, dict[str, Any]] = {}
+    visited: set[str] = set()
+    for root in _local_model_search_roots():
+        # HF snapshots are indexed by cache_model_details and need their repo IDs,
+        # not the internal snapshots directory names.
+        if root == hub_cache_root().expanduser().resolve():
+            for detail in cache_model_details():
+                if detail.get("complete"):
+                    path = _resolve_cached_model_path(detail["id"])
+                    if path:
+                        key = str(path.resolve())
+                        found[key] = {
+                            "id": detail["id"], "name": detail["id"], "path": key,
+                            "source": "Hugging Face cache", "format": "MLX/Transformers checkpoint",
+                            "kind": "checkpoint", "size_bytes": detail.get("size_bytes", 0),
+                            "usable_for": ["training", "export", "inference"],
+                        }
+            continue
+        for current, dirs, files in os.walk(root, followlinks=False):
+            folder = Path(current)
+            try:
+                relative_depth = len(folder.relative_to(root).parts)
+            except ValueError:
+                dirs[:] = []
+                continue
+            dirs[:] = [name for name in dirs if not name.startswith(".") and name not in {"node_modules", ".git", "__pycache__", "blobs"}]
+            if relative_depth > 4:
+                dirs[:] = []
+                continue
+            if _local_model_dir_is_complete(folder):
+                try:
+                    resolved = folder.resolve()
+                    key = str(resolved)
+                    if key not in visited:
+                        visited.add(key)
+                        name = folder.name
+                        found[key] = {
+                            "id": key, "name": name, "path": key,
+                            "source": "Forge model folder" if resolved.is_relative_to(MODELS.resolve()) else str(root),
+                            "format": "GGUF" if any(p.suffix.lower() == ".gguf" for p in folder.iterdir() if p.is_file()) else "MLX/Transformers checkpoint",
+                            "kind": "checkpoint", "size_bytes": _dir_size_unique(folder),
+                            "usable_for": ["training", "export", "inference"],
+                        }
+                except (OSError, ValueError):
+                    pass
+                # A checkpoint folder is a leaf for discovery; don't list nested shards as models.
+                dirs[:] = []
+    return sorted(found.values(), key=lambda item: item["name"].casefold())
+
+
+def discover_ollama_models() -> tuple[list[dict[str, Any]], str | None]:
+    """Read locally installed Ollama tags through its documented local HTTP API."""
+    request = urllib.request.Request("http://127.0.0.1:11434/api/tags", headers={"Accept": "application/json"})
+    try:
+        with urllib.request.urlopen(request, timeout=1.5) as response:
+            payload = json.loads(response.read(1_000_000).decode("utf-8"))
+        models = payload.get("models", []) if isinstance(payload, dict) else []
+        return ([{
+            "id": str(item.get("name") or item.get("model") or ""),
+            "name": str(item.get("name") or item.get("model") or ""),
+            "path": None, "source": "Ollama", "format": "Ollama model",
+            "kind": "runtime", "size_bytes": int(item.get("size") or 0),
+            "usable_for": ["inference"],
+        } for item in models if isinstance(item, dict) and (item.get("name") or item.get("model"))], None)
+    except (urllib.error.URLError, TimeoutError, OSError, ValueError, UnicodeDecodeError) as exc:
+        return [], "Ollama is not reachable at 127.0.0.1:11434 (" + str(exc) + ")."
+
+
+def discover_lm_studio_models() -> tuple[list[dict[str, Any]], str | None]:
+    """Read models exposed by a running LM Studio local server."""
+    request = urllib.request.Request("http://127.0.0.1:1234/v1/models", headers={"Accept": "application/json"})
+    try:
+        with urllib.request.urlopen(request, timeout=1.5) as response:
+            payload = json.loads(response.read(1_000_000).decode("utf-8"))
+        models = payload.get("data", []) if isinstance(payload, dict) else []
+        return ([{
+            "id": str(item.get("id") or ""), "name": str(item.get("id") or ""),
+            "path": None, "source": "LM Studio", "format": "Local server model",
+            "kind": "runtime", "size_bytes": 0, "usable_for": ["inference"],
+        } for item in models if isinstance(item, dict) and item.get("id")], None)
+    except (urllib.error.URLError, TimeoutError, OSError, ValueError, UnicodeDecodeError) as exc:
+        return [], "LM Studio server is not reachable at 127.0.0.1:1234 (" + str(exc) + ")."
+
+
+def discover_local_models() -> dict[str, Any]:
+    checkpoints = discover_local_checkpoint_dirs()
+    ollama, ollama_error = discover_ollama_models()
+    lmstudio, lmstudio_error = discover_lm_studio_models()
+    return {
+        "models": checkpoints + ollama + lmstudio,
+        "counts": {
+            "checkpoints": len(checkpoints), "ollama": len(ollama), "lm_studio": len(lmstudio),
+        },
+        "runtime_status": {"ollama": "connected" if ollama else "unavailable", "lm_studio": "connected" if lmstudio else "unavailable"},
+        "warnings": [message for message in (ollama_error, lmstudio_error) if message],
+        "search_roots": [str(path) for path in _local_model_search_roots()],
+    }
+
+
 def _cache_pins_path() -> Path:
     return DATA / "cache-pins.json"
 
@@ -1820,6 +1946,12 @@ def models() -> dict[str, Any]:
     if DEFAULT_MODEL not in items:
         items.insert(0, DEFAULT_MODEL)
     return {"models": items}
+
+
+@app.get("/api/local-models")
+def local_models() -> dict[str, Any]:
+    """Discover usable local checkpoint folders and models exposed by local runtimes."""
+    return discover_local_models()
 
 
 @app.get("/api/cache")
