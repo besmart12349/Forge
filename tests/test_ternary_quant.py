@@ -57,16 +57,29 @@ class TernaryPackingTests(unittest.TestCase):
         self.assertTrue(0.0 <= automatic["zero_fraction"] <= 1.0)
         self.assertTrue(-1.0 <= automatic["cosine_similarity"] <= 1.0)
 
-    def test_auto_threshold_uses_finer_calibration_grid(self):
+    def test_auto_threshold_selects_a_data_adaptive_boundary(self):
         rng = np.random.default_rng(987)
         matrix = rng.normal(size=(1, 64)).astype(np.float32)
         _, _, _, stats = quantize_weight(
             matrix, group_size=64, threshold_mode="auto", return_stats=True
         )
-        # One group is calibrated, so the selected factor must lie on the
-        # refined 0.0125 grid (rather than the previous 0.05 grid).
-        steps = stats["threshold_factor_mean"] / 0.0125
-        self.assertAlmostEqual(steps, round(steps), places=4)
+        mean = np.abs(matrix).mean()
+        selected_cutoff = stats["threshold_factor_mean"] * mean
+        magnitudes = np.sort(np.abs(matrix.reshape(-1)))[::-1]
+        midpoints = (magnitudes[:-1] + magnitudes[1:]) * 0.5
+        self.assertTrue(np.any(np.isclose(selected_cutoff, midpoints, rtol=1e-6, atol=1e-7)))
+        self.assertGreater(stats["active_fraction"], 0.0)
+        self.assertLess(stats["active_fraction"], 1.0)
+
+    def test_auto_threshold_handles_all_zero_groups(self):
+        matrix = np.zeros((1, 64), dtype=np.float32)
+        packed, scales, padding, stats = quantize_weight(
+            matrix, group_size=64, threshold_mode="auto", return_stats=True
+        )
+        decoded = dequantize_weight(packed, scales, matrix.shape, group_size=64)
+        np.testing.assert_array_equal(decoded, matrix)
+        self.assertEqual(stats["active_fraction"], 0.0)
+        self.assertEqual(padding, 0)
 
     def test_large_matrix_crosses_internal_group_batch_boundary(self):
         matrix = np.linspace(-2.0, 2.0, 64 * 8193, dtype=np.float32).reshape(1, -1)
