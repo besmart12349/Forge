@@ -2867,6 +2867,7 @@ def create_evaluation_suite(body: EvaluationSuiteRequest) -> Any:
 
     exported_model, export_record = _resolve_evaluation_export(body.export_id)
     runtime = "mlx" if exported_model else body.runtime
+    requested_model = body.model
     model_id = exported_model or body.model
     adapter_path = None if exported_model else body.adapter_path
     if runtime not in ENGINES:
@@ -2900,7 +2901,7 @@ def create_evaluation_suite(body: EvaluationSuiteRequest) -> Any:
     folder.mkdir(parents=True)
     meta = {
         "id": eval_id, "kind": "evaluation", "benchmark": "suite",
-        "benchmarks": benchmarks, "model": model_id, "model_label": (export_record.get("model_metadata", {}).get("name") or Path(model_id).name) if export_record else model_id, "runtime": runtime, "export_id": body.export_id, "export_format": export_record.get("format") if export_record else None,
+        "benchmarks": benchmarks, "model": model_id, "model_label": (export_record.get("model_metadata", {}).get("name") or Path(model_id).name) if export_record else requested_model, "runtime": runtime, "export_id": body.export_id, "export_format": export_record.get("format") if export_record else None,
         "adapter_path": adapter_path if runtime in {"mlx", "transformers"} else None,
         "max_samples": body.max_samples, "max_new_tokens": body.max_new_tokens,
         "reasoning_effort": body.reasoning_effort, "status": "queued", "progress": 0, "step": 0,
