@@ -769,24 +769,77 @@ def run_swebench_benchmark(request: dict, folder: Path, generate) -> dict:
 
 
 
+def _is_mlx_vlm_checkpoint(model_path: str) -> bool:
+    """Detect common MLX-VLM architectures from local model metadata."""
+    path = Path(model_path).expanduser()
+    config_path = path / "config.json" if path.is_dir() else None
+    if not config_path or not config_path.is_file():
+        return False
+    try:
+        config = json.loads(config_path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError):
+        return False
+    model_type = str(config.get("model_type") or "").lower()
+    architectures = " ".join(str(item) for item in config.get("architectures", [])).lower()
+    markers = ("mistral3", "qwen2_vl", "qwen2_5_vl", "qwen3_vl", "llava",
+               "gemma3", "paligemma", "idefics", "smolvlm", "pixtral",
+               "internvl", "minicpmv", "vision")
+    return any(marker in model_type or marker in architectures for marker in markers) or bool(config.get("vision_config"))
+
+
 def build_generator(request: dict):
-    """Return one reusable generate(messages, max_tokens, image=None) adapter."""
+    """Return one reusable generator for MLX-LM, MLX-VLM, Transformers, or a remote engine."""
     runtime = request["runtime"]
     if runtime == "mlx":
-        state = {"model": None, "tokenizer": None, "sampler": None}
+        model_path = str(request["model"])
+        model_dir = Path(model_path).expanduser()
+        if model_dir.is_dir() and (model_dir / "forge_ternary.json").is_file():
+            temp = tempfile.TemporaryDirectory(prefix="forge-benchmark-ternary-")
+            try:
+                from ternary_runtime import materialize_ternary_model
+                prepared = materialize_ternary_model(model_dir, Path(temp.name) / "model")
+                model_path = prepared["model_path"]
+                print("FORGE_PROGRESS 3 Reconstructed verified Forge Ternary export for MLX evaluation.", flush=True)
+            except Exception:
+                temp.cleanup()
+                raise
+            import atexit
+            atexit.register(temp.cleanup)
+
+        use_vlm = _is_mlx_vlm_checkpoint(model_path)
+        state = {"model": None, "tokenizer": None, "sampler": None, "processor": None}
 
         def run_mlx(messages, max_tokens, image=None):
             if image:
                 from vision_local import mlx_vision_generate
                 return mlx_vision_generate(
-                    request["model"], request.get("adapter_path") or None, messages, image,
+                    model_path, request.get("adapter_path") or None, messages, image,
                     max_tokens, 0.0, 1.0,
+                )
+            if use_vlm:
+                if state["model"] is None:
+                    from mlx_vlm import load
+                    try:
+                        from mlx_vlm import apply_chat_template
+                    except ImportError:
+                        from mlx_vlm.prompt_utils import apply_chat_template
+                    state["model"], state["processor"] = load(
+                        model_path, adapter_path=request.get("adapter_path") or None
+                    )
+                    state["apply_chat_template"] = apply_chat_template
+                prompt = state["apply_chat_template"](
+                    state["processor"], state["model"].config, messages, num_images=0
+                )
+                from mlx_vlm import generate
+                return generate(
+                    state["model"], state["processor"], prompt,
+                    max_tokens=max_tokens, temperature=0.0, verbose=False,
                 )
             if state["model"] is None:
                 from mlx_lm import load
                 from mlx_lm.sample_utils import make_sampler
                 state["model"], state["tokenizer"] = load(
-                    request["model"], adapter_path=request.get("adapter_path") or None
+                    model_path, adapter_path=request.get("adapter_path") or None
                 )
                 state["sampler"] = make_sampler(0.0)
             model, tokenizer = state["model"], state["tokenizer"]
