@@ -673,7 +673,7 @@
       learning_rate: Number($("learningRate").value),
       fine_tune_type: $("fineTuneType").value,
       training_mode: $("trainingMode").value,
-      max_seq_length: $("maxSeqLength").value ? Number($("maxSeqLength").value) : null,
+      max_seq_length: (window.forgeIsMlxVlmSelection && window.forgeIsMlxVlmSelection()) ? null : ($("maxSeqLength").value ? Number($("maxSeqLength").value) : null),
       save_every: $("saveEvery").value ? Number($("saveEvery").value) : null,
       steps_per_report: Number($("stepsPerReport").value) || 10,
       seed: $("trainSeed").value ? Number($("trainSeed").value) : null,
