@@ -11,12 +11,12 @@
   var POLL_MS = 2000;
   var ACTIVE = { queued: 1, running: 1, paused: 1, canceling: 1 };
   var NS = "http://www.w3.org/2000/svg";
+  // Training objective (SFT/CPT) is selected independently from the weight-update method.
   var METHODS = [
-    { id: "lora", label: "LoRA", color: "#2f6fdb", ft: "lora", mode: "sft", text: "Small adapter layers on a full-precision base. Fast, small files, a good default." },
-    { id: "qlora", label: "QLoRA", color: "#1f9d62", ft: "lora", mode: "sft", text: "LoRA on a 4-bit quantized base model. Lowest memory use." },
-    { id: "full", label: "Full fine-tune", color: "#d6a100", ft: "full", mode: "sft", text: "Updates every weight. Most memory. Forge caps the learning rate." },
-    { id: "cpt", label: "Continued pretraining", color: "#d6453d", ft: "lora", mode: "cpt", text: "Learns a new domain from raw text. Follow it with SFT on instructions." },
-    { id: "dora", label: "DoRA", color: "#7a4fd1", ft: "dora", mode: "sft", text: "Weight-decomposed LoRA. Often a little stronger at the same rank." }
+    { id: "lora", label: "LoRA", color: "#2f6fdb", ft: "lora", text: "Small adapter layers on a full-precision base. Fast, small files, a good default." },
+    { id: "qlora", label: "QLoRA", color: "#1f9d62", ft: "lora", text: "LoRA on a 4-bit quantized base model. Lowest memory use." },
+    { id: "full", label: "Full fine-tune", color: "#d6a100", ft: "full", text: "Updates every weight. Most memory. Forge caps the learning rate." },
+    { id: "dora", label: "DoRA", color: "#7a4fd1", ft: "dora", text: "Weight-decomposed LoRA. Compare it experimentally against LoRA." }
   ];
   var METHOD_BY_ID = {};
   METHODS.forEach(function (m) { METHOD_BY_ID[m.id] = m; });
@@ -97,12 +97,11 @@
   var chosen = null;
 
   function currentMethodId() {
-    var mode = $("trainingMode").value, ft = $("fineTuneType").value;
+    var ft = $("fineTuneType").value;
     if (chosen) {
       var pick = METHOD_BY_ID[chosen];
-      if (pick && pick.ft === ft && pick.mode === mode) return chosen;
+      if (pick && pick.ft === ft) return chosen;
     }
-    if (mode === "cpt") return "cpt";
     if (ft === "full") return "full";
     if (ft === "dora") return "dora";
     return /4bit/i.test($("trainModel").value || "") ? "qlora" : "lora";
@@ -112,9 +111,8 @@
     var m = METHOD_BY_ID[id];
     if (!m) return;
     chosen = id;
-    var ft = $("fineTuneType"), mode = $("trainingMode");
+    var ft = $("fineTuneType");
     if (ft.value !== m.ft) { ft.value = m.ft; ft.dispatchEvent(new Event("change")); }
-    if (mode.value !== m.mode) { mode.value = m.mode; mode.dispatchEvent(new Event("change")); }
     if (m.id === "full") {
       var lr = $("learningRate");
       if (Number(lr.value) > 0.00005) { lr.value = "0.00002"; lr.dispatchEvent(new Event("input")); }
@@ -219,7 +217,8 @@
   // ---- Page restructure ---------------------------------------------------------
 
   function restructureTrainPage(page) {
-    var mainIds = ["trainModel", "trainDataset", "iterations", "learningRate", "batchSize", "computeTarget"];
+    // Keep the training objective visible beside the optimizer; SFT is not an optimizer.
+    var mainIds = ["trainModel", "trainDataset", "trainingMode", "iterations", "learningRate", "batchSize", "computeTarget"];
     var card = $("iterations") && $("iterations").closest(".form-card");
     var oldGrid = page.querySelector(".train-grid");
     var head = page.querySelector(".page-head");
