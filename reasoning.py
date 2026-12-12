@@ -24,7 +24,7 @@ EMPHASIS_PROFILES = {
     "ultra": {"target": 0.65, "max_copies": 6},
 }
 
-_THINK_BLOCK_RE = re.compile(r"<(?:think|thinking)>(.*?)</(?:think|thinking)>", re.IGNORECASE | re.DOTALL)
+_THINK_BLOCK_RE = re.compile(r"<(think|thinking)>(.*?)</\\1>", re.IGNORECASE | re.DOTALL)
 _THINK_OPEN_RE = re.compile(r"<(?:think|thinking)>", re.IGNORECASE)
 _REASONING_FIELDS = ("reasoning_content", "analysis", "reasoning", "thinking")
 _REASONING_CHANNELS = {"analysis", "reasoning", "thinking", "thought"}
@@ -125,8 +125,8 @@ def reasoning_stats(rows: list[dict[str, Any]]) -> dict[str, int]:
             reasoning_rows += 1
             reasoning_blocks += max(1, row_tag_count)
             answer_after_trace = any(
-                _THINK_BLOCK_RE.sub("", text).split("<think>", 1)[0].strip()
-                and not _THINK_OPEN_RE.fullmatch(_THINK_BLOCK_RE.sub("", text).strip())
+                bool((matches := list(_THINK_BLOCK_RE.finditer(text)))
+                     and text[matches[-1].end():].strip())
                 for text in answer_texts
             )
             if answer_after_trace or (has_structured and any(text.strip() for text in answer_texts)):
