@@ -1012,7 +1012,7 @@ class MultiDatasetTests(unittest.TestCase):
             {"messages": [{"role": "user", "content": "Q5"}, {"role": "assistant", "content": "<think>Reason 5.</think>Answer 5."}]},
         ]
         jsonl_id = self._upload(client, "reasoning.jsonl",
-            ("".join(json.dumps(row, ensure_ascii=False) + "\\n" for row in jsonl_rows)).encode("utf-8"))
+            ("".join(json.dumps(row, ensure_ascii=False) + "\n" for row in jsonl_rows)).encode("utf-8"))
         try:
             listed = client.get("/api/datasets").json()["datasets"]
             by_id = {item["id"]: item for item in listed}
@@ -1076,7 +1076,7 @@ class MultiDatasetTests(unittest.TestCase):
 
         with tempfile.TemporaryDirectory() as temp:
             dataset = Path(temp)
-            (dataset / "train.jsonl").write_text('{"text":"large corpus placeholder"}\\n', encoding="utf-8")
+            (dataset / "train.jsonl").write_text('{"text":"large corpus placeholder"}\n', encoding="utf-8")
             (dataset / "dataset.json").write_text(json.dumps({
                 "format": "chat", "examples": 100000,
                 "think_rows": 1250, "think_blocks": 1300, "unclosed_think": 0,
