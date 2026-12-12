@@ -65,6 +65,19 @@ class ReasoningDatasetTests(unittest.TestCase):
         self.assertEqual(stats["reasoning_answer_rows"], 3)
         self.assertIsNotNone(validate_reasoning_emphasis(rows, "high"))
 
+    def test_think_tags_match_their_own_closing_tag_and_allow_plain_rows(self):
+        rows = [
+            {"messages": [{"role": "assistant", "content": "<think>Reasoning.</think>Final answer."}]},
+            {"messages": [{"role": "assistant", "content": "<THINKING>Reasoning.</THINKING>Final answer."}]},
+            {"messages": [{"role": "assistant", "content": "Ordinary answer without a think block."}]},
+            {"messages": [{"role": "assistant", "content": "<think>Reasoning.</thinking>Final answer."}]},
+        ]
+        stats = reasoning_stats(rows)
+        self.assertEqual(stats["think_rows"], 3)
+        self.assertEqual(stats["think_blocks"], 2)
+        self.assertEqual(stats["unclosed_think"], 1)
+        self.assertEqual(stats["reasoning_answer_rows"], 2)
+
     def test_structured_reasoning_without_inline_tags_is_valid(self):
         rows = [
             {"messages": [
