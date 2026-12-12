@@ -216,6 +216,31 @@ class ExpandedScoringTests(unittest.TestCase):
         self.assertEqual(self.runner.BENCHMARKS["swebench_full"]["runner"], "swebench")
         self.assertEqual(self.runner.BENCHMARKS["bigcodebench"]["split"], "v0.1.4")
 
+
+    def test_livecodebench_registry_and_test_case_parser(self):
+        self.assertIn("livecodebench", self.runner.SUPPORTED_BENCHMARKS)
+        self.assertEqual(self.runner.BENCHMARKS["livecodebench"]["split"], "release_v6")
+        cases = self.runner._livecodebench_cases('{"inputs":["1\\n","2\\n"],"outputs":["1\\n","2\\n"]}')
+        self.assertEqual(cases, [("1\\n", "1\\n"), ("2\\n", "2\\n")])
+
+    def test_livecodebench_filters_non_python_and_starter_code_tasks(self):
+        supported = {
+            "question_content": "Read an integer and print it.",
+            "private_test_cases": '{"inputs":["1"],"outputs":["1"]}',
+            "metadata": '{"language":"python"}',
+            "starter_code": "",
+        }
+        self.assertTrue(self.runner._livecodebench_supported(supported))
+        self.assertFalse(self.runner._livecodebench_supported(dict(supported, metadata='{"language":"cpp"}')))
+        self.assertFalse(self.runner._livecodebench_supported(dict(supported, starter_code="class Solution:")))
+
+    def test_livecodebench_runner_checks_stdin_stdout(self):
+        passed, detail = self.runner._run_livecodebench_case(
+            "value = input()\\nprint(int(value) * 2)\\n", "21\\n"
+        )
+        self.assertTrue(passed, detail.strip())
+        self.assertEqual(detail.strip(), "42")
+
     def test_bigcodebench_filters_unknown_dependency_tasks(self):
         supported = {
             "entry_point": "task_func",
