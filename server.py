@@ -2615,8 +2615,12 @@ def train(body: TrainRequest) -> dict[str, Any]:
             unsupported.append("layer count")
         if body.grad_checkpoint:
             unsupported.append("gradient checkpointing")
+        # MLX-VLM currently chooses its own sequence handling. The shared
+        # training form has a context-window control for MLX-LM, so ignore
+        # that setting for this backend instead of rejecting an otherwise
+        # valid VLM run. It is deliberately not passed to mlx_vlm.train.
         if body.max_seq_length is not None:
-            unsupported.append("custom maximum sequence length")
+            body.max_seq_length = None
         if body.steps_per_report != 10:
             unsupported.append("custom reporting interval")
         if body.validation_fraction > 0 and body.steps_per_eval is not None:
