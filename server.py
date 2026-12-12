@@ -1665,6 +1665,7 @@ class TrainRequest(BaseModel):
     training_mode: str = "sft"
     reasoning_training: bool = False
     reasoning_emphasis: str = "preserve"
+    vision_training_enabled: bool = False
     max_seq_length: int | None = Field(default=None)
     save_every: int | None = Field(default=None, ge=1, le=100000)
 
@@ -2595,6 +2596,8 @@ def train(body: TrainRequest) -> dict[str, Any]:
     model_config = _read_model_config(body.model)
     is_ministral3 = _is_ministral3_model(body.model, model_config)
     is_mlx_vlm = is_vision or is_ministral3
+    if is_mlx_vlm and not body.vision_training_enabled:
+        raise HTTPException(400, "Vision training is disabled. Enable Vision training (MLX-VLM) in the training settings to use image datasets or vision models.")
     if is_mlx_vlm and body.training_mode == "cpt":
         raise HTTPException(400, "This model/data combination requires MLX-VLM SFT. CPT is not supported by the MLX-VLM training path.")
     if is_mlx_vlm and body.compute_target == "local" and body.fine_tune_type != "lora":
