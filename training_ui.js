@@ -673,6 +673,7 @@
       learning_rate: Number($("learningRate").value),
       fine_tune_type: $("fineTuneType").value,
       training_mode: $("trainingMode").value,
+      vision_training_enabled: $("enableVisionTraining").checked,
       max_seq_length: (window.forgeIsMlxVlmSelection && window.forgeIsMlxVlmSelection()) ? null : ($("maxSeqLength").value ? Number($("maxSeqLength").value) : null),
       save_every: $("saveEvery").value ? Number($("saveEvery").value) : null,
       steps_per_report: Number($("stepsPerReport").value) || 10,
@@ -694,6 +695,7 @@
     var train = trainBody();
     if (!train.dataset_ids.length) { error.textContent = "Upload and select a dataset first."; return; }
     if (!train.model) { error.textContent = "Enter a starting model first."; return; }
+    if (window.forgeIsMlxVlmSelection && window.forgeIsMlxVlmSelection() && !train.vision_training_enabled) { error.textContent = "Vision training is disabled. Enable Vision training (MLX-VLM) to train on image datasets or vision models."; return; }
     var settings = autoSettings();
     var auto = !!settings.on;
     var url = auto ? "/api/autotrain" : "/api/train";
