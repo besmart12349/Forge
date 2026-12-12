@@ -97,6 +97,20 @@ main:has(#page-run.active){
 .hf-model-search-state{padding:10px;font-size:10px;color:#8b928b}
 .hf-model-help{font-size:9px;color:#8e958e;margin-top:5px;line-height:1.45}
 @media(max-width:640px){.hf-model-results{max-height:250px}.hf-model-result{padding:10px}}
+
+/* Dataset upload progress */
+.dataset-upload-progress{display:grid;gap:8px;padding:0 17px 14px}
+.dataset-upload-item{border:1px solid #e5e9e3;border-radius:8px;background:#fbfcfa;padding:10px}
+.dataset-upload-head,.dataset-upload-foot{display:flex;align-items:center;justify-content:space-between;gap:10px}
+.dataset-upload-name{font-size:10px;font-weight:650;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;min-width:0}
+.dataset-upload-percent{font:11px ui-monospace,monospace;font-weight:700;flex:none}
+.dataset-upload-track{height:7px;background:#e9ede7;border-radius:20px;overflow:hidden;margin:8px 0 6px}
+.dataset-upload-fill{height:100%;width:0;background:#568365;border-radius:20px;transition:width .18s ease}
+.dataset-upload-fill.processing{width:100%;background:linear-gradient(90deg,#dfe9df 25%,#6e9877 50%,#dfe9df 75%);background-size:200% 100%;animation:dataset-upload-pulse 1.2s linear infinite}
+.dataset-upload-foot{font-size:9px;color:#89918a}
+.dataset-upload-status{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+@keyframes dataset-upload-pulse{to{background-position:-200% 0}}
+@media(prefers-reduced-motion:reduce){.dataset-upload-fill{transition:none}.dataset-upload-fill.processing{animation:none}}
 </style>
 <link rel="icon" type="image/png" href="/assets/foundation-mark.png">
 <style>
@@ -284,7 +298,7 @@ setTimeout(hide,4000);
 <section class="page active" id="page-prepare"><div class="page-head"><div><div class="eyebrow">Foundation · model workspace</div><h1>Prepare your model</h1><div class="sub">Load training data and choose the base model for a real MLX fine-tune on this Mac.</div></div><div class="button-row"><button class="btn" onclick="document.getElementById('upload').click()">＋ Add dataset</button><button class="btn dark" id="goTrain">Configure training <span>→</span></button></div></div>
 <div class="status-card card"><i class="status-mark" id="metalMark"></i><div class="status-copy"><div class="status-title" id="metalTitle">Checking Apple silicon runtime</div><div class="status-detail" id="metalDetail">Forge checks MLX and Metal access before starting compute jobs.</div></div><span class="tag" id="metalTag">Checking</span></div>
 <div class="steps"><div class="step active"><b>1</b>Prepare</div><div class="step"><b>2</b>Train</div><div class="step"><b>3</b>Run</div><div class="step"><b>4</b>Evaluate</div><div class="step"><b>5</b>Export</div></div>
-<div class="grid prepare-grid"><div class="card"><div class="card-head"><div><div class="card-title">Training datasets</div><div class="card-sub">Upload JSONL/NDJSON/JSON, CSV/TSV, Parquet/Arrow/Feather, gzip datasets, PDFs, Word files, slides, Markdown, HTML, XML, RTF, EPUB, or ZIP vision bundles. Documents become raw-text CPT corpora; structured examples support SFT.</div></div><span class="tag" id="dataCount">0 datasets</span></div><label class="dataset-drop" for="upload"><strong>Choose dataset files</strong><span>Files stay on this Mac · no fixed upload size cap</span></label><input id="upload" type="file" accept=".jsonl,.jsonl.gz,.ndjson,.ndjson.gz,.json,.json.gz,.csv,.csv.gz,.tsv,.tsv.gz,.parquet,.arrow,.feather,.txt,.txt.gz,.md,.md.gz,.markdown,.markdown.gz,.rst,.rst.gz,.html,.html.gz,.htm,.htm.gz,.xml,.xml.gz,.rtf,.rtf.gz,.pdf,.docx,.pptx,.odt,.epub,.zip" multiple hidden><div class="dataset-list" id="datasetList"><div class="empty">No datasets yet. Add OpenAI messages, ShareGPT, Alpaca/Dolly, question/answer, or tabular examples for SFT; source documents for CPT; or ZIP bundles for vision.</div></div></div>
+<div class="grid prepare-grid"><div class="card"><div class="card-head"><div><div class="card-title">Training datasets</div><div class="card-sub">Upload JSONL/NDJSON/JSON, CSV/TSV, Parquet/Arrow/Feather, gzip datasets, PDFs, Word files, slides, Markdown, HTML, XML, RTF, EPUB, or ZIP vision bundles. Documents become raw-text CPT corpora; structured examples support SFT.</div></div><span class="tag" id="dataCount">0 datasets</span></div><label class="dataset-drop" for="upload"><strong>Choose dataset files</strong><span>Files stay on this Mac · no fixed upload size cap</span></label><input id="upload" type="file" accept=".jsonl,.jsonl.gz,.ndjson,.ndjson.gz,.json,.json.gz,.csv,.csv.gz,.tsv,.tsv.gz,.parquet,.arrow,.feather,.txt,.txt.gz,.md,.md.gz,.markdown,.markdown.gz,.rst,.rst.gz,.html,.html.gz,.htm,.htm.gz,.xml,.xml.gz,.rtf,.rtf.gz,.pdf,.docx,.pptx,.odt,.epub,.zip" multiple hidden><div class="dataset-upload-progress" id="datasetUploadProgress" aria-live="polite"></div><div class="dataset-list" id="datasetList"><div class="empty">No datasets yet. Add OpenAI messages, ShareGPT, Alpaca/Dolly, question/answer, or tabular examples for SFT; source documents for CPT; or ZIP bundles for vision.</div></div></div>
 <div class="stack"><div class="card form-card"><div class="form-title">Base model</div><div class="form-copy">Use an MLX-compatible Hugging Face repo or a local model path.</div><div class="field"><label>Model ID or local path</label><input class="input model-id" id="baseModel" list="modelOptions" value="mlx-community/Qwen2.5-1.5B-Instruct-4bit" spellcheck="false"><datalist id="modelOptions"></datalist></div><div class="info">The first use downloads model files from Hugging Face. Forge does not download weights until you start chat or training.</div></div>
 <div class="card form-card"><div class="form-title">Data validation</div><div class="form-copy">Forge validates every example against the MLX-LM dataset schema before training.</div><div class="info" id="validationInfo">Supported: conversational messages, prompt + completion pairs, and text rows. CSV prompt/response columns are converted to JSONL.</div><div style="margin-top:12px" id="validationTag" class="tag">Waiting for dataset</div></div>
 </div></div></section>
@@ -683,7 +697,65 @@ $("trainingMode").addEventListener("change",syncTrainingModeNote);
 $("fineTuneType").addEventListener("change",syncTrainingModeNote);
 $("computeTarget").addEventListener("change",syncTrainingModeNote);
 syncTrainingModeNote();
-$("upload").onchange=async e=>{const uploadedIds=[];for(const file of e.target.files){const form=new FormData();form.append("file",file);try{const row=await api("/api/datasets",{method:"POST",body:form});if(row.id)uploadedIds.push(row.id);toast(row.name+" validated · "+row.examples+" examples")}catch(err){toast(file.name+": "+err.message,"error")}}e.target.value="";window.forgeNewDatasetIds=uploadedIds;await loadDatasets()};
+function formatUploadBytes(bytes){const units=["B","KB","MB","GB","TB"];let n=Math.max(0,Number(bytes)||0),i=0;while(n>=1024&&i<units.length-1){n/=1024;i++}return (i?n.toFixed(1):Math.round(n))+" "+units[i]}
+function uploadDatasetWithProgress(file){
+ return new Promise((resolve,reject)=>{
+  const id="dataset-upload-"+Date.now()+"-"+Math.random().toString(36).slice(2,7),started=Date.now();
+  const host=$("datasetUploadProgress"),item=document.createElement("div");item.className="dataset-upload-item";
+  const head=document.createElement("div");head.className="dataset-upload-head";
+  const name=document.createElement("span");name.className="dataset-upload-name";name.textContent=file.name;
+  const percent=document.createElement("span");percent.className="dataset-upload-percent";percent.textContent="0%";
+  head.append(name,percent);
+  const track=document.createElement("div");track.className="dataset-upload-track";
+  const fill=document.createElement("div");fill.className="dataset-upload-fill";track.appendChild(fill);
+  const foot=document.createElement("div");foot.className="dataset-upload-foot";
+  const status=document.createElement("span");status.className="dataset-upload-status";status.textContent="Starting upload…";
+  const size=document.createElement("span");size.textContent="0 B / "+formatUploadBytes(file.size);
+  foot.append(status,size);item.append(head,track,foot);host.prepend(item);
+  const xhr=new XMLHttpRequest(),form=new FormData();form.append("file",file);
+  let lastMilestone=-1,settled=false;
+  const finish=(ok,value)=>{
+   if(settled)return;settled=true;
+   if(ok){percent.textContent="100%";fill.style.width="100%";fill.classList.remove("processing");status.textContent="Complete · validated";size.textContent=formatUploadBytes(file.size)+" uploaded";
+    if(typeof notify==="function")notify("Dataset upload complete",file.name+" · "+(value.examples||0).toLocaleString()+" examples validated","success",{key:id,persistent:false,tag:id});
+    toast(file.name+" validated · "+(value.examples||0).toLocaleString()+" examples","success");resolve(value);
+   }else{fill.classList.remove("processing");fill.style.background="#b04739";status.textContent="Upload failed";size.textContent="Retry this file";
+    if(typeof notify==="function")notify("Dataset upload failed",file.name+" · "+(value&&value.message?value.message:String(value||"Unknown upload error")),"error",{key:id,persistent:false,tag:id});
+    toast(file.name+": "+(value&&value.message?value.message:String(value||"Upload failed")),"error");reject(value);
+   }
+  };
+  xhr.open("POST","/api/datasets");
+  xhr.upload.addEventListener("progress",event=>{
+   if(!event.lengthComputable)return;
+   const pct=Math.max(0,Math.min(100,Math.round(event.loaded/event.total*100))),elapsed=Math.max(.25,(Date.now()-started)/1000),speed=event.loaded/elapsed,remaining=speed>0?(event.total-event.loaded)/speed:0;
+   percent.textContent=pct+"%";fill.style.width=pct+"%";size.textContent=formatUploadBytes(event.loaded)+" / "+formatUploadBytes(event.total);
+   status.textContent=formatUploadBytes(speed)+"/s · "+(remaining>0?Math.ceil(remaining)+"s left":"Finishing transfer…");
+   if(typeof notify==="function")notify("Uploading dataset · "+pct+"%",file.name+" · "+formatUploadBytes(event.loaded)+" / "+formatUploadBytes(event.total)+" · "+formatUploadBytes(speed)+"/s","info",{key:id,persistent:true,progress:pct,tag:id,silent:true});
+   const milestone=Math.floor(pct/25)*25;
+   if(milestone>lastMilestone&&milestone>0){lastMilestone=milestone;toast(file.name+" · "+pct+"% uploaded");}
+   if(pct>=100){status.textContent="Upload sent · validating dataset…";size.textContent=formatUploadBytes(event.total)+" sent";fill.classList.add("processing");}
+  });
+  xhr.addEventListener("load",()=>{
+   let data=xhr.response;
+   if(!data||typeof data!=="object"){try{data=JSON.parse(xhr.responseText||"{}")}catch{data={}}}
+   if(xhr.status<200||xhr.status>=300){finish(false,new Error(data.detail||("Request failed ("+xhr.status+")")));return}
+   finish(true,data);
+  });
+  xhr.addEventListener("error",()=>finish(false,new Error("Network error while uploading. Check the local Forge server and retry.")));
+  xhr.addEventListener("abort",()=>finish(false,new Error("Upload was canceled.")));
+  xhr.addEventListener("timeout",()=>finish(false,new Error("Upload timed out. Retry the file.")));
+  xhr.timeout=0;
+  xhr.send(form);
+ });
+}
+$("upload").onchange=async e=>{
+ const uploadedIds=[];
+ for(const file of e.target.files){
+  try{const row=await uploadDatasetWithProgress(file);if(row.id)uploadedIds.push(row.id)}
+  catch(error){/* Keep processing the remaining selected files. */}
+ }
+ e.target.value="";window.forgeNewDatasetIds=uploadedIds;await loadDatasets();
+};
 $("trainModel").oninput=()=>{$("baseModel").value=$("trainModel").value};$("baseModel").oninput=()=>{$("trainModel").value=$("baseModel").value;$("chatModel").value=$("baseModel").value;$("exportModel").value=$("baseModel").value;$("chatTitle").textContent=$("baseModel").value};
 $("startTrain").onclick=async()=>{const button=$("startTrain");const trainDatasetIds=[...$("trainDataset").selectedOptions].map(o=>o.value).filter(Boolean);if(!trainDatasetIds.length){$("trainError").textContent="Upload and select a dataset first.";return}if(!$("trainModel").value.trim()){$("trainError").textContent="Enter a starting model first.";return}button.disabled=true;$("trainError").textContent="";try{const result=await api("/api/train",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({model:$("trainModel").value.trim(),dataset_id:trainDatasetIds[0],dataset_ids:trainDatasetIds,iterations:Number($("iterations").value),batch_size:Number($("batchSize").value),learning_rate:Number($("learningRate").value),fine_tune_type:$("fineTuneType").value,training_mode:$("trainingMode").value,max_seq_length:$("maxSeqLength").value?Number($("maxSeqLength").value):null,save_every:$("saveEvery").value?Number($("saveEvery").value):null,steps_per_report:Number($("stepsPerReport").value)||10,seed:$("trainSeed").value?Number($("trainSeed").value):null,num_layers:$("numLayers").value?Number($("numLayers").value):null,grad_checkpoint:$("gradCheckpoint").checked,reasoning_training:$("reasoningTraining").checked,reasoning_emphasis:$("reasoningEmphasis").value||"preserve",validation_fraction:Number($("validationFraction").value)||0,steps_per_eval:$("stepsPerEval").value?Number($("stepsPerEval").value):null,resume_run_id:window.resumeRunId||null,compute_target:$("computeTarget").value,ssh_host:$("sshHost").value.trim()||null,remote_directory:$("remoteDirectory").value.trim()})});activeJob=result.id;localStorage.setItem("forge.activeJob",activeJob);window.resumeRunId=null;toast("Training process started");announceJobStarted({id:result.id,model:$("trainModel").value.trim(),kind:"training",status:"running"});await loadJobs()}catch(e){$("trainError").textContent=e.message}finally{button.disabled=false}};
 $("continueBtn").onclick=()=>{const target=$("computeTarget").value;const done=latestRuns.find(x=>x.kind==="training"&&x.status==="completed"&&x.adapter_path&&(x.compute_target||"local")===target);if(!done){toast("Complete a training run before continuing from a checkpoint.");return}window.resumeRunId=done.id;$("trainModel").value=done.model;go("train");$("activeRunMeta").textContent="Continuing from run "+done.id;toast("Selected adapter checkpoint "+done.id)};
