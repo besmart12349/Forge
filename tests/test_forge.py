@@ -991,7 +991,67 @@ class MultiDatasetTests(unittest.TestCase):
         after = {p.name for p in Path(self.server.DATASETS).iterdir()}
         self.assertEqual(before, after)
 
-    def test_parquet_and_jsonl_file_types_combine_for_sft(self):
+    def test_parquet_and_jsonl_hybrid_sft_streams_rows_with_and_without_think(self):
+        import io
+        import tempfile
+        import pyarrow as pa
+        import pyarrow.parquet as parquet
+        from fastapi.testclient import TestClient
+
+        client = TestClient(self.server.app)
+        parquet_rows = [
+            {"messages": [{"role": "user", "content": "Q1"}, {"role": "assistant", "content": "<think>Reason 1.</think>Answer 1."}]},
+            {"messages": [{"role": "user", "content": "Q2"}, {"role": "assistant", "content": "Ordinary answer."}]},
+            {"messages": [{"role": "user", "content": "Q3"}, {"role": "assistant", "content": "<THINKING>Reason 3.</THINKING>Answer 3."}]},
+        ]
+        stream = io.BytesIO()
+        parquet.write_table(pa.Table.from_pylist(parquet_rows), stream)
+        parquet_id = self._upload(client, "reasoning.parquet", stream.getvalue(), "application/octet-stream")
+        jsonl_rows = [
+            {"messages": [{"role": "user", "content": "Q4"}, {"role": "assistant", "content": "Another plain answer."}]},
+            {"messages": [{"role": "user", "content": "Q5"}, {"role": "assistant", "content": "<think>Reason 5.</think>Answer 5."}]},
+        ]
+        jsonl_id = self._upload(client, "reasoning.jsonl",
+            ("".join(json.dumps(row, ensure_ascii=False) + "\\n" for row in jsonl_rows)).encode("utf-8"))
+        try:
+            listed = client.get("/api/datasets").json()["datasets"]
+            by_id = {item["id"]: item for item in listed}
+            self.assertEqual(by_id[parquet_id]["format"], "chat")
+            self.assertEqual(by_id[parquet_id]["file_format"], "PARQUET")
+            self.assertEqual(by_id[jsonl_id]["format"], "chat")
+            self.assertEqual(by_id[parquet_id]["think_rows"], 2)
+            self.assertEqual(by_id[parquet_id]["think_blocks"], 2)
+            self.assertEqual(by_id[jsonl_id]["think_rows"], 1)
+            self.assertEqual(self.server.think_stats_for(Path(self.server.DATASETS) / parquet_id)["unclosed_think"], 0)
+
+            request = self.server.TrainRequest(
+                model="mlx-community/Qwen2.5-1.5B-Instruct-4bit",
+                dataset_ids=[parquet_id, jsonl_id],
+            )
+            folders = [Path(self.server.DATASETS) / did for did in (parquet_id, jsonl_id)]
+            plan = self.server.plan_training_data(request, folders, False)
+            self.assertTrue(plan["stream_sft"])
+            self.assertIsNone(plan["train"])
+            self.assertEqual(plan["train_count"], 5)
+            self.assertEqual(plan["reasoning_train_rows"], 3)
+
+            with tempfile.TemporaryDirectory() as temp:
+                output = Path(temp) / "run" / "data" / "train.jsonl"
+                written = self.server.write_combined_jsonl_stream(
+                    [folder / "train.jsonl" for folder in folders], output
+                )
+                self.assertEqual(written, 5)
+                combined = [json.loads(line) for line in output.read_text(encoding="utf-8").splitlines() if line]
+                self.assertEqual(len(combined), 5)
+                self.assertEqual(combined[0]["messages"][1]["content"], "<think>Reason 1.</think>Answer 1.")
+                self.assertEqual(combined[1]["messages"][1]["content"], "Ordinary answer.")
+                self.assertEqual(combined[-1]["messages"][1]["content"], "<think>Reason 5.</think>Answer 5.")
+        finally:
+            import shutil
+            for did in (parquet_id, jsonl_id):
+                shutil.rmtree(Path(self.server.DATASETS) / did, ignore_errors=True)
+
+    def test_parquet_upload_rejects_unclosed_reasoning_with_row_context(self):
         import io
         import pyarrow as pa
         import pyarrow.parquet as parquet
@@ -1000,28 +1060,34 @@ class MultiDatasetTests(unittest.TestCase):
         client = TestClient(self.server.app)
         stream = io.BytesIO()
         parquet.write_table(pa.Table.from_pylist([
-            {"prompt": "What is 2+2?", "completion": "4"},
-            {"prompt": "What is 3+3?", "completion": "6"},
+            {"messages": [{"role": "user", "content": "Q"}, {"role": "assistant", "content": "<think>unfinished"}]},
         ]), stream)
-        parquet_id = self._upload(client, "pairs.parquet", stream.getvalue(), "application/octet-stream")
-        jsonl_id = self._upload(client, "pairs.jsonl",
-            b'{"prompt":"What is 5+5?","completion":"10"}\n')
-        try:
-            listed = client.get("/api/datasets").json()["datasets"]
-            by_id = {item["id"]: item for item in listed}
-            self.assertEqual(by_id[parquet_id]["format"], "completion")
-            self.assertEqual(by_id[parquet_id]["file_format"], "PARQUET")
-            self.assertEqual(by_id[jsonl_id]["format"], "completion")
-            resp = client.post("/api/train", json={
-                "model": "mlx-community/Qwen2.5-1.5B-Instruct-4bit",
-                "dataset_ids": [parquet_id, jsonl_id],
-            })
-            # Schema validation passes; Linux then stops at the Apple-silicon check.
-            self.assertEqual(resp.status_code, 503, resp.text)
-        finally:
-            import shutil
-            for did in (parquet_id, jsonl_id):
-                shutil.rmtree(Path(self.server.DATASETS) / did, ignore_errors=True)
+        before = {path.name for path in Path(self.server.DATASETS).iterdir()}
+        response = client.post("/api/datasets", files={
+            "file": ("invalid.parquet", stream.getvalue(), "application/octet-stream")
+        })
+        self.assertEqual(response.status_code, 422, response.text)
+        self.assertIn("unclosed or mismatched", response.text)
+        self.assertEqual(before, {path.name for path in Path(self.server.DATASETS).iterdir()})
+
+    def test_dataset_stats_use_metadata_without_loading_the_full_corpus(self):
+        import tempfile
+        from unittest.mock import patch
+
+        with tempfile.TemporaryDirectory() as temp:
+            dataset = Path(temp)
+            (dataset / "train.jsonl").write_text('{"text":"large corpus placeholder"}\\n', encoding="utf-8")
+            (dataset / "dataset.json").write_text(json.dumps({
+                "format": "chat", "examples": 100000,
+                "think_rows": 1250, "think_blocks": 1300, "unclosed_think": 0,
+                "reasoning_rows": 1250, "reasoning_blocks": 1300, "reasoning_answer_rows": 1200,
+                "vision_rows": 0, "image_refs": 0, "url_images": 0, "local_images": 0,
+            }), encoding="utf-8")
+            with patch.object(self.server, "read_dataset_rows", side_effect=AssertionError("must not load full corpus")):
+                self.assertEqual(self.server.think_stats_for(dataset)["think_rows"], 1250)
+                self.assertEqual(self.server.vision_stats_for(dataset)["vision_rows"], 0)
+                self.assertEqual(self.server.dataset_format_for(dataset), "chat")
+                self.assertEqual(self.server.dataset_example_count(dataset), 100000)
 
     def test_dataset_delete_endpoint_and_active_run_guard(self):
         from fastapi.testclient import TestClient
