@@ -221,7 +221,7 @@ class ExpandedScoringTests(unittest.TestCase):
         self.assertIn("livecodebench", self.runner.SUPPORTED_BENCHMARKS)
         self.assertEqual(self.runner.BENCHMARKS["livecodebench"]["split"], "v6")
         cases = self.runner._livecodebench_cases('{"inputs":["1\\n","2\\n"],"outputs":["1\\n","2\\n"]}')
-        self.assertEqual(cases, [("1\\n", "1\\n"), ("2\\n", "2\\n")])
+        self.assertEqual(cases, [("1" + chr(10), "1" + chr(10)), ("2" + chr(10), "2" + chr(10))])
 
     def test_livecodebench_filters_non_python_and_starter_code_tasks(self):
         supported = {
@@ -236,7 +236,7 @@ class ExpandedScoringTests(unittest.TestCase):
 
     def test_livecodebench_runner_checks_stdin_stdout(self):
         passed, detail = self.runner._run_livecodebench_case(
-            "value = input()\\nprint(int(value) * 2)\\n", "21\\n"
+            "value = input()" + chr(10) + "print(int(value) * 2)" + chr(10), "21" + chr(10)
         )
         self.assertTrue(passed, detail.strip())
         self.assertEqual(detail.strip(), "42")
