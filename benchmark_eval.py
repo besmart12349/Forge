@@ -68,6 +68,11 @@ BENCHMARKS = {
         "split": "v0.1.4", "metric": "pass@1 · supported standard-library subset",
         "runner": "code", "category": "coding", "max_samples": 1140,
     },
+    "livecodebench": {
+        "name": "LiveCodeBench", "dataset": "bzantium/livecodebench · release_v6 (official schema mirror)",
+        "split": "release_v6", "metric": "pass@1 · Forge Python stdin/stdout subset",
+        "runner": "code", "category": "coding", "max_samples": 175,
+    },
     "chartqa": {
         "name": "ChartQA", "dataset": "HuggingFaceM4/ChartQA",
         "split": "test", "metric": "Relaxed accuracy (±5% numeric)", "answer_type": "text",
@@ -1075,6 +1080,228 @@ def run_bigcodebench_benchmark(request: dict, folder: Path, generate) -> dict:
 
 
 
+
+LIVECODEBENCH_SAFE_IMPORTS = {
+    "bisect", "collections", "decimal", "fractions", "functools", "heapq",
+    "itertools", "math", "operator", "random", "re", "statistics", "string",
+    "sys", "typing",
+}
+
+
+def _livecodebench_cases(raw: Any) -> list[tuple[str, str]]:
+    """Normalize LiveCodeBench JSON test cases into stdin/stdout pairs."""
+    if isinstance(raw, str):
+        raw = json.loads(raw)
+    if isinstance(raw, dict):
+        inputs = raw.get("inputs", raw.get("input", []))
+        outputs = raw.get("outputs", raw.get("output", []))
+        if isinstance(inputs, str):
+            inputs = [inputs]
+        if isinstance(outputs, str):
+            outputs = [outputs]
+        if not isinstance(inputs, list) or not isinstance(outputs, list) or len(inputs) != len(outputs):
+            raise ValueError("LiveCodeBench test data has mismatched input/output arrays.")
+        return [(str(a), str(b)) for a, b in zip(inputs, outputs)]
+    if isinstance(raw, list):
+        pairs = []
+        for item in raw:
+            if isinstance(item, dict) and ("input" in item) and ("output" in item):
+                pairs.append((str(item["input"]), str(item["output"])))
+            elif isinstance(item, (list, tuple)) and len(item) == 2:
+                pairs.append((str(item[0]), str(item[1])))
+            else:
+                raise ValueError("Unsupported LiveCodeBench test-case shape.")
+        return pairs
+    raise ValueError("Unsupported LiveCodeBench test-case data.")
+
+
+def _livecodebench_supported(row: dict) -> bool:
+    """Keep Python stdin/stdout tasks with parseable test cases."""
+    try:
+        metadata = row.get("metadata") or "{}"
+        if isinstance(metadata, str):
+            metadata = json.loads(metadata)
+        language = str((metadata or {}).get("language") or "python").lower()
+        if language not in {"python", "python3", "py"}:
+            return False
+        if row.get("starter_code"):
+            return False
+        cases = _livecodebench_cases(row.get("private_test_cases") or row.get("public_test_cases"))
+        return bool(row.get("question_content") and cases)
+    except (ValueError, TypeError, json.JSONDecodeError):
+        return False
+
+
+def _run_livecodebench_case(solution: str, stdin_data: str, timeout: int = 8) -> tuple[bool, str]:
+    """Run a Python stdin/stdout solution with resource limits and stdlib-only imports.
+
+    This is a lightweight local evaluator, not a security boundary for hostile code.
+    """
+    blocked_names = {
+        "eval", "exec", "compile", "open", "breakpoint", "globals", "locals",
+        "vars", "getattr", "setattr", "delattr", "help", "dir", "__import__",
+    }
+    try:
+        tree = ast.parse(solution)
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Name) and (node.id.startswith("_") or node.id in blocked_names):
+                return False, "Rejected unsafe identifier: " + node.id
+            if isinstance(node, ast.Attribute) and node.attr.startswith("_"):
+                return False, "Rejected private/dunder attribute access."
+            if isinstance(node, ast.Import):
+                if any(alias.name.split(".")[0] not in LIVECODEBENCH_SAFE_IMPORTS for alias in node.names):
+                    return False, "Import is not supported by Forge's LiveCodeBench runner."
+            if isinstance(node, ast.ImportFrom):
+                if not node.module or node.module.split(".")[0] not in LIVECODEBENCH_SAFE_IMPORTS:
+                    return False, "Import is not supported by Forge's LiveCodeBench runner."
+    except SyntaxError as exc:
+        return False, "Generated code has a syntax error: " + str(exc)
+
+    runner = r"""
+import builtins, importlib, io, json, resource, sys
+try:
+    resource.setrlimit(resource.RLIMIT_CPU, (6, 7))
+    resource.setrlimit(resource.RLIMIT_AS, (768 * 1024 * 1024, 768 * 1024 * 1024))
+    resource.setrlimit(resource.RLIMIT_FSIZE, (1024 * 1024, 1024 * 1024))
+    resource.setrlimit(resource.RLIMIT_NOFILE, (32, 32))
+    resource.setrlimit(resource.RLIMIT_CORE, (0, 0))
+except (ImportError, OSError, ValueError, AttributeError):
+    pass
+payload = json.loads(sys.stdin.read())
+allowed = set(payload["allowed_imports"])
+def safe_import(name, globals=None, locals=None, fromlist=(), level=0):
+    if level or name.split(".")[0] not in allowed:
+        raise ImportError("Import blocked by Forge's LiveCodeBench runner: " + name)
+    return importlib.import_module(name)
+safe = {name: getattr(builtins, name) for name in (
+    "abs all any bin bool bytearray bytes callable chr classmethod complex dict divmod "
+    "enumerate filter float format frozenset int isinstance issubclass iter len list map "
+    "max min next object oct ord pow property range repr reversed round set slice sorted "
+    "staticmethod str sum super tuple zip __build_class__ BaseException Exception "
+    "ArithmeticError AssertionError AttributeError IndexError KeyError LookupError "
+    "NameError NotImplementedError OverflowError RuntimeError StopIteration TypeError "
+    "ValueError ZeroDivisionError input print"
+).split()}
+safe["__import__"] = safe_import
+sys.stdin = io.StringIO(payload["stdin"])
+captured = io.StringIO()
+sys.stdout = captured
+namespace = {"__builtins__": safe, "__name__": "__main__"}
+exec(compile(payload["solution"], "<livecodebench>", "exec"), namespace, namespace)
+sys.stdout = sys.__stdout__
+print(captured.getvalue(), end="")
+"""
+    payload = json.dumps({
+        "solution": solution,
+        "stdin": stdin_data,
+        "allowed_imports": sorted(LIVECODEBENCH_SAFE_IMPORTS),
+    })
+    try:
+        result = subprocess.run(
+            [sys.executable, "-I", "-S", "-c", runner],
+            input=payload, text=True, capture_output=True, timeout=timeout,
+            cwd=str(Path(__file__).resolve().parent),
+        )
+        detail = (result.stderr or result.stdout or "")[-1200:]
+        return result.returncode == 0, result.stdout if result.returncode == 0 else detail
+    except subprocess.TimeoutExpired:
+        return False, "Execution timed out after " + str(timeout) + " seconds."
+    except OSError as exc:
+        return False, "Local Python execution failed: " + str(exc)
+
+
+def run_livecodebench_benchmark(request: dict, folder: Path, generate) -> dict:
+    """Run the LiveCodeBench code-generation slice supported by Forge's local Python runner."""
+    from datasets import load_dataset
+
+    started = time.monotonic()
+    started_at = time.strftime("%Y-%m-%d %H:%M:%S")
+    release = str(request.get("livecodebench_release") or "release_v6")
+    rows = load_dataset("bzantium/livecodebench", release, split="test")
+    all_rows = [dict(row) for row in rows]
+    eligible = [row for row in all_rows if _livecodebench_supported(row)]
+    if not eligible:
+        raise RuntimeError("LiveCodeBench returned no tasks supported by Forge's Python stdin/stdout evaluator.")
+    import random
+    random.Random(SHUFFLE_SEED).shuffle(eligible)
+    requested = max(1, int(request.get("max_samples", 100)))
+    examples = eligible[:min(requested, len(eligible))]
+    passed = errors = 0
+    predictions_path = folder / request.get("predictions_file", "predictions/livecodebench.jsonl")
+    predictions_path.parent.mkdir(parents=True, exist_ok=True)
+    max_new = int(request.get("max_new_tokens") or 4096)
+
+    with predictions_path.open("w", encoding="utf-8") as sink:
+        for index, row in enumerate(examples):
+            output = ""
+            error = None
+            case_results = []
+            prompt = (
+                "Solve this competitive-programming problem in Python 3. Return a complete program "
+                "that reads from standard input and writes to standard output. Return code only; "
+                "do not use Markdown fences.\n\n"
+                + str(row.get("question_title") or "") + "\n\n"
+                + str(row.get("question_content") or "")
+            )
+            if row.get("public_test_cases"):
+                prompt += "\n\nPublic examples:\n" + str(row["public_test_cases"])
+            try:
+                output = str(generate([{"role": "user", "content": prompt}], max_new) or "")
+                solution = _human_eval_code(output, "")
+                if not solution:
+                    raise ValueError("The model returned an empty Python program.")
+                cases = _livecodebench_cases(row.get("private_test_cases") or row.get("public_test_cases"))
+                for case_input, expected in cases:
+                    ok, actual = _run_livecodebench_case(solution, case_input)
+                    normalized_actual = re.sub(r"\s+", " ", actual).strip()
+                    normalized_expected = re.sub(r"\s+", " ", expected).strip()
+                    case_results.append(ok and normalized_actual == normalized_expected)
+                    if not case_results[-1]:
+                        break
+                correct = bool(case_results) and all(case_results)
+                detail = "Passed " + str(sum(case_results)) + "/" + str(len(cases)) + " test case(s)."
+            except Exception as exc:
+                correct, detail = False, str(exc)[:1200]
+                errors += 1
+                error = str(exc)[:1200] or exc.__class__.__name__
+            passed += int(correct)
+            sink.write(json.dumps({
+                "index": index, "question_id": row.get("question_id"),
+                "contest_date": row.get("contest_date"), "platform": row.get("platform"),
+                "difficulty": row.get("difficulty"), "correct": correct,
+                "error": error, "detail": detail, "output": output[:8000],
+            }, ensure_ascii=False) + "\n")
+            if (index + 1) % 5 == 0 or index + 1 == len(examples):
+                sink.flush()
+                print("FORGE_PROGRESS " + str(5 + round(88 * (index + 1) / max(1, len(examples))))
+                      + " LiveCodeBench " + str(index + 1) + "/" + str(len(examples)), flush=True)
+
+    total = len(examples)
+    scored_total = total - errors
+    lo, hi = wilson_interval(passed, scored_total) if scored_total else (None, None)
+    return {
+        "benchmark": "livecodebench", "name": "LiveCodeBench", "category": "coding",
+        "dataset": "bzantium/livecodebench · " + release + " (official LiveCodeBench schema mirror)",
+        "split": "test", "metric": "pass@1 · Forge Python stdin/stdout subset",
+        "score": round(100 * passed / scored_total, 2) if scored_total else None,
+        "ci95_low": round(100 * lo, 2) if lo is not None else None,
+        "ci95_high": round(100 * hi, 2) if hi is not None else None,
+        "correct": passed, "total": total, "scored_total": scored_total, "errors": errors,
+        "coverage_rate": round(100 * scored_total / total, 2) if total else 0.0,
+        "eligible_tasks": len(eligible), "unsupported_tasks": len(all_rows) - len(eligible),
+        "warnings": ["Forge evaluates only Python stdin/stdout tasks with supported test-case formats; this is not the full official LiveCodeBench score.",
+                     "Generated code runs in a resource-limited local subprocess, not a hardened container sandbox."]
+                    + ([str(errors) + " generation or execution error(s) were excluded from pass@1."] if errors else []),
+        "duration_seconds": round(time.monotonic() - started, 1),
+        "requested_samples": requested, "seed": SHUFFLE_SEED,
+        "runtime": request["runtime"], "model": request["model"],
+        "predictions_file": predictions_path.name, "started_at": started_at,
+        "finished_at": time.strftime("%Y-%m-%d %H:%M:%S"),
+        "sandbox": "Local Python subprocess · stdlib import allowlist · CPU/memory/file limits (not a container sandbox)",
+    }
+
+
+
 def run_suite(request: dict, folder: Path, generate=None) -> dict:
     """Run selected benchmark families sequentially, sharing one model adapter."""
     selected = list(dict.fromkeys(request.get("benchmarks") or []))
@@ -1108,6 +1335,8 @@ def run_suite(request: dict, folder: Path, generate=None) -> dict:
                 result = run_mbpp_benchmark(child, folder, generate)
             elif benchmark == "bigcodebench":
                 result = run_bigcodebench_benchmark(child, folder, generate)
+            elif benchmark == "livecodebench":
+                result = run_livecodebench_benchmark(child, folder, generate)
             else:
                 result = run_qa_benchmark(child, folder, generate)
             result["status"] = "completed"
