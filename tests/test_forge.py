@@ -881,7 +881,12 @@ class BugCheckTests(unittest.TestCase):
         self.assertEqual(resp.status_code, 200)
         ds = resp.json()["id"]
         try:
-            resp = client.post("/api/train", json={"model": "mlx-community/Qwen2-VL-2B-Instruct-4bit", "dataset_id": ds, "save_every": 10})
+            # Vision training is explicitly opt-in. Verify the default-off guard,
+            # then enable it so this test reaches the unsupported save-every check.
+            disabled = client.post("/api/train", json={"model": "mlx-community/Qwen2-VL-2B-Instruct-4bit", "dataset_id": ds})
+            self.assertEqual(disabled.status_code, 400)
+            self.assertIn("Vision training is disabled", disabled.text)
+            resp = client.post("/api/train", json={"model": "mlx-community/Qwen2-VL-2B-Instruct-4bit", "dataset_id": ds, "save_every": 10, "vision_training_enabled": True})
             self.assertEqual(resp.status_code, 400)
             self.assertIn("save every", resp.text)
         finally:
