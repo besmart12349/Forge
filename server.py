@@ -306,10 +306,9 @@ def validate_rows(rows: list[dict[str, Any]]) -> tuple[str, list[str]]:
                     raise ValueError("Example " + str(i) + ": messages need string content, text/image blocks, or an assistant reasoning field")
                 if m.get("role") == "assistant" and isinstance(content, list):
                     raise ValueError("Example " + str(i) + ": assistant turns must be plain text in Forge vision datasets; images belong in user turns")
-            for m in messages:
-                if m.get("role") == "assistant" and think_stats([row])["unclosed_think"]:
-                    raise ValueError("Example " + str(i) + ": assistant turn has an unclosed <think> block. "
-                                     "Every <think> needs its </think>, or training teaches the model to never finish thinking.")
+            if any(str(m.get("role", "")).lower() == "assistant" for m in messages) and think_stats([row])["unclosed_think"]:
+                raise ValueError("Example " + str(i) + ": assistant turn has an unclosed or mismatched <think>/<thinking> block. "
+                                 "Every opening reasoning tag must have its matching closing tag.")
         return "chat", ["messages"]
     if "prompt" in first and "completion" in first:
         for i, row in enumerate(rows, 1):
@@ -364,46 +363,98 @@ def validate_training_mode(training_mode: str, dataset_format: str | None,
     return None
 
 
+def _stream_jsonl_rows(train_file: Path):
+    """Read normalized dataset rows one at a time; never load a whole corpus into RAM."""
+    with train_file.open("r", encoding="utf-8") as handle:
+        for line_number, line in enumerate(handle, 1):
+            if not line.strip():
+                continue
+            try:
+                row = json.loads(line)
+            except json.JSONDecodeError as exc:
+                raise ValueError("Invalid stored dataset JSON on line " + str(line_number) + ".") from exc
+            if not isinstance(row, dict):
+                raise ValueError("Stored dataset rows must be JSON objects.")
+            yield row
+
+
 def dataset_format_for(dataset_dir: Path) -> str | None:
     meta = dataset_dir / "dataset.json"
     if meta.exists():
         try:
-            return json.loads(meta.read_text(encoding="utf-8")).get("format")
+            value = json.loads(meta.read_text(encoding="utf-8")).get("format")
+            if value:
+                return value
         except Exception:
-            return None
+            pass
     train_file = dataset_dir / "train.jsonl"
-    if train_file.exists():
-        try:
-            rows = [json.loads(line) for line in train_file.read_text(encoding="utf-8").split("\n") if line.strip()]
-            return validate_rows(rows)[0]
-        except Exception:
-            return None
-    return None
+    if not train_file.exists():
+        return None
+    try:
+        kind = None
+        for row in _stream_jsonl_rows(train_file):
+            row_kind = validate_rows([row])[0]
+            if kind is None:
+                kind = row_kind
+            elif row_kind != kind:
+                return None
+        return kind
+    except Exception:
+        return None
 
 
 def think_stats_for(dataset_dir: Path) -> dict[str, int]:
-    """Return think stats for a stored dataset, or zeros if it cannot be read."""
+    """Use upload-time counters when available; otherwise scan one JSONL row at a time."""
+    keys = ("think_rows", "think_blocks", "unclosed_think", "reasoning_rows",
+            "reasoning_blocks", "reasoning_answer_rows")
+    zeros = {key: 0 for key in keys}
+    meta = dataset_dir / "dataset.json"
+    if meta.exists():
+        try:
+            record = json.loads(meta.read_text(encoding="utf-8"))
+            if all(key in record for key in ("think_rows", "think_blocks", "reasoning_rows",
+                                               "reasoning_blocks", "reasoning_answer_rows")):
+                return {key: int(record.get(key, 0) or 0) for key in keys}
+        except (OSError, ValueError, TypeError):
+            pass
     train_file = dataset_dir / "train.jsonl"
-    zeros = {"think_rows": 0, "think_blocks": 0, "unclosed_think": 0, "reasoning_rows": 0, "reasoning_blocks": 0, "reasoning_answer_rows": 0}
     if not train_file.exists():
         return zeros
+    totals = dict(zeros)
     try:
-        rows = [json.loads(line) for line in train_file.read_text(encoding="utf-8").split("\n") if line.strip()]
+        for row in _stream_jsonl_rows(train_file):
+            stats = think_stats([row])
+            for key in keys:
+                totals[key] += stats[key]
     except Exception:
         return zeros
-    return think_stats(rows)
+    return totals
 
 
 def vision_stats_for(dataset_dir: Path) -> dict[str, int]:
-    """Return vision stats for a stored dataset, or zeros if it cannot be read."""
+    """Use upload-time counters when available; otherwise stream one row at a time."""
+    keys = ("vision_rows", "image_refs", "url_images", "local_images")
+    zeros = {key: 0 for key in keys}
+    meta = dataset_dir / "dataset.json"
+    if meta.exists():
+        try:
+            record = json.loads(meta.read_text(encoding="utf-8"))
+            if all(key in record for key in keys):
+                return {key: int(record.get(key, 0) or 0) for key in keys}
+        except (OSError, ValueError, TypeError):
+            pass
     train_file = dataset_dir / "train.jsonl"
     if not train_file.exists():
-        return {"vision_rows": 0, "image_refs": 0, "url_images": 0, "local_images": 0}
+        return zeros
+    totals = dict(zeros)
     try:
-        rows = [json.loads(line) for line in train_file.read_text(encoding="utf-8").split("\n") if line.strip()]
+        for row in _stream_jsonl_rows(train_file):
+            stats = vision_stats([row])
+            for key in keys:
+                totals[key] += stats[key]
     except Exception:
-        return {"vision_rows": 0, "image_refs": 0, "url_images": 0, "local_images": 0}
-    return vision_stats(rows)
+        return zeros
+    return totals
 
 
 def normalize_vision_row(row: dict[str, Any]) -> dict[str, Any]:
@@ -1442,7 +1493,24 @@ def dataset_example_count(folder: Path) -> int:
             return int(json.loads(meta.read_text(encoding="utf-8")).get("examples", 0))
         except (ValueError, TypeError):
             pass
-    return len(read_dataset_rows(folder))
+    train_file = folder / "train.jsonl"
+    return sum(1 for line in train_file.open("r", encoding="utf-8") if line.strip()) if train_file.exists() else 0
+
+
+def write_combined_jsonl_stream(source_paths: list[Path], output_path: Path) -> int:
+    """Concatenate validated JSONL datasets one row at a time into a run-local file."""
+    output_path.parent.mkdir(parents=True, exist_ok=True)
+    count = 0
+    with output_path.open("w", encoding="utf-8") as out:
+        for source_path in source_paths:
+            if not source_path.is_file():
+                raise ValueError("Training dataset file is missing: " + source_path.name)
+            for row in _stream_jsonl_rows(source_path):
+                out.write(json.dumps(row, ensure_ascii=False, default=str) + "\n")
+                count += 1
+    if count == 0:
+        raise ValueError("The selected datasets contain no training examples.")
+    return count
 
 
 def plan_training_data(body: "TrainRequest", dataset_dirs: list[Path], is_vision: bool) -> dict[str, Any]:
@@ -1504,6 +1572,27 @@ def plan_training_data(body: "TrainRequest", dataset_dirs: list[Path], is_vision
             train_pairs, valid_pairs = split_rows(pairs, fraction, seed)
             return finish_sft(train_pairs, valid_pairs, None)
         return finish_sft(pairs, None, len(pairs))
+
+    if len(dataset_dirs) > 1 and fraction == 0 and reasoning_emphasis == "preserve":
+        # Multiple uploaded datasets have already been normalized and validated.
+        # Keep their default SFT combination streaming so Parquet + JSONL does
+        # not expand the entire combined corpus into Python objects at once.
+        examples = sum(dataset_example_count(folder) for folder in dataset_dirs)
+        stats = {key: 0 for key in ("think_rows", "think_blocks", "unclosed_think",
+                                    "reasoning_rows", "reasoning_blocks", "reasoning_answer_rows")}
+        for folder in dataset_dirs:
+            source_stats = think_stats_for(folder)
+            for key in stats:
+                stats[key] += source_stats[key]
+        return {
+            "train": None, "valid": None, "train_count": examples,
+            "force_materialize": False, "stream_sft": True,
+            "reasoning_source_rows": stats["reasoning_rows"],
+            "reasoning_added_rows": 0,
+            "reasoning_train_rows": stats["reasoning_rows"],
+            "reasoning_train_examples": examples,
+            "reasoning_train_percent": round(100 * stats["reasoning_rows"] / max(1, examples), 2),
+        }
 
     if len(dataset_dirs) == 1 and fraction == 0 and reasoning_emphasis == "preserve":
         # Plain single-dataset SFT streams directly unless a completion/QA row
@@ -2409,8 +2498,11 @@ async def upload_dataset(file: UploadFile = File(...)) -> dict[str, Any]:
         display_format = suffix.lstrip(".").upper().replace(".", "+")
         record = {"id": dataset_id, "name": filename, "file_format": display_format, "compressed": compressed, "examples": count, "format": kind, "fields": fields, "bytes": size, "created_at": now(),
                   "think_rows": stats["think_rows"], "think_blocks": stats["think_blocks"],
+                  "unclosed_think": stats["unclosed_think"],
                   "reasoning_rows": stats["reasoning_rows"], "reasoning_blocks": stats["reasoning_blocks"],
-                  "reasoning_answer_rows": stats["reasoning_answer_rows"], "vision_rows": vstats["vision_rows"], "image_refs": vstats["image_refs"]}
+                  "reasoning_answer_rows": stats["reasoning_answer_rows"],
+                  "vision_rows": vstats["vision_rows"], "image_refs": vstats["image_refs"],
+                  "url_images": vstats["url_images"], "local_images": vstats["local_images"]}
         (folder / "dataset.json").write_text(json.dumps(record, indent=2), encoding="utf-8")
         return record
     finally:
@@ -2614,6 +2706,10 @@ def train(body: TrainRequest) -> dict[str, Any]:
                     row_to_cpt_text,
                     plan["cpt_context_limit"],
                 )
+                valid_examples = None
+            elif plan.get("stream_sft"):
+                source_paths = [folder / "train.jsonl" for folder in dataset_dirs]
+                train_examples = write_combined_jsonl_stream(source_paths, data_dir / "train.jsonl")
                 valid_examples = None
             else:
                 write_jsonl(data_dir / "train.jsonl", plan["train"])
