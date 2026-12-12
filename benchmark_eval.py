@@ -69,7 +69,7 @@ BENCHMARKS = {
         "runner": "code", "category": "coding", "max_samples": 1140,
     },
     "livecodebench": {
-        "name": "LiveCodeBench", "dataset": "bzantium/livecodebench · release_v6 (official schema mirror)",
+        "name": "LiveCodeBench", "dataset": "bzantium/livecodebench · v6 incremental slice (official schema mirror)",
         "split": "v6", "metric": "pass@1 · Forge Python stdin/stdout subset",
         "runner": "code", "category": "coding", "max_samples": 175,
     },
