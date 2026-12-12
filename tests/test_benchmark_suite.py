@@ -219,7 +219,7 @@ class ExpandedScoringTests(unittest.TestCase):
 
     def test_livecodebench_registry_and_test_case_parser(self):
         self.assertIn("livecodebench", self.runner.SUPPORTED_BENCHMARKS)
-        self.assertEqual(self.runner.BENCHMARKS["livecodebench"]["split"], "release_v6")
+        self.assertEqual(self.runner.BENCHMARKS["livecodebench"]["split"], "v6")
         cases = self.runner._livecodebench_cases('{"inputs":["1\\n","2\\n"],"outputs":["1\\n","2\\n"]}')
         self.assertEqual(cases, [("1\\n", "1\\n"), ("2\\n", "2\\n")])
 
