@@ -70,7 +70,7 @@ BENCHMARKS = {
     },
     "livecodebench": {
         "name": "LiveCodeBench", "dataset": "bzantium/livecodebench · release_v6 (official schema mirror)",
-        "split": "release_v6", "metric": "pass@1 · Forge Python stdin/stdout subset",
+        "split": "v6", "metric": "pass@1 · Forge Python stdin/stdout subset",
         "runner": "code", "category": "coding", "max_samples": 175,
     },
     "chartqa": {
@@ -1216,7 +1216,7 @@ def run_livecodebench_benchmark(request: dict, folder: Path, generate) -> dict:
 
     started = time.monotonic()
     started_at = time.strftime("%Y-%m-%d %H:%M:%S")
-    release = str(request.get("livecodebench_release") or "release_v6")
+    release = str(request.get("livecodebench_release") or "v6")
     rows = load_dataset("bzantium/livecodebench", release, split="test")
     all_rows = [dict(row) for row in rows]
     eligible = [row for row in all_rows if _livecodebench_supported(row)]
@@ -1390,6 +1390,9 @@ def main() -> int:
     elif benchmark == "bigcodebench":
         output_path = Path(request["output"])
         result = run_bigcodebench_benchmark(request, output_path.parent, build_generator(request))
+    elif benchmark == "livecodebench":
+        output_path = Path(request["output"])
+        result = run_livecodebench_benchmark(request, output_path.parent, build_generator(request))
     else:
         output_path = Path(request["output"])
         result = run_qa_benchmark(request, output_path.parent, build_generator(request))
