@@ -24,7 +24,7 @@ EMPHASIS_PROFILES = {
     "ultra": {"target": 0.65, "max_copies": 6},
 }
 
-_THINK_BLOCK_RE = re.compile(r"<(think|thinking)>(.*?)</\\1>", re.IGNORECASE | re.DOTALL)
+_THINK_BLOCK_RE = re.compile(r"<(think|thinking)>(.*?)</\1>", re.IGNORECASE | re.DOTALL)
 _THINK_OPEN_RE = re.compile(r"<(?:think|thinking)>", re.IGNORECASE)
 _REASONING_FIELDS = ("reasoning_content", "analysis", "reasoning", "thinking")
 _REASONING_CHANNELS = {"analysis", "reasoning", "thinking", "thought"}
