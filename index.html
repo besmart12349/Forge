@@ -395,9 +395,6 @@ function notify(title,detail,type,opts){
 function notifyPersistent(key,title,detail,tag){
  return notify(title,detail,"info",{key:key,persistent:true,tag:tag,requireInteraction:true});
 }
-function notifyProgress(key,title,detail,percent,tag){
- return notify(title,detail,"info",{key:key,persistent:true,progress:percent,tag:tag,silent:true});
-}
 function notifyFinish(key,title,detail,type){
  const existingIndex=forgeNotifications.findIndex(n=>n.key===key);
  const existing=existingIndex>=0?forgeNotifications[existingIndex]:null;
@@ -544,12 +541,6 @@ $("checkUpdate").addEventListener("click",checkForUpdates);
 $("applyUpdate").addEventListener("click",applyForgeUpdate);
 async function loadStatus(){try{const s=await api("/api/status");$("backendNotice").classList.add("hidden");$("metalMark").classList.toggle("ready",s.metalAvailable);$("metalTitle").textContent=s.metalAvailable?"Apple silicon GPU is ready":"Local MLX runtime needs attention";$("metalDetail").textContent=s.message;$("metalTag").textContent=s.metalAvailable?"Ready":"Unavailable";$("metalTag").className="tag "+(s.metalAvailable?"green":"red");$("computePlatform").textContent=s.platform;$("mlxPackage").textContent=s.mlxInstalled?"Installed":"Not installed";$("metalAccess").textContent=s.metalAvailable?"Available":"Not available";$("computeHelp").textContent=s.message}catch(e){$("backendNotice").classList.remove("hidden");$("metalTitle").textContent="Backend not connected";$("metalDetail").textContent=window.location.protocol==="file:"?"You opened index.html directly. Start Forge with run_forge.command or install the backend dependencies.":"This is the static UI server. Start the Python backend to enable training, chat, datasets, and updates."; $("metalTag").textContent="UI only";$("metalTag").className="tag";$("backendNotice").textContent="Static UI mode: the interface can be viewed, but training, chat, updates, datasets, and other live features require the Forge Python backend."}}
 async function loadCache(){try{const d=await api("/api/cache");const gb=(n)=>(n/1073741824).toFixed(2)+" GB";$("cacheMeta").textContent="Cache: "+d.cache_root+" · "+d.models.length+" models · "+gb(d.total_bytes);$("cacheList").innerHTML=d.models.length?d.models.map(m=>`<div class="dataset-row"><span class="dataset-detail"><span class="dataset-name">${esc(m.id)}</span><span class="dataset-meta">${esc(m.source)} · ${m.complete?"Ready": "Incomplete — no snapshot files"} · ${gb(m.size_bytes)}${m.pinned?" · Pinned":""}</span></span><span style="display:flex;gap:6px"><button class="btn" onclick="cachePin('${esc(m.id)}',${!m.pinned})">${m.pinned?"Unpin":"Pin"}</button>${m.complete?`<button class="btn" onclick="cacheDelete('${esc(m.id)}')">Delete</button>`:""}</span></div>`).join(""):'<div class="empty">No cached models yet.</div>'}catch(e){$("cacheMeta").textContent="Cache status unavailable"}}
-function formatDownloadBytes(value){
- const bytes=Number(value);if(!Number.isFinite(bytes)||bytes<0)return "—";
- const units=["B","KB","MB","GB","TB"];let amount=bytes,index=0;
- while(amount>=1024&&index<units.length-1){amount/=1024;index++}
- return (index===0?Math.round(amount):amount.toFixed(1))+" "+units[index];
-}
 async function loadDownloads(){try{
  const response=await api("/api/downloads"),items=Array.isArray(response.downloads)?response.downloads:[];
  items.forEach(item=>{
@@ -692,13 +683,13 @@ function uploadDatasetWithProgress(file){
   const status=document.createElement("span");status.className="dataset-upload-status";status.textContent="Starting upload…";
   const size=document.createElement("span");size.textContent="0 B / "+formatUploadBytes(file.size);
   foot.append(status,size);item.append(head,track,foot);
-  host.replaceChildren(item);
+  host.prepend(item);
   const xhr=new XMLHttpRequest(),form=new FormData();form.append("file",file);
   let settled=false;
   const finish=(ok,value)=>{
    if(settled)return;settled=true;
    if(ok){
-    host.replaceChildren();
+    item.remove();
     resolve(value);
    }else{
     const message=value&&value.message?value.message:String(value||"Upload failed");
