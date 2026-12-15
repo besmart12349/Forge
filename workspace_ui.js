@@ -363,7 +363,7 @@
       var drop = $(".dataset-drop"), input = $("#upload");
       if (!drop || !input) return;
       var strong = $("strong", drop);
-      if (strong) strong.textContent = "Drop dataset files here or browse";
+      if (strong) strong.textContent = "Drop files here";
       drop.title = "Drop supported dataset files here, or click to browse";
       ["dragenter", "dragover"].forEach(function (type) {
         drop.addEventListener(type, function (event) {
