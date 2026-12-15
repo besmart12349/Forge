@@ -5,6 +5,7 @@ Auto mode picks MLX-LM on Apple silicon and Ollama everywhere else.
 """
 from __future__ import annotations
 
+import importlib
 import os
 import shlex
 import shutil
@@ -26,6 +27,10 @@ MLX_SPEC = "mlx-lm[train]>=0.25,<1"
 EXTRA_BIN = ("/opt/homebrew/bin", "/usr/local/bin", "/home/linuxbrew/.linuxbrew/bin")
 LOCK = threading.Lock()
 JOBS: dict[str, dict[str, Any]] = {}
+COMMAND_TIMEOUT_SECONDS = 30 * 60
+JOB_HISTORY = 20
+JOB_LOG_LINES = 200
+JOB_LINE_CHARS = 400
 
 
 def _find(name: str) -> str | None:
@@ -106,10 +111,17 @@ def _start_ollama(log: Callable[[str], None]) -> None:
     raise RuntimeError("Ollama is installed, but its server did not answer on " + sp.OLLAMA_URL + ".")
 
 
+def _refresh_dependency_checks() -> None:
+    importlib.invalidate_caches()
+    dependency_module = sys.modules.get("deps")
+    if dependency_module is not None:
+        dependency_module.clear_cache()
+
+
 def _work(job: dict[str, Any], plan: dict[str, Any]) -> None:
     def log(text: str) -> None:
         with LOCK:
-            job["logs"] = (job["logs"] + [text[-500:]])[-300:]
+            job["logs"] = (job["logs"] + [text[-JOB_LINE_CHARS:]])[-JOB_LOG_LINES:]
 
     try:
         if not plan["installed"]:
@@ -117,13 +129,31 @@ def _work(job: dict[str, Any], plan: dict[str, Any]) -> None:
             log("$ " + shlex.join(command))
             env = {**os.environ, "HOMEBREW_NO_AUTO_UPDATE": "1", "NONINTERACTIVE": "1"}
             proc = subprocess.Popen(command, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, encoding="utf-8", errors="replace", env=env)
+            timed_out = threading.Event()
+
+            def stop_timed_out_process() -> None:
+                if proc.poll() is None:
+                    timed_out.set()
+                    try:
+                        proc.kill()
+                    except OSError:
+                        pass
+
+            watchdog = threading.Timer(COMMAND_TIMEOUT_SECONDS, stop_timed_out_process)
+            watchdog.start()
             assert proc.stdout is not None
-            for line in proc.stdout:
-                if line.strip():
-                    log(line.rstrip())
-            code = proc.wait()
+            try:
+                for line in proc.stdout:
+                    if line.strip():
+                        log(line.rstrip())
+                code = proc.wait()
+            finally:
+                watchdog.cancel()
+            if timed_out.is_set():
+                raise RuntimeError("The installer timed out after 30 minutes.")
             if code:
                 raise RuntimeError("The installer exited with code " + str(code) + ".")
+        _refresh_dependency_checks()
         if plan["start_server"]:
             _start_ollama(log)
         status, error = "done", None
@@ -136,6 +166,7 @@ def _work(job: dict[str, Any], plan: dict[str, Any]) -> None:
 
 class InstallRequest(BaseModel):
     engine: str = Field(default="auto", max_length=20)
+    approved: bool = Field(strict=True)
 
 
 @router.get("/api/setup/install-plan")
@@ -148,6 +179,8 @@ def get_plan(engine: str = "auto") -> dict[str, Any]:
 
 @router.post("/api/setup/install")
 def start_install(body: InstallRequest) -> dict[str, str]:
+    if body.approved is not True:
+        raise HTTPException(400, "Install needs your approval.")
     try:
         plan = plan_install(sp.detect_system(), body.engine)
     except ValueError as exc:
@@ -160,6 +193,9 @@ def start_install(body: InstallRequest) -> dict[str, str]:
         job_id = uuid.uuid4().hex[:12]
         job = {"id": job_id, "engine": plan["engine"], "status": "running", "logs": [], "error": None, "started_at": time.strftime("%Y-%m-%d %H:%M:%S")}
         JOBS[job_id] = job
+        finished = [key for key, item in JOBS.items() if item["status"] != "running"]
+        for old_id in finished[:-JOB_HISTORY]:
+            JOBS.pop(old_id, None)
     threading.Thread(target=_work, args=(job, plan), name="forge-install-" + job_id, daemon=True).start()
     return {"id": job_id}
 

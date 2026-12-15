@@ -107,6 +107,14 @@ class TernaryPackingTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "scale count"):
             dequantize_weight(np.zeros(16, dtype=np.uint8), np.array([], dtype=np.float16), (1, 4), 64)
 
+    def test_dequantize_rejects_reserved_codes_and_invalid_scales(self):
+        packed = np.zeros(16, dtype=np.uint8)
+        packed[0] = 3
+        with self.assertRaisesRegex(ValueError, "reserved ternary code"):
+            dequantize_weight(packed, np.ones(1, dtype=np.float16), (1, 64), 64)
+        with self.assertRaisesRegex(ValueError, "scale count or values"):
+            dequantize_weight(np.full(16, 0x55, dtype=np.uint8), np.array([-1], dtype=np.float16), (1, 64), 64)
+
     def test_invalid_threshold(self):
         with self.assertRaises(ValueError):
             quantize_weight(np.ones((2, 2), dtype=np.float32), 64, 2.0)

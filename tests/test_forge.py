@@ -78,6 +78,57 @@ class ServerTests(unittest.TestCase):
         self.assertIn('"done": true',response.text)
         self.assertIn('"response": "Hello world"',response.text)
 
+    def test_local_chat_surfaces_installable_dependencies_before_runtime_checks(self):
+        from fastapi.testclient import TestClient
+        from unittest.mock import patch
+
+        client = TestClient(self.server.app)
+        requests = [
+            ("/api/chat", {"model": "demo", "message": "hello", "runtime": "transformers"}, "transformers"),
+            ("/api/chat/stream", {"model": "demo", "message": "hello", "runtime": "transformers", "image": "https://example.test/image.png"}, "transformers_vision"),
+        ]
+        for path, body, feature in requests:
+            missing = {"feature": feature, "ready": False, "missing": [{"id": "torch", "label": "PyTorch"}]}
+            with self.subTest(path=path), \
+                    patch.object(self.server.deps, "check", return_value=missing) as check, \
+                    patch.object(self.server, "_local_ready") as ready:
+                response = client.post(path, json=body)
+            self.assertEqual(response.status_code, 409, response.text)
+            self.assertEqual(response.json()["feature"], feature)
+            check.assert_called_once_with(feature)
+            ready.assert_not_called()
+
+    def test_local_chat_stream_checks_runtime_readiness_after_dependencies(self):
+        from unittest.mock import patch
+
+        body = self.server.ChatRequest(model="demo", message="hello", runtime="transformers")
+        ready = {"feature": "transformers", "ready": True, "missing": []}
+        with patch.object(self.server.deps, "check", return_value=ready), \
+                patch.object(self.server, "_local_ready") as local_ready:
+            response = self.server.chat_stream(body)
+        self.assertEqual(response.status_code, 200)
+        local_ready.assert_called_once_with("transformers")
+
+    def test_remote_worker_setup_requires_approval_and_installs_vision_dependency(self):
+        from fastapi.testclient import TestClient
+        from unittest.mock import patch
+        import subprocess
+
+        client = TestClient(self.server.app)
+        body = {"host": "gpu.example", "remote_directory": "/workspace/forge"}
+        with patch.object(self.server.shutil, "which", return_value="/usr/bin/ssh"), \
+                patch.object(self.server.subprocess, "run") as run:
+            refused = client.post("/api/compute/ssh-setup", json={**body, "approved": False})
+            self.assertEqual(refused.status_code, 400)
+            self.assertEqual(client.post("/api/compute/ssh-setup", json=body).status_code, 422)
+            run.assert_not_called()
+
+            run.return_value = subprocess.CompletedProcess([], 0, stdout="ready", stderr="")
+            approved = client.post("/api/compute/ssh-setup", json={**body, "approved": True})
+        self.assertEqual(approved.status_code, 200, approved.text)
+        command = run.call_args.args[0][-1]
+        self.assertIn("pip install --upgrade pip transformers datasets peft accelerate pillow", command)
+
     def test_run_and_export_controls_are_wired(self):
         html=Path(self.server.__file__).with_name("index.html").read_text(encoding="utf-8")
         self.assertIn('$("send").addEventListener("click",send)',html)

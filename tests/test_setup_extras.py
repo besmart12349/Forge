@@ -1,5 +1,6 @@
 import sys, tempfile, unittest
 from pathlib import Path
+from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 import setup_avatar as av
@@ -50,6 +51,33 @@ class PlanTests(unittest.TestCase):
             si.plan_install(MAC, "rm -rf", finder())
         with self.assertRaises(ValueError):
             si.plan_install(LINUX, "mlx", finder())
+
+
+class InstallerApprovalTests(unittest.TestCase):
+    def setUp(self):
+        from fastapi import FastAPI
+        from fastapi.testclient import TestClient
+
+        app = FastAPI()
+        app.include_router(si.router)
+        self.client = TestClient(app)
+
+    def test_setup_install_requires_explicit_boolean_approval(self):
+        for body in ({"engine": "mlx"}, {"engine": "mlx", "approved": False},
+                     {"engine": "mlx", "approved": "true"}, {"engine": "mlx", "approved": 1}):
+            with self.subTest(body=body):
+                with mock.patch.object(si, "plan_install") as plan:
+                    response = self.client.post("/api/setup/install", json=body)
+                self.assertIn(response.status_code, (400, 422))
+                plan.assert_not_called()
+
+    def test_approved_setup_install_starts_one_job(self):
+        plan = {"engine": "mlx", "auto": True, "installed": False, "command": ["/fake/python", "-m", "pip", "install", "mlx-lm[train]>=0.25,<1"]}
+        with mock.patch.object(si, "plan_install", return_value=plan), \
+                mock.patch.object(si.threading, "Thread") as thread:
+            response = self.client.post("/api/setup/install", json={"engine": "mlx", "approved": True})
+        self.assertEqual(response.status_code, 200, response.text)
+        thread.return_value.start.assert_called_once()
 
 
 class AvatarTests(unittest.TestCase):

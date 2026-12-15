@@ -648,6 +648,7 @@ class ExportGuardTests(unittest.TestCase):
         (self.run_dir / "adapters" / "adapters.safetensors").write_bytes(b"x")
         self.patches = [
             mock.patch.object(self.server, "cached_metal_status", lambda: (True, "ready")),
+            mock.patch.object(self.server.deps, "check", return_value={"ready": True, "missing": []}),
             mock.patch.object(self.server, "start_job", lambda *a, **k: None),
         ]
         for patch in self.patches:

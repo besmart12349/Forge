@@ -80,14 +80,16 @@ def cpt_chunk_for_available_memory(available_bytes: int, reserve_bytes: int = DE
 
 def _set_option(args: list[str], name: str, value: str) -> None:
     flag = "--" + name
+    replacements = 0
     for index, item in enumerate(args):
         if item == flag and index + 1 < len(args):
             args[index + 1] = value
-            return
-        if item.startswith(flag + "="):
+            replacements += 1
+        elif item.startswith(flag + "="):
             args[index] = flag + "=" + value
-            return
-    args.extend([flag, value])
+            replacements += 1
+    if replacements == 0:
+        args.extend([flag, value])
 
 
 def apply_local_training_profile(argv: list[str], total_memory_bytes: int, available_memory_bytes: int | None = None) -> tuple[list[str], dict[str, Any]]:
@@ -152,7 +154,10 @@ def apply_local_training_profile(argv: list[str], total_memory_bytes: int, avail
             context_ceiling = min(context_ceiling, pressure_ceiling)
         effective = min(current, context_ceiling) if current and current > 0 else context_ceiling
         _set_option(args, "max-seq-length", str(effective))
-        if "--grad-checkpoint" not in args:
+        grad_indexes = [index for index, item in enumerate(args) if item == "--grad-checkpoint"]
+        for index in reversed(grad_indexes[1:]):
+            args.pop(index)
+        if not grad_indexes:
             args.append("--grad-checkpoint")
         profile["max_seq_length"] = effective
         profile["gradient_checkpointing"] = True
@@ -287,10 +292,16 @@ def main(argv: list[str] | None = None) -> int:
         reserve = int(float(reserve_raw) * 1_000_000_000)
     except ValueError:
         reserve = DEFAULT_RESERVE_BYTES
+    except OverflowError:
+        reserve = DEFAULT_RESERVE_BYTES
+    if reserve < 1 * GIB:
+        reserve = DEFAULT_RESERVE_BYTES
     interval_raw = os.environ.get("FORGE_MEMORY_GUARD_INTERVAL", "2")
     try:
         interval = float(interval_raw)
     except ValueError:
+        interval = 2.0
+    if interval < 0.5 or interval != interval or interval == float("inf"):
         interval = 2.0
 
     # CPT starts with the smallest safe logits chunk for the installed RAM.

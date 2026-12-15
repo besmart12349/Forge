@@ -94,6 +94,13 @@ class LocalTrainingProfileTests(unittest.TestCase):
         args, _ = apply_local_training_profile(argv, 64 * GIB, 10 * GIB)
         self.assertEqual(args[args.index("--max-seq-length") + 1], "1024")
 
+    def test_duplicate_training_options_and_checkpoints_are_normalized(self):
+        argv = ["cpt_train.py", "--batch-size", "4", "--batch-size=8",
+                "--grad-checkpoint", "--grad-checkpoint"]
+        args, _ = apply_local_training_profile(argv, 24 * GIB)
+        self.assertEqual(args.count("--grad-checkpoint"), 1)
+        self.assertNotIn("--batch-size=8", args)
+
     def test_larger_machine_preserves_requested_batch_and_context(self):
         argv = ["-m", "mlx_lm", "lora", "--batch-size", "4", "--max-seq-length", "4096"]
         args, _ = apply_local_training_profile(argv, 64 * GIB)

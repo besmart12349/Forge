@@ -253,7 +253,11 @@ class CheckTests(DepsCase):
         vision = deps.check("mlx_vision", FakeMachine(os_name="Darwin", apple=True).env())
         self.assertEqual([m["id"] for m in vision["missing"]], ["mlx_vlm"])
         transformers = deps.check("transformers", FakeMachine(os_name="Linux", apple=False).env())
-        self.assertEqual([m["id"] for m in transformers["missing"]], ["torch", "transformers", "datasets", "peft"])
+        self.assertEqual([m["id"] for m in transformers["missing"]], ["torch", "transformers"])
+        transformer_training = deps.check("transformers_training", FakeMachine(os_name="Linux", apple=False).env())
+        self.assertEqual([m["id"] for m in transformer_training["missing"]], ["torch", "transformers", "datasets", "peft"])
+        transformer_vision = deps.check("transformers_vision", FakeMachine(os_name="Linux", apple=False).env())
+        self.assertEqual([m["id"] for m in transformer_vision["missing"]], ["torch", "transformers", "pillow"])
         self.assertTrue(all(m["auto"] for m in transformers["missing"]))
 
     def test_missing_items_have_the_contract_keys(self):

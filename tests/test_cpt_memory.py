@@ -28,6 +28,16 @@ class LowMemoryProfileTests(unittest.TestCase):
         self.assertIn("--max-seq-length=2048", args)
         self.assertIn("--grad-checkpoint", args)
 
+    def test_duplicate_options_are_normalized(self):
+        args = low_memory_profile([
+            "--batch-size", "4", "--batch-size=8",
+            "--max-seq-length", "2048", "--max-seq-length=4096",
+        ])
+        self.assertEqual(args.count("--batch-size"), 1)
+        self.assertEqual(args.count("--batch-size=1"), 1)
+        self.assertNotIn("--batch-size=8", args)
+        self.assertEqual(args.count("--max-seq-length"), 1)
+
 
 if __name__ == "__main__":
     unittest.main()

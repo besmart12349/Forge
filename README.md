@@ -257,6 +257,11 @@ Run the JavaScript checks:
 npm run check
 ```
 
+
+## Runtime dependency approval
+
+Forge checks the packages required by each local feature, rather than treating every optional runtime as a single install. Before a missing runtime is installed, the UI shows the specific dependencies and the install plan and asks for approval. If the dependency service is unavailable or a check fails, the requested operation stops instead of silently bypassing the check. Remote GPU worker setup also asks for approval before installing its required packages. Image-capable Transformers inference may require Pillow.
+
 ## 🤝 Contributing
 
 Forge is evolving. Bug reports, reproducible issues, thoughtful feature proposals, and pull requests help improve the project.
