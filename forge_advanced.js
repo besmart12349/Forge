@@ -467,8 +467,359 @@
     }catch(error){target.textContent=error.message;}
   }
 
+
+  var neuralState = {
+    entries: [], entryId: null, analysis: null, optimization: null,
+    keepLayers: new Set(), savedModel: null, busy: false
+  };
+
+  function buildNeuralPlayground() {
+    var page = addPage(
+      "neural-playground", "Neural Playground", "Forge Lab · architecture editor",
+      "Inspect a local checkpoint's real tensor graph, choose transformer blocks, and save a new architecture as a loadable model."
+    );
+    if (!page || page.dataset.neuralBuilt) return;
+    page.dataset.neuralBuilt = "1";
+
+    var style = el("style");
+    style.textContent = [
+      ".np-toolbar{display:grid;grid-template-columns:minmax(220px,1fr) auto auto auto;gap:8px;align-items:end;margin:12px 0 14px}",
+      ".np-control{display:grid;gap:5px;min-width:0}",
+      ".np-control label,.np-setting{color:#758198;font-size:9px;font-weight:650}",
+      ".np-control select,.np-name{width:100%;min-width:0;height:34px;padding:0 9px;border:1px solid #e5eaf2;border-radius:8px;background:#fff;color:#344158;font:10px -apple-system,BlinkMacSystemFont,Segoe UI,sans-serif}",
+      ".np-setting{height:34px;display:flex;align-items:center;gap:6px;padding:0 9px;border-radius:8px;background:#f4f6fa;color:#596780;white-space:nowrap}",
+      ".np-setting input{accent-color:#315ee8}",
+      ".np-summary{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:8px;margin:12px 0}",
+      ".np-stat{min-width:0;padding:11px 12px;border-radius:10px;background:#fff;box-shadow:0 2px 12px rgba(27,43,75,.045)}",
+      ".np-stat small{display:block;color:#8995aa;font-size:8px;font-weight:700;letter-spacing:.07em;text-transform:uppercase}",
+      ".np-stat strong{display:block;margin-top:5px;color:#26344e;font-size:16px;letter-spacing:-.04em;overflow-wrap:anywhere}",
+      ".np-stat span{display:block;margin-top:3px;color:#98a3b5;font-size:8px}",
+      ".np-flow{display:flex;align-items:stretch;gap:5px;overflow-x:auto;padding:4px 1px 9px}",
+      ".np-flow-node{min-width:94px;max-width:145px;flex:1;padding:9px;border-radius:9px;background:#f2f5fb;color:#465875;text-align:center}",
+      ".np-flow-node.global{background:#eaf0ff;color:#3654a0}",
+      ".np-flow-node strong{display:block;font-size:9px;line-height:1.3}",
+      ".np-flow-node small{display:block;margin-top:4px;color:#8998b6;font-size:8px}",
+      ".np-flow-arrow{align-self:center;flex:none;color:#a3afc4;font-size:13px}",
+      ".np-layer-tools{display:flex;align-items:center;justify-content:space-between;gap:10px;margin:4px 0 10px;color:#8793a8;font-size:9px}",
+      ".np-layer-list{display:grid;gap:6px}",
+      ".np-layer{display:grid;grid-template-columns:auto minmax(0,1fr) auto;align-items:start;gap:9px;padding:10px 11px;border-radius:9px;background:#f7f8fb}",
+      ".np-layer input{margin:2px 0 0;accent-color:#315ee8}",
+      ".np-layer-copy{min-width:0}",
+      ".np-layer-copy strong{display:block;color:#3a4963;font-size:10px}",
+      ".np-layer-copy small{display:block;margin-top:3px;color:#96a1b3;font-size:8.5px;line-height:1.45}",
+      ".np-layer-meta{color:#60708c;text-align:right;font:9px ui-monospace,monospace;white-space:nowrap}",
+      ".np-components{display:flex;flex-wrap:wrap;gap:5px;margin-top:6px}",
+      ".np-component{padding:3px 6px;border-radius:5px;background:#edf2fb;color:#647795;font-size:8px}",
+      ".np-layer details{grid-column:2/-1;margin-top:1px}",
+      ".np-layer summary{color:#667794;font-size:8.5px;cursor:pointer}",
+      ".np-tensor-list{display:grid;gap:4px;margin-top:7px}",
+      ".np-tensor{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:8px;padding:6px 7px;border-radius:6px;background:#fff}",
+      ".np-tensor code{min-width:0;color:#68758d;font-size:8px;overflow-wrap:anywhere}",
+      ".np-tensor span{color:#9aa5b7;font:8px ui-monospace,monospace;white-space:nowrap}",
+      ".np-note{padding:10px 11px;border-radius:8px;background:#f2f5fb;color:#758198;font-size:9px;line-height:1.55}",
+      ".np-optimizer{display:grid;gap:6px;margin-top:9px}",
+      ".np-suggestion{display:flex;justify-content:space-between;gap:12px;padding:8px 10px;border-radius:8px;background:#f1f5ff;color:#54688f;font-size:9px}",
+      ".np-suggestion strong{color:#315ee8}",
+      ".np-actions{display:flex;gap:7px;flex-wrap:wrap;align-items:center}",
+      ".np-error{color:#b84a42;font-size:9px;white-space:pre-wrap;margin-top:8px}",
+      ".np-success{color:#397653;font-size:9px;white-space:pre-wrap;margin-top:8px}",
+      ".np-save-row{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:8px;align-items:end}",
+      ".np-empty{padding:18px 12px;text-align:center;color:#929db0;font-size:9px;background:#fafbfe;border-radius:8px}",
+      "@media(max-width:820px){.np-toolbar{grid-template-columns:minmax(0,1fr) minmax(0,1fr)}.np-summary{grid-template-columns:repeat(2,minmax(0,1fr))}}",
+      "@media(max-width:560px){.np-toolbar{grid-template-columns:1fr}.np-save-row{grid-template-columns:1fr}.np-layer{grid-template-columns:auto minmax(0,1fr)}.np-layer-meta{grid-column:2;text-align:left}.np-layer details{grid-column:2}}"
+    ].join("\n");
+    document.head.appendChild(style);
+
+    var toolbar = el("div", "np-toolbar");
+    var modelSelect = el("select", "np-control");
+    modelSelect.id = "npModelSelect";
+    var modelWrap = el("div", "np-control");
+    modelWrap.append(el("label", "", "LOCAL MODEL"), modelSelect);
+    var autoAnalyze = el("input"); autoAnalyze.type = "checkbox"; autoAnalyze.id = "npAutoAnalyze";
+    autoAnalyze.checked = safeLocalStorage("forge.neural.autoAnalyze") !== "0";
+    var analyzeLabel = el("label", "np-setting"); analyzeLabel.append(autoAnalyze, document.createTextNode("Auto analyze"));
+    var autoOptimize = el("input"); autoOptimize.type = "checkbox"; autoOptimize.id = "npAutoOptimize";
+    autoOptimize.checked = safeLocalStorage("forge.neural.autoOptimize") === "1";
+    var optimizeLabel = el("label", "np-setting"); optimizeLabel.append(autoOptimize, document.createTextNode("Auto optimize"));
+    var refresh = btn("Refresh models", loadNeuralModels);
+    toolbar.append(modelWrap, analyzeLabel, optimizeLabel, refresh);
+    page.appendChild(toolbar);
+
+    var actions = el("div", "np-actions");
+    var analyze = btn("Analyze network", analyzeNeuralModel, true); analyze.id = "npAnalyzeButton";
+    var optimize = btn("Find optimization candidates", optimizeNeuralModel); optimize.id = "npOptimizeButton";
+    actions.append(analyze, optimize); page.appendChild(actions);
+
+    var summary = card(page, "Loaded network", "Facts read from the checkpoint configuration and Safetensors tensor headers.");
+    summary.id = "npSummary";
+    summary.appendChild(el("div", "np-empty", "Choose a cached model to inspect its network."));
+
+    var graph = card(page, "Network graph", "Global modules and transformer blocks in forward order.");
+    var graphArea = el("div", "np-flow"); graphArea.id = "npGraph";
+    graphArea.appendChild(el("div", "np-empty", "Run Auto analyze to map the model."));
+    graph.appendChild(graphArea);
+
+    var editor = card(page, "Transformer block editor", "Uncheck blocks to remove them. Remaining blocks are reindexed in the saved checkpoint.");
+    var layerTools = el("div", "np-layer-tools");
+    var layerCount = el("span", "", "No architecture loaded"); layerCount.id = "npLayerCount";
+    var toolButtons = el("div", "np-actions");
+    var selectAll = btn("Keep all", function(){ resetNeuralSelection(true); });
+    var clearInterior = btn("Remove suggested blocks", applyNeuralSuggestions);
+    toolButtons.append(selectAll, clearInterior); layerTools.append(layerCount, toolButtons);
+    editor.appendChild(layerTools);
+    var layerList = el("div", "np-layer-list"); layerList.id = "npLayerList";
+    layerList.appendChild(el("div", "np-empty", "Layer controls appear after analysis."));
+    editor.appendChild(layerList);
+
+    var optimizer = card(page, "Optimization analysis", "Weight-space similarity is a heuristic, not a claim about neuron-level semantics or measured task quality.");
+    optimizer.appendChild(el("div", "np-note", "Auto optimize compares corresponding weight projections in adjacent transformer blocks. It only proposes candidates; you decide which blocks to remove."));
+    var optimizerResults = el("div", "np-optimizer"); optimizerResults.id = "npOptimizerResults";
+    optimizerResults.appendChild(el("div", "np-empty", "No optimization analysis has been run."));
+    optimizer.appendChild(optimizerResults);
+
+    var save = card(page, "Save architecture as a model", "Writes a separate checkpoint with the selected transformer blocks and updated architecture config. The source model is never modified.");
+    var saveRow = el("div", "np-save-row");
+    var name = el("input", "np-name"); name.id = "npModelName"; name.placeholder = "Name for optimized model";
+    field(saveRow, "MODEL NAME", name);
+    var saveButton = btn("Save new model", saveNeuralArchitecture, true); saveButton.id = "npSaveButton";
+    saveRow.appendChild(saveButton); save.appendChild(saveRow);
+    var saveActions = el("div", "np-actions"); saveActions.id = "npSaveActions"; save.appendChild(saveActions);
+    var status = el("div", ""); status.id = "npStatus"; save.appendChild(status);
+
+    modelSelect.addEventListener("change", function(){
+      neuralState.entryId = modelSelect.value || null;
+      neuralState.analysis = null; neuralState.optimization = null; neuralState.savedModel = null;
+      renderNeuralEmpty("Model selected. Analyze to inspect its actual structure.");
+      if (autoAnalyze.checked) analyzeNeuralModel();
+    });
+    autoAnalyze.addEventListener("change", function(){
+      storeNeuralSettings();
+      if (autoAnalyze.checked && neuralState.entryId) analyzeNeuralModel();
+    });
+    autoOptimize.addEventListener("change", function(){
+      storeNeuralSettings();
+      if (autoOptimize.checked && neuralState.analysis) optimizeNeuralModel();
+    });
+    loadNeuralModels();
+  }
+
+  function safeLocalStorage(key) {
+    try { return localStorage.getItem(key); } catch (_) { return null; }
+  }
+  function storeNeuralSettings() {
+    try {
+      localStorage.setItem("forge.neural.autoAnalyze", $("#npAutoAnalyze") && $("#npAutoAnalyze").checked ? "1" : "0");
+      localStorage.setItem("forge.neural.autoOptimize", $("#npAutoOptimize") && $("#npAutoOptimize").checked ? "1" : "0");
+    } catch (_) {}
+  }
+  function renderNeuralEmpty(message) {
+    ["npSummary","npGraph","npLayerList","npOptimizerResults"].forEach(function(id){
+      var node=$("#"+id); if(node)node.replaceChildren(el("div","np-empty",message));
+    });
+    var count=$("#npLayerCount"); if(count)count.textContent="No architecture loaded";
+  }
+  async function loadNeuralModels() {
+    var select=$("#npModelSelect"); if(!select)return;
+    select.replaceChildren();
+    try {
+      var data=await api("/api/lab/neural/models");
+      neuralState.entries=data.models||[];
+      if(!neuralState.entries.length){
+        var empty=document.createElement("option");empty.value="";empty.textContent="No local full checkpoints found";select.appendChild(empty);
+        renderNeuralEmpty("Download a model or export a full checkpoint first. Unfused adapters are not eligible for structural editing.");
+        return;
+      }
+      neuralState.entries.forEach(function(item){
+        var option=document.createElement("option");option.value=item.id;
+        option.textContent=(item.title||item.model)+" · "+(item.model_type||item.kind||"model");
+        select.appendChild(option);
+      });
+      if(!neuralState.entryId || !neuralState.entries.some(function(item){return item.id===neuralState.entryId;})){
+        neuralState.entryId=neuralState.entries[0].id;
+      }
+      select.value=neuralState.entryId;
+      if($("#npAutoAnalyze").checked)await analyzeNeuralModel();
+      else renderNeuralEmpty("Select Analyze network to inspect this model.");
+    } catch(error) { renderNeuralEmpty(error.message||"Could not load the local model registry."); }
+  }
+
+  async function analyzeNeuralModel() {
+    if(!neuralState.entryId || neuralState.busy)return;
+    neuralState.busy=true;
+    var status=$("#npStatus"); if(status)status.textContent="Reading Safetensors headers and mapping modules…";
+    try {
+      var data=await api("/api/lab/neural/"+encodeURIComponent(neuralState.entryId));
+      neuralState.analysis=data;
+      neuralState.keepLayers=new Set(data.layers.map(function(layer){return layer.index;}));
+      neuralState.optimization=null;neuralState.savedModel=null;
+      renderNeuralAnalysis();
+      if($("#npAutoOptimize").checked)await optimizeNeuralModel();
+      if(status)status.textContent="Analysis complete · "+data.layers.length+" transformer blocks mapped.";
+    } catch(error) { if(status)status.textContent=error.message||"Network analysis failed."; }
+    finally { neuralState.busy=false; }
+  }
+
+  function renderNeuralAnalysis() {
+    var data=neuralState.analysis;if(!data)return;
+    var summary=$("#npSummary");summary.replaceChildren();
+    var statGrid=el("div","np-summary");
+    [
+      ["PARAMETERS",Number(data.total_parameters||0).toLocaleString(),"Actual tensor-shape count"],
+      ["DEPTH",String(data.layer_count),"Transformer blocks"],
+      ["HIDDEN SIZE",String(data.architecture.hidden_size||"—"),"Model width"],
+      ["WEIGHT SHARDS",String(data.weight_file_count),"Safetensors files"]
+    ].forEach(function(item){
+      var box=el("div","np-stat");box.append(el("small","",item[0]),el("strong","",item[1]),el("span","",item[2]));statGrid.appendChild(box);
+    });
+    var meta=el("div","np-note");
+    meta.textContent=(data.architecture.model_type||"unknown architecture")+" · "+(data.architecture.architectures||[]).join(", ")+" · "+(data.analysis_method||"");
+    summary.append(statGrid,meta);
+
+    var graph=$("#npGraph");graph.replaceChildren();
+    var graphNodes=(data.global_nodes||[]).concat(data.layers||[]);
+    graphNodes.forEach(function(item,index){
+      if(index)graph.appendChild(el("span","np-flow-arrow","→"));
+      var node=el("div","np-flow-node"+(item.kind==="global"?" global":""));
+      node.append(el("strong","",item.label),el("small","",Number(item.parameter_count||0).toLocaleString()+" params"));
+      graph.appendChild(node);
+    });
+    renderNeuralLayers();
+    renderNeuralOptimization();
+  }
+
+  function renderNeuralLayers() {
+    var data=neuralState.analysis;if(!data)return;
+    var list=$("#npLayerList");list.replaceChildren();
+    (data.layers||[]).forEach(function(layer){
+      var row=el("div","np-layer");
+      var keep=document.createElement("input");keep.type="checkbox";keep.checked=neuralState.keepLayers.has(layer.index);
+      keep.setAttribute("aria-label","Keep transformer block "+(layer.index+1));
+      keep.addEventListener("change",function(){
+        if(keep.checked)neuralState.keepLayers.add(layer.index);else neuralState.keepLayers.delete(layer.index);
+        neuralState.savedModel=null;updateNeuralKeepCount();
+      });
+      var copy=el("div","np-layer-copy");
+      copy.append(el("strong","",layer.label),el("small","",layer.description));
+      var components=el("div","np-components");
+      (layer.components||[]).forEach(function(component){
+        components.appendChild(el("span","np-component",component.label+" · "+Number(component.tensor_count||0)+" tensors"));
+      });
+      copy.appendChild(components);
+      var meta=el("div","np-layer-meta",Number(layer.parameter_count||0).toLocaleString()+" params");
+      row.append(keep,copy,meta);
+      var details=document.createElement("details");var summary=document.createElement("summary");
+      summary.textContent=(layer.tensors||[]).length+" mapped weight tensors · inspect roles and dimensions";
+      var tensors=el("div","np-tensor-list");
+      (layer.tensors||[]).slice(0,200).forEach(function(tensor){
+        var line=el("div","np-tensor");
+        line.append(el("code","",tensor.name+" · "+tensor.description),el("span","",tensor.shape.join("×")+" · "+tensor.dtype));
+        tensors.appendChild(line);
+      });
+      if((layer.tensors||[]).length>200)tensors.appendChild(el("div","np-note","Only the first 200 tensor rows are shown in the editor."));
+      details.append(summary,tensors);row.appendChild(details);list.appendChild(row);
+    });
+    updateNeuralKeepCount();
+  }
+
+  function updateNeuralKeepCount() {
+    var data=neuralState.analysis;if(!data)return;
+    var count=$("#npLayerCount");
+    if(count){
+      var removed=data.layer_count-neuralState.keepLayers.size;
+      count.textContent=neuralState.keepLayers.size+" / "+data.layer_count+" retained · "+removed+" to remove";
+    }
+  }
+
+  async function optimizeNeuralModel() {
+    if(!neuralState.entryId || !neuralState.analysis)return;
+    var button=$("#npOptimizeButton");if(button)button.disabled=true;
+    var status=$("#npStatus");if(status)status.textContent="Comparing sampled weight projections across adjacent blocks…";
+    try {
+      var result=await post("/api/lab/neural/"+encodeURIComponent(neuralState.entryId)+"/optimize",{});
+      neuralState.optimization=result;
+      if($("#npAutoOptimize").checked){
+        var remove=new Set(result.candidate_removals||[]);
+        if(remove.size){
+          (neuralState.analysis.layers||[]).forEach(function(layer){
+            if(remove.has(layer.index))neuralState.keepLayers.delete(layer.index);
+          });
+          renderNeuralLayers();
+        }
+      }
+      renderNeuralOptimization();
+      if(status)status.textContent=result.message||"Optimization analysis complete.";
+    } catch(error) { if(status)status.textContent=error.message||"Optimization analysis failed."; }
+    finally { if(button)button.disabled=false; }
+  }
+
+  function applyNeuralSuggestions() {
+    if(!neuralState.optimization || !neuralState.analysis)return;
+    var remove=new Set(neuralState.optimization.candidate_removals||[]);
+    (neuralState.analysis.layers||[]).forEach(function(layer){
+      if(remove.has(layer.index))neuralState.keepLayers.delete(layer.index);
+    });
+    renderNeuralLayers();
+  }
+
+  function resetNeuralSelection(keepAll) {
+    if(!neuralState.analysis)return;
+    if(keepAll)neuralState.keepLayers=new Set(neuralState.analysis.layers.map(function(layer){return layer.index;}));
+    renderNeuralLayers();
+  }
+
+  function renderNeuralOptimization() {
+    var target=$("#npOptimizerResults");if(!target)return;target.replaceChildren();
+    var result=neuralState.optimization;
+    if(!result){target.appendChild(el("div","np-empty","Run Find optimization candidates to compare adjacent blocks."));return;}
+    target.appendChild(el("div","np-note",result.method+" "+(result.limitation||"")));
+    if(!(result.suggestions||[]).length){
+      target.appendChild(el("div","np-empty",result.message||"No high-similarity candidates were found."));
+      return;
+    }
+    (result.suggestions||[]).forEach(function(item){
+      var row=el("div","np-suggestion");
+      row.append(el("span","",item.reason),el("strong","", "Block "+(item.layer+1)+" · "+(item.redundancy_score*100).toFixed(1)+"%"));
+      target.appendChild(row);
+    });
+    target.appendChild(el("div","np-note","Auto optimize selected the proposed blocks for removal. Review the selection before saving; weight similarity does not prove functional redundancy."));
+  }
+
+  async function saveNeuralArchitecture() {
+    if(!neuralState.entryId || !neuralState.analysis)return;
+    var name=$("#npModelName").value.trim();
+    if(name.length<2){toast("Enter a model name with at least two characters.","warning");return;}
+    var keep=Array.from(neuralState.keepLayers).sort(function(a,b){return a-b;});
+    if(!keep.length){toast("Keep at least one transformer block.","warning");return;}
+    if(keep.length===neuralState.analysis.layer_count){toast("Remove at least one block to save a changed architecture.","warning");return;}
+    var button=$("#npSaveButton");button.disabled=true;button.textContent="Writing checkpoint…";
+    var status=$("#npStatus");status.textContent="Copying retained tensors and reindexing the model config…";
+    $("#npSaveActions").replaceChildren();
+    try {
+      var result=await post("/api/lab/neural/"+encodeURIComponent(neuralState.entryId)+"/save",{name:name,keep_layers:keep});
+      neuralState.savedModel=result;
+      status.className="np-success";
+      status.textContent="Saved "+result.name+" · "+result.new_layer_count+" blocks · "+Number(result.total_parameters-result.approximate_removed_parameters).toLocaleString()+" estimated retained parameters.";
+      var openExport=btn("Open in Export",function(){
+        if($("#exportSource"))$("#exportSource").value="base_model";
+        if($("#exportModel"))$("#exportModel").value=result.model_path;
+        if(typeof window.go==="function")window.go("export");
+      },true);
+      var useChat=btn("Use in Chat",function(){
+        if($("#chatModel"))$("#chatModel").value=result.model_path;
+        if($("#chatRuntime"))$("#chatRuntime").value="mlx";
+        if(typeof window.go==="function")window.go("run");
+      });
+      $("#npSaveActions").append(openExport,useChat);
+      await loadNeuralModels();
+      window.dispatchEvent(new CustomEvent("forge-lab-refresh"));
+      toast("New architecture checkpoint saved to the model registry.","success");
+    } catch(error) {
+      status.className="np-error";status.textContent=error.message||"Could not save the architecture.";
+    } finally { button.disabled=false;button.textContent="Save new model"; }
+  }
+
   function init() {
-    buildPlayground();buildSystemPage();buildCustomBenchmarks();addModelInspector();
+    buildPlayground();buildSystemPage();buildCustomBenchmarks();addModelInspector();buildNeuralPlayground();
     loadAdvancedData();
     var pages=$$(".page");
     var observer=new MutationObserver(function(){
