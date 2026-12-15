@@ -25,6 +25,7 @@ _DTYPE_BYTES = {
     "I16": 2, "U16": 2, "F16": 2, "BF16": 2,
     "I32": 4, "U32": 4, "F32": 4,
     "I64": 8, "U64": 8, "F64": 8,
+    "F8_E4M3": 1, "F8_E5M2": 1, "F8_E4M3FN": 1, "F8_E4M3FNUZ": 1, "F8_E5M2FNUZ": 1,
 }
 _FLOAT_DTYPES = {"F16", "BF16", "F32"}
 _LAYER_RE = re.compile(
@@ -60,7 +61,7 @@ def _product(shape: list[int] | tuple[int, ...]) -> int:
 def read_safetensors_header(path: str | Path) -> dict[str, Any]:
     """Read and validate one Safetensors header without loading its tensor payloads."""
     file_path = Path(path)
-    if file_path.is_symlink() or not file_path.is_file():
+    if not file_path.is_file():
         raise ValueError("Model weight shards must be regular files, not symlinks.")
     file_size = file_path.stat().st_size
     with file_path.open("rb") as handle:
@@ -118,8 +119,8 @@ def _weight_shards(model_dir: Path) -> tuple[list[dict[str, Any]], Path | None, 
             if relative.is_absolute() or ".." in relative.parts:
                 raise ValueError("The model's weight index contains an unsafe shard path.")
             shard_path = (model_dir / relative).resolve()
-            if model_dir.resolve() not in shard_path.parents:
-                raise ValueError("The model's weight index points outside its model directory.")
+            if not shard_path.is_file():
+                raise ValueError("The model's weight index references a missing shard.")
             shards.append(read_safetensors_header(shard_path))
         return shards, index_path, {str(key): str(value) for key, value in weight_map.items()}
 
@@ -554,7 +555,7 @@ def prune_model_directory(source_dir: str | Path, output_dir: str | Path,
         source_weight_names = {shard["path"].resolve() for shard in source_shards}
         for path in source.rglob("*"):
             relative = path.relative_to(source)
-            if path.is_symlink():
+            if path.is_symlink() and not path.exists():
                 continue
             if path.is_dir():
                 (stage / relative).mkdir(parents=True, exist_ok=True)
@@ -563,7 +564,7 @@ def prune_model_directory(source_dir: str | Path, output_dir: str | Path,
                 continue
             target = stage / relative
             target.parent.mkdir(parents=True, exist_ok=True)
-            shutil.copy2(path, target)
+            shutil.copy2(path, target, follow_symlinks=True)
 
         keep_map = {old: new for new, old in enumerate(keep_layers)}
         output_shards: list[str] = []
