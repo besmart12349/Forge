@@ -551,7 +551,7 @@ def prune_model_directory(source_dir: str | Path, output_dir: str | Path,
         raise FileExistsError("The output model directory already exists.")
     stage = Path(tempfile.mkdtemp(prefix=destination.name + ".neural-tmp-", dir=stage_parent))
     try:
-        source_shards, source_index, _ = _weight_shards(source)
+        source_shards, _, _ = _weight_shards(source)
         source_weight_names = {shard["path"].resolve() for shard in source_shards}
         for path in source.rglob("*"):
             relative = path.relative_to(source)
