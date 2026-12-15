@@ -109,11 +109,13 @@ def _registry_entries() -> list[dict[str, Any]]:
         if not isinstance(record, dict) or not record.get("id"):
             continue
         output = str(record.get("output") or "")
+        display_name = str(record.get("output_name") or record.get("format") or "Model export")
         entries.append(_entry(
-            "export_" + str(record["id"]), "export", str(record.get("format") or "Model export"),
-            str(record.get("model") or ""), str(record.get("status") or "unknown"),
+            "export_" + str(record["id"]), "export", display_name,
+            str(record.get("output_name") or record.get("model") or ""), str(record.get("status") or "unknown"),
             str(record.get("created_at") or ""), output,
             export_id=record.get("id"), format=record.get("format"),
+            base_model=record.get("model"), neural_architecture=record.get("neural_architecture"),
             artifact_exists=bool(output and Path(output).exists()),
             group_size=record.get("ternary_group_size"),
             destination=record.get("repo_id") or record.get("destination_path"),
