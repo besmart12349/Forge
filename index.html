@@ -98,19 +98,19 @@ main:has(#page-run.active){
 .hf-model-help{font-size:9px;color:#8e958e;margin-top:5px;line-height:1.45}
 @media(max-width:640px){.hf-model-results{max-height:250px}.hf-model-result{padding:10px}}
 
-/* Dataset upload progress */
-.dataset-upload-progress{display:grid;gap:8px;padding:0 17px 14px}
-.dataset-upload-item{border:1px solid #e5e9e3;border-radius:8px;background:#fbfcfa;padding:10px}
+/* Dataset upload status is nested in the single dataset intake control. */
+.dataset-ingest{margin:10px 17px 14px;border:1px dashed #cbd7f2;border-radius:10px;background:#f8faff;overflow:hidden}
+.dataset-upload-progress{display:grid;gap:0;padding:0 14px}
+.dataset-upload-item{border:0;border-top:1px solid #e3eaff;border-radius:0;background:transparent;padding:10px 0 1px}
 .dataset-upload-head,.dataset-upload-foot{display:flex;align-items:center;justify-content:space-between;gap:10px}
-.dataset-upload-name{font-size:10px;font-weight:650;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;min-width:0}
-.dataset-upload-percent{font:11px ui-monospace,monospace;font-weight:700;flex:none}
-.dataset-upload-track{height:7px;background:#e9ede7;border-radius:20px;overflow:hidden;margin:8px 0 6px}
-.dataset-upload-fill{height:100%;width:0;background:#568365;border-radius:20px;transition:width .18s ease}
-.dataset-upload-fill.processing{width:100%;background:linear-gradient(90deg,#dfe9df 25%,#6e9877 50%,#dfe9df 75%);background-size:200% 100%;animation:dataset-upload-pulse 1.2s linear infinite}
-.dataset-upload-foot{font-size:9px;color:#89918a}
+.dataset-upload-name{font-size:10px;font-weight:650;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;min-width:0;color:#344158}
+.dataset-upload-percent{font:10px ui-monospace,monospace;font-weight:700;flex:none;color:#315ee8}
+.dataset-upload-track{height:4px;background:#e6ebf5;border-radius:20px;overflow:hidden;margin:7px 0 6px}
+.dataset-upload-fill{height:100%;width:0;background:#315ee8;border-radius:20px;transition:width .18s ease}
+.dataset-upload-fill.processing{width:100%;background:#315ee8;animation:none}
+.dataset-upload-foot{font-size:9px;color:#8995aa}
 .dataset-upload-status{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-@keyframes dataset-upload-pulse{to{background-position:-200% 0}}
-@media(prefers-reduced-motion:reduce){.dataset-upload-fill{transition:none}.dataset-upload-fill.processing{animation:none}}
+@media(prefers-reduced-motion:reduce){.dataset-upload-fill{transition:none;animation:none}}
 </style>
 <link rel="icon" type="image/png" href="/assets/foundation-mark.png">
 <style>
@@ -247,26 +247,10 @@ button:focus-visible,[role=button]:focus-visible{outline:2px solid #2f6fdb;outli
 #toast:focus-visible{outline:3px solid #2f6fdb;outline-offset:3px}
 @media(max-width:640px){.notifications-panel{position:fixed;top:46px;right:10px;width:calc(100vw - 20px);max-height:calc(100vh - 62px)}.notifications-header{flex-direction:column}.notification-actions{justify-content:flex-start}}
 
-.global-download-activity{margin:0 0 22px;border:1px solid #d9e5f5;border-radius:14px;background:linear-gradient(135deg,#f8fbff 0%,#fff 72%);padding:18px 20px;box-shadow:0 8px 26px rgba(39,86,150,.07)}
-.global-download-activity.hidden{display:none}
-.global-download-head{display:flex;align-items:center;justify-content:space-between;gap:12px;margin-bottom:12px}
-.global-download-head strong{display:block;font-size:15px;color:#26354b;margin-top:3px}
-.global-download-kicker{font-size:9px;letter-spacing:.11em;font-weight:800;color:#5276a4}
-#modelDownloadCount{font-size:10px;color:#5f7189;background:#edf4fc;border:1px solid #dce8f6;border-radius:99px;padding:5px 9px;white-space:nowrap}
-.download-activity-item{padding:12px 0;border-top:1px solid #e8eef6}
-.download-activity-item:first-child{border-top:0;padding-top:2px}
-.download-activity-top{display:flex;align-items:flex-start;justify-content:space-between;gap:14px}
-.download-activity-name{font-size:12px;font-weight:700;color:#26354b;overflow-wrap:anywhere}
-.download-activity-percent{font-size:12px;font-weight:750;color:#2f6fdb;white-space:nowrap}
-.download-activity-meta{font-size:10px;color:#718096;margin-top:4px;line-height:1.5;overflow-wrap:anywhere}
-.download-activity-bar{height:11px;border-radius:99px;background:#e8eef6;overflow:hidden;margin-top:9px}
-.download-activity-bar i{display:block;height:100%;width:0;border-radius:99px;background:linear-gradient(90deg,#3978cb,#6da1e3);transition:width .25s ease}
-.download-activity-bar.indeterminate i{width:34%;animation:forge-download-sweep 1.35s ease-in-out infinite}
-@keyframes forge-download-sweep{from{transform:translateX(-115%)}to{transform:translateX(320%)}}
 .export-actions{display:flex;gap:8px;flex-wrap:wrap}
 .export-actions .btn{min-height:38px}
-@media(max-width:640px){.global-download-activity{padding:14px;margin-bottom:16px}.global-download-head strong{font-size:13px}.export-actions{display:grid;grid-template-columns:1fr}.export-actions .btn{width:100%}}
-@media(prefers-reduced-motion:reduce){.download-activity-bar.indeterminate i{animation:none}}
+@media(max-width:640px){.export-actions{display:grid;grid-template-columns:1fr}.export-actions .btn{width:100%}}
+
 </style>
 </head>
 <body>
@@ -291,14 +275,11 @@ setTimeout(hide,4000);
 <div class="grow"></div><div class="profile"><div class="avatar">BW</div><div class="person">Brennan Wells<br><small>Local workspace</small></div></div>
 </aside>
 <main>
-<section id="modelDownloadActivity" class="global-download-activity hidden" role="region" aria-label="Model download progress" aria-live="off">
-  <div class="global-download-head"><div><div class="global-download-kicker">MODEL DOWNLOADS</div><strong>Downloading models</strong></div><span id="modelDownloadCount">0 active</span></div>
-  <div id="modelDownloadCards"></div>
-</section>
-<section class="page active" id="page-prepare"><div class="page-head"><div><div class="eyebrow">Foundation · model workspace</div><h1>Prepare your model</h1><div class="sub">Load training data and choose the base model for a real MLX fine-tune on this Mac.</div></div><div class="button-row"><button class="btn" onclick="document.getElementById('upload').click()">＋ Add dataset</button><button class="btn dark" id="goTrain">Configure training <span>→</span></button></div></div>
+
+<section class="page active" id="page-prepare"><div class="page-head"><div><div class="eyebrow">Foundation · model workspace</div><h1>Prepare your model</h1><div class="sub">Load training data and choose the base model for a real MLX fine-tune on this Mac.</div></div><div class="button-row"><button class="btn dark" id="goTrain">Configure training <span>→</span></button></div></div>
 <div class="status-card card"><i class="status-mark" id="metalMark"></i><div class="status-copy"><div class="status-title" id="metalTitle">Checking Apple silicon runtime</div><div class="status-detail" id="metalDetail">Forge checks MLX and Metal access before starting compute jobs.</div></div><span class="tag" id="metalTag">Checking</span></div>
 <div class="steps"><div class="step active"><b>1</b>Prepare</div><div class="step"><b>2</b>Train</div><div class="step"><b>3</b>Run</div><div class="step"><b>4</b>Evaluate</div><div class="step"><b>5</b>Export</div></div>
-<div class="grid prepare-grid"><div class="card"><div class="card-head"><div><div class="card-title">Training datasets</div><div class="card-sub">Upload JSONL/NDJSON/JSON, CSV/TSV, Parquet/Arrow/Feather, gzip datasets, PDFs, Word files, slides, Markdown, HTML, XML, RTF, EPUB, or ZIP vision bundles. Documents become raw-text CPT corpora; structured examples support SFT.</div></div><span class="tag" id="dataCount">0 datasets</span></div><label class="dataset-drop" for="upload"><strong>Choose dataset files</strong><span>Files stay on this Mac · no fixed upload size cap</span></label><input id="upload" type="file" accept=".jsonl,.jsonl.gz,.ndjson,.ndjson.gz,.json,.json.gz,.csv,.csv.gz,.tsv,.tsv.gz,.parquet,.arrow,.feather,.txt,.txt.gz,.md,.md.gz,.markdown,.markdown.gz,.rst,.rst.gz,.html,.html.gz,.htm,.htm.gz,.xml,.xml.gz,.rtf,.rtf.gz,.pdf,.docx,.pptx,.odt,.epub,.zip" multiple hidden><div class="dataset-upload-progress" id="datasetUploadProgress" aria-live="polite"></div><div class="dataset-list" id="datasetList"><div class="empty">No datasets yet. Add OpenAI messages, ShareGPT, Alpaca/Dolly, question/answer, or tabular examples for SFT; source documents for CPT; or ZIP bundles for vision.</div></div></div>
+<div class="grid prepare-grid"><div class="card"><div class="card-head"><div><div class="card-title">Training datasets</div><div class="card-sub">Upload source data. Documents become text corpora for CPT; structured examples support SFT.</div></div><span class="tag" id="dataCount">0 datasets</span></div><div class="dataset-ingest" id="datasetIngest"><label class="dataset-drop" for="upload"><span class="dataset-drop-copy"><strong>Drop files or browse</strong><span>Files stay on this Mac · JSONL, CSV, Parquet, ZIP and more</span></span><span class="dataset-browse-label">Choose files</span></label><input id="upload" type="file" accept=".jsonl,.jsonl.gz,.ndjson,.ndjson.gz,.json,.json.gz,.csv,.csv.gz,.tsv,.tsv.gz,.parquet,.arrow,.feather,.txt,.txt.gz,.md,.md.gz,.markdown,.markdown.gz,.rst,.rst.gz,.html,.html.gz,.htm,.htm.gz,.xml,.xml.gz,.rtf,.rtf.gz,.pdf,.docx,.pptx,.odt,.epub,.zip" multiple hidden><div class="dataset-upload-progress" id="datasetUploadProgress" aria-live="polite"></div></div><div class="dataset-list" id="datasetList"><div class="empty">No datasets yet. Add training examples, source documents, or ZIP bundles for vision.</div></div></div>
 <div class="stack"><div class="card form-card"><div class="form-title">Base model</div><div class="form-copy">Use an MLX-compatible Hugging Face repo or a local model path.</div><div class="field"><label>Model ID or local path</label><input class="input model-id" id="baseModel" list="modelOptions" value="mlx-community/Qwen2.5-1.5B-Instruct-4bit" spellcheck="false"><datalist id="modelOptions"></datalist></div><div class="info">The first use downloads model files from Hugging Face. Forge does not download weights until you start chat or training.</div></div>
 <div class="card form-card"><div class="form-title">Data validation</div><div class="form-copy">Forge validates every example against the MLX-LM dataset schema before training.</div><div class="info" id="validationInfo">Supported: conversational messages, prompt + completion pairs, and text rows. CSV prompt/response columns are converted to JSONL.</div><div style="margin-top:12px" id="validationTag" class="tag">Waiting for dataset</div></div>
 </div></div></section>
@@ -569,42 +550,12 @@ function formatDownloadBytes(value){
  while(amount>=1024&&index<units.length-1){amount/=1024;index++}
  return (index===0?Math.round(amount):amount.toFixed(1))+" "+units[index];
 }
-function updateDownloadCard(items){
- const panel=$("modelDownloadActivity"),cards=$("modelDownloadCards"),count=$("modelDownloadCount");
- if(!panel||!cards||!count)return;
- const active=(Array.isArray(items)?items:[]).filter(item=>item&&item.status==="downloading");
- if(!active.length){panel.classList.add("hidden");cards.replaceChildren();count.textContent="0 active";return}
- panel.classList.remove("hidden");count.textContent=active.length+" active";
- cards.replaceChildren();
- active.forEach(item=>{
-  const row=document.createElement("article");row.className="download-activity-item";
-  const top=document.createElement("div");top.className="download-activity-top";
-  const name=document.createElement("div");name.className="download-activity-name";name.textContent=item.model||"Hugging Face model";
-  const hasTotal=Number(item.total_bytes)>0;
-  const percent=Math.max(0,Math.min(100,Number(item.percent)||0));
-  const pct=document.createElement("div");pct.className="download-activity-percent";pct.textContent=hasTotal?Math.round(percent)+"%":"…";
-  top.append(name,pct);
-  const meta=document.createElement("div");meta.className="download-activity-meta";
-  meta.textContent=hasTotal?(formatDownloadBytes(item.downloaded_bytes)+" of "+formatDownloadBytes(item.total_bytes)+(item.current_file?" · "+item.current_file:"")):(item.current_file?"Receiving "+item.current_file:"Calculating total size…");
-  const bar=document.createElement("div");bar.className="download-activity-bar";
-  if(hasTotal)bar.setAttribute("aria-valuenow",String(Math.round(percent)));else bar.classList.add("indeterminate");
-  bar.setAttribute("role","progressbar");bar.setAttribute("aria-label","Downloading "+(item.model||"model"));bar.setAttribute("aria-valuemin","0");bar.setAttribute("aria-valuemax","100");
-  if(!hasTotal)bar.setAttribute("aria-valuetext","Download size is being calculated");
-  const fill=document.createElement("i");if(hasTotal)fill.style.width=percent+"%";bar.append(fill);
-  row.append(top,meta,bar);cards.append(row);
- });
-}
 async function loadDownloads(){try{
  const response=await api("/api/downloads"),items=Array.isArray(response.downloads)?response.downloads:[];
  items.forEach(item=>{
   const model=item.model||"",key="download:"+model;
   if(item.status==="downloading"){
-   const wasTracked=forgeDownloadTracking.has(model);
    forgeDownloadTracking.add(model);forgeExpectedModels.add(model);
-   const bytes=item.total_bytes?" · "+formatDownloadBytes(item.downloaded_bytes)+" / "+formatDownloadBytes(item.total_bytes):"";
-   if(!wasTracked||forgeNotifications.some(n=>n.key===key)){
-    notifyProgress(key,"Model downloading",model+" · "+item.percent+"%"+bytes+(item.current_file?" · "+item.current_file:""),item.percent,"forge-download-"+model);
-   }
   }else if(item.status==="complete"){
    if(forgeDownloadTracking.has(model)||forgeNotifications.some(n=>n.key===key)){
     notifyFinish(key,"Model download complete",model+" is now cached on this Mac and ready to use","success");
@@ -617,7 +568,7 @@ async function loadDownloads(){try{
    forgeDownloadTracking.delete(model);forgeExpectedModels.delete(model);
   }
  });
- updateDownloadCard(items);
+
 }catch{}}
 
 $("downloadModelBtn").onclick=async()=>{
@@ -627,7 +578,7 @@ $("downloadModelBtn").onclick=async()=>{
   const s=await api("/api/models/download",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({model_id:id})});
   forgeExpectedModels.add(id);
   if(s.status==="complete"){notify("Model download complete",id+" is now cached on this Mac and ready to use","success");loadModels();loadCache()}
-  else{forgeDownloadTracking.add(id);notifyProgress("download:"+id,"Model downloading",id+" · 0%",0,"forge-download-"+id);loadDownloads()}
+  else{forgeDownloadTracking.add(id);loadDownloads()}
  }catch(e){toast(e.message,"error")}
 };
 async function cachePin(id,pin){try{await api(pin?"/api/cache/pin":"/api/cache/unpin",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({model_id:id})});loadCache()}catch(e){toast(e.message,"error")}}
@@ -727,40 +678,47 @@ $("computeTarget").addEventListener("change",syncTrainingModeNote);
 function formatUploadBytes(bytes){const units=["B","KB","MB","GB","TB"];let n=Math.max(0,Number(bytes)||0),i=0;while(n>=1024&&i<units.length-1){n/=1024;i++}return (i?n.toFixed(1):Math.round(n))+" "+units[i]}
 function uploadDatasetWithProgress(file){
  return new Promise((resolve,reject)=>{
-  const id="dataset-upload-"+Date.now()+"-"+Math.random().toString(36).slice(2,7),started=Date.now();
-  const host=$("datasetUploadProgress"),item=document.createElement("div");item.className="dataset-upload-item";
+  const started=Date.now(),host=$("datasetUploadProgress"),item=document.createElement("div");
+  item.className="dataset-upload-item";
   const head=document.createElement("div");head.className="dataset-upload-head";
   const name=document.createElement("span");name.className="dataset-upload-name";name.textContent=file.name;
   const percent=document.createElement("span");percent.className="dataset-upload-percent";percent.textContent="0%";
   head.append(name,percent);
   const track=document.createElement("div");track.className="dataset-upload-track";
+  track.setAttribute("role","progressbar");track.setAttribute("aria-label","Uploading "+file.name);
+  track.setAttribute("aria-valuemin","0");track.setAttribute("aria-valuemax","100");track.setAttribute("aria-valuenow","0");
   const fill=document.createElement("div");fill.className="dataset-upload-fill";track.appendChild(fill);
   const foot=document.createElement("div");foot.className="dataset-upload-foot";
   const status=document.createElement("span");status.className="dataset-upload-status";status.textContent="Starting upload…";
   const size=document.createElement("span");size.textContent="0 B / "+formatUploadBytes(file.size);
-  foot.append(status,size);item.append(head,track,foot);host.prepend(item);
+  foot.append(status,size);item.append(head,track,foot);
+  host.replaceChildren(item);
   const xhr=new XMLHttpRequest(),form=new FormData();form.append("file",file);
-  let lastMilestone=-1,settled=false;
+  let settled=false;
   const finish=(ok,value)=>{
    if(settled)return;settled=true;
-   if(ok){percent.textContent="100%";fill.style.width="100%";fill.classList.remove("processing");status.textContent="Complete · validated";size.textContent=formatUploadBytes(file.size)+" uploaded";
-    if(typeof notify==="function")notify("Dataset upload complete",file.name+" · "+(value.examples||0).toLocaleString()+" examples validated","success",{key:id,persistent:false,tag:id});
-    toast(file.name+" validated · "+(value.examples||0).toLocaleString()+" examples","success");resolve(value);
-   }else{fill.classList.remove("processing");fill.style.background="#b04739";status.textContent="Upload failed";size.textContent="Retry this file";
-    if(typeof notify==="function")notify("Dataset upload failed",file.name+" · "+(value&&value.message?value.message:String(value||"Unknown upload error")),"error",{key:id,persistent:false,tag:id});
-    toast(file.name+": "+(value&&value.message?value.message:String(value||"Upload failed")),"error");reject(value);
+   if(ok){
+    host.replaceChildren();
+    resolve(value);
+   }else{
+    const message=value&&value.message?value.message:String(value||"Upload failed");
+    percent.textContent="Error";fill.style.background="#b84a42";
+    status.textContent="Upload failed · "+message;status.title=message;
+    size.textContent="Select the file again to retry";
+    item.title=message;
+    reject(value);
    }
   };
   xhr.open("POST","/api/datasets");
   xhr.upload.addEventListener("progress",event=>{
    if(!event.lengthComputable)return;
-   const pct=Math.max(0,Math.min(100,Math.round(event.loaded/event.total*100))),elapsed=Math.max(.25,(Date.now()-started)/1000),speed=event.loaded/elapsed,remaining=speed>0?(event.total-event.loaded)/speed:0;
-   percent.textContent=pct+"%";fill.style.width=pct+"%";size.textContent=formatUploadBytes(event.loaded)+" / "+formatUploadBytes(event.total);
-   status.textContent=formatUploadBytes(speed)+"/s · "+(remaining>0?Math.ceil(remaining)+"s left":"Finishing transfer…");
-   if(typeof notify==="function")notify("Uploading dataset · "+pct+"%",file.name+" · "+formatUploadBytes(event.loaded)+" / "+formatUploadBytes(event.total)+" · "+formatUploadBytes(speed)+"/s","info",{key:id,persistent:true,progress:pct,tag:id,silent:true});
-   const milestone=Math.floor(pct/25)*25;
-   if(milestone>lastMilestone&&milestone>0){lastMilestone=milestone;toast(file.name+" · "+pct+"% uploaded");}
-   if(pct>=100){status.textContent="Upload sent · validating dataset…";size.textContent=formatUploadBytes(event.total)+" sent";fill.classList.add("processing");}
+   const pct=Math.max(0,Math.min(100,Math.round(event.loaded/event.total*100)));
+   const elapsed=Math.max(.25,(Date.now()-started)/1000),speed=event.loaded/elapsed;
+   percent.textContent=pct+"%";fill.style.width=pct+"%";
+   track.setAttribute("aria-valuenow",String(pct));
+   size.textContent=formatUploadBytes(event.loaded)+" / "+formatUploadBytes(event.total);
+   status.textContent=pct>=100?"Validating dataset…":"Uploading · "+formatUploadBytes(speed)+"/s";
+   if(pct>=100)fill.classList.add("processing");
   });
   xhr.addEventListener("load",()=>{
    let data=xhr.response;
@@ -768,7 +726,7 @@ function uploadDatasetWithProgress(file){
    if(xhr.status<200||xhr.status>=300){finish(false,new Error(data.detail||("Request failed ("+xhr.status+")")));return}
    finish(true,data);
   });
-  xhr.addEventListener("error",()=>finish(false,new Error("Network error while uploading. Check the local Forge server and retry.")));
+  xhr.addEventListener("error",()=>finish(false,new Error("Network error. Check the local Forge server and retry.")));
   xhr.addEventListener("abort",()=>finish(false,new Error("Upload was canceled.")));
   xhr.addEventListener("timeout",()=>finish(false,new Error("Upload timed out. Retry the file.")));
   xhr.timeout=0;
