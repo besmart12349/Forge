@@ -33,7 +33,10 @@ def _write_model(root: Path, layers: int = 4, repeated: bool = True) -> Path:
             ("mlp.down_proj.weight", [4, 8]),
             ("input_layernorm.weight", [4]),
         ):
-            values = [float(index + 1)] * (shape[0] * shape[1])
+            element_count = 1
+            for dimension in shape:
+                element_count *= dimension
+            values = [float(index + 1)] * element_count
             if repeated:
                 values = [1.0] * len(values)
             tensors["model.layers." + str(index) + "." + suffix] = (shape, values)
