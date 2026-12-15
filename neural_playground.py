@@ -9,7 +9,6 @@ from __future__ import annotations
 
 import json
 import math
-import os
 import re
 import shutil
 import struct
@@ -562,6 +561,9 @@ def prune_model_directory(source_dir: str | Path, output_dir: str | Path,
                 continue
             if path.resolve() in source_weight_names or path.name == "model.safetensors.index.json":
                 continue
+            # Never copy stray/unindexed weight shards beside the new, authoritative index.
+            if path.suffix == ".safetensors":
+                continue
             target = stage / relative
             target.parent.mkdir(parents=True, exist_ok=True)
             shutil.copy2(path, target, follow_symlinks=True)
@@ -596,16 +598,17 @@ def prune_model_directory(source_dir: str | Path, output_dir: str | Path,
 
         config_path = stage / "config.json"
         config = json.loads(config_path.read_text(encoding="utf-8"))
-        if "num_hidden_layers" in config:
-            config["num_hidden_layers"] = len(keep_layers)
-        elif isinstance(config.get("text_config"), dict) and "num_hidden_layers" in config["text_config"]:
-            config["text_config"]["num_hidden_layers"] = len(keep_layers)
-        elif "n_layer" in config:
-            config["n_layer"] = len(keep_layers)
-        elif "n_layers" in config:
-            config["n_layers"] = len(keep_layers)
-        else:
-            raise ValueError("The model config does not expose a supported transformer layer-count field.")
+        field_path = analysis["architecture"]["layer_config_field"].split(".")
+        target: dict[str, Any] = config
+        for field_name in field_path[:-1]:
+            nested = target.get(field_name)
+            if not isinstance(nested, dict):
+                raise ValueError("The source model's layer-count config path is no longer valid.")
+            target = nested
+        count_field = field_path[-1]
+        if count_field not in target:
+            raise ValueError("The source model's layer-count field is missing from config.json.")
+        target[count_field] = len(keep_layers)
         config_path.write_text(json.dumps(config, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
         (stage / "model.safetensors.index.json").write_text(
             json.dumps({"metadata": {"total_size": total_size}, "weight_map": final_weight_map},
