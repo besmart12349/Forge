@@ -6,7 +6,6 @@
 
   var $ = function (selector, root) { return (root || document).querySelector(selector); };
   var $$ = function (selector, root) { return Array.prototype.slice.call((root || document).querySelectorAll(selector)); };
-  var ACTIVE = new Set(["queued", "running", "paused", "canceling"]);
   var jobs = [];
   var overviewBusy = false;
   var overviewLast = 0;
@@ -129,8 +128,6 @@
     var left = node("div"); var right = node("div");
     var health = card(left, "System status", "Local environment");
     health.id = "forgeOverviewHealth";
-    var recent = card(left, "Recent work", "Latest training, evaluation, and export runs");
-    recent.id = "forgeOverviewRecent";
     var workflow = card(right, "Workflow checklist", "Five steps from data to delivery");
     workflow.id = "forgeOverviewWorkflow";
     var recent = card(left, "Recent work", "Latest training, evaluation, and export runs");
