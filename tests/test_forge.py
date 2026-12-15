@@ -78,6 +78,60 @@ class ServerTests(unittest.TestCase):
         self.assertIn('"done": true',response.text)
         self.assertIn('"response": "Hello world"',response.text)
 
+    def test_suite_comparison_pairs_each_benchmark(self):
+        from fastapi.testclient import TestClient
+
+        original_root = self.server.EVALUATIONS
+        with _tempfile.TemporaryDirectory(prefix="forge-suite-compare-") as temp:
+            root = Path(temp)
+            self.server.EVALUATIONS = root
+
+            def write_run(eval_id, model, second_correct):
+                folder = root / eval_id
+                predictions = folder / "predictions"
+                predictions.mkdir(parents=True)
+                record = {
+                    "id": eval_id, "kind": "evaluation", "benchmark": "suite",
+                    "benchmarks": [
+                        {"benchmark": "boolq", "name": "BoolQ", "status": "completed", "score": 50.0},
+                        {"benchmark": "humaneval", "name": "HumanEval", "status": "completed", "score": 50.0},
+                    ],
+                    "max_samples": 2, "model": model, "runtime": "mlx",
+                }
+                (folder / "evaluation.json").write_text(json.dumps(record), encoding="utf-8")
+                boolq_rows = [
+                    {"index": 0, "expected": "A", "correct": True},
+                    {"index": 1, "expected": "B", "correct": False},
+                ]
+                code_rows = [
+                    {"index": 0, "task_id": "task-1", "correct": True},
+                    {"index": 1, "task_id": "task-2", "correct": False},
+                ]
+                if not second_correct:
+                    boolq_rows[0]["correct"] = False
+                    code_rows[0]["correct"] = False
+                for name, rows in (("boolq", boolq_rows), ("humaneval", code_rows)):
+                    with (predictions / (name + ".jsonl")).open("w", encoding="utf-8") as sink:
+                        for row in rows:
+                            sink.write(json.dumps(row) + "\n")
+
+            try:
+                write_run("baseline", "base-model", True)
+                write_run("candidate", "fine-tuned-model", False)
+                response = TestClient(self.server.app).get(
+                    "/api/evaluations/compare?a=baseline&b=candidate"
+                )
+                self.assertEqual(response.status_code, 200, response.text)
+                data = response.json()
+                self.assertEqual(data["benchmark"], "suite")
+                self.assertEqual(len(data["comparisons"]), 2)
+                for item in data["comparisons"]:
+                    self.assertEqual(item["status"], "compared")
+                    self.assertEqual(item["comparison"]["paired_examples"], 2)
+                    self.assertEqual(item["comparison"]["difference_points"], 50.0)
+            finally:
+                self.server.EVALUATIONS = original_root
+
     def test_run_and_export_controls_are_wired(self):
         html=Path(self.server.__file__).with_name("index.html").read_text(encoding="utf-8")
         self.assertIn('$("send").addEventListener("click",send)',html)
@@ -89,7 +143,11 @@ class ServerTests(unittest.TestCase):
         self.assertIn('format:exportFormat,',html)
         self.assertIn('data-format="ternary_mlx"',html)
         self.assertIn('id="startTernaryMlxExport"',html)
-        self.assertIn('id="modelDownloadActivity"',html)
+        self.assertNotIn('id="modelDownloadActivity"',html)
+        self.assertIn('<script src="/activity_center.js" defer></script>',html)
+        activity=Path(self.server.__file__).with_name("activity_center.js").read_text(encoding="utf-8")
+        self.assertIn('cards.id = "forgeActivityCards"',activity)
+        self.assertIn('downloads.filter(function (item) { return item.status === "downloading"; })',activity)
         self.assertIn('id="notifReadBtn"',html)
         self.assertIn('model.cached?"Already downloaded',html)
         for field_id in ("exportDisplayName", "exportDescription", "exportAuthor", "exportVersion",
@@ -97,6 +155,10 @@ class ServerTests(unittest.TestCase):
                          "exportWebsite", "exportSystemPrompt", "exportCardNotes"):
             self.assertIn('id="' + field_id + '"', html)
         self.assertIn('model_system_prompt:$("exportSystemPrompt").value', html)
+        self.assertIn('id="evalCodeAck"', html)
+        self.assertIn('not a secure sandbox', html)
+        self.assertIn('id="evalCompareButton"', html)
+        self.assertIn('data-benchmark="bigcodebench"', html)
 
     def test_export_request_model_metadata(self):
         req = self.server.ExportRequest(
@@ -1093,6 +1155,14 @@ class MultiDatasetTests(unittest.TestCase):
                 self.assertEqual(self.server.vision_stats_for(dataset)["vision_rows"], 0)
                 self.assertEqual(self.server.dataset_format_for(dataset), "chat")
                 self.assertEqual(self.server.dataset_example_count(dataset), 100000)
+
+    def test_first_run_setup_is_not_injected_or_mounted(self):
+        app_source = (ROOT / "forge_app.py").read_text(encoding="utf-8")
+        self.assertNotIn('"setup.js"', app_source)
+        self.assertNotIn("from setup_api import", app_source)
+        self.assertNotIn("setup_router", app_source)
+        self.assertNotIn("install_router", app_source)
+        self.assertNotIn("avatar_router", app_source)
 
     def test_dataset_delete_endpoint_and_active_run_guard(self):
         from fastapi.testclient import TestClient

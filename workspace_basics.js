@@ -6,7 +6,6 @@
 
   var $ = function (selector, root) { return (root || document).querySelector(selector); };
   var $$ = function (selector, root) { return Array.prototype.slice.call((root || document).querySelectorAll(selector)); };
-  var ACTIVE = new Set(["queued", "running", "paused", "canceling"]);
   var jobs = [];
   var overviewBusy = false;
   var overviewLast = 0;
@@ -25,10 +24,6 @@
     ".forge-overview-card-head strong{font-size:10.5px;color:#354037;font-weight:650}",
     ".forge-overview-card-head span{font-size:9px;color:#929b93}",
     ".forge-overview-card-body{padding:12px 14px}",
-    ".forge-overview-actions{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:7px}",
-    ".forge-overview-action{display:flex;align-items:center;gap:8px;padding:10px;border:1px solid #e7ebe5;border-radius:8px;background:#fcfdfb;text-align:left;min-width:0;cursor:pointer}",
-    ".forge-overview-action:hover{background:#f1f5ef;border-color:#d7e1d5}",
-    ".forge-overview-action b{width:23px;height:23px;display:grid;place-items:center;border:1px solid #e4e9e2;border-radius:6px;background:#fff;color:#617363;font-size:10px;flex:none}",
     ".forge-overview-action span{min-width:0;color:#3c473e;font-size:9.5px;font-weight:600;overflow-wrap:anywhere}",
     ".forge-overview-action small{display:block;color:#929b93;font-size:8px;font-weight:400;margin-top:2px}",
     ".forge-overview-step{display:flex;align-items:center;gap:9px;padding:8px 0;border-bottom:1px solid #f0f2ef}",
@@ -70,7 +65,7 @@
     ".forge-compare-result strong{display:block;color:#344337;font-size:13px;letter-spacing:-.025em;margin-bottom:2px}",
     ".forge-compare-result.error{background:#fbefed;color:#a94c40}",
     "@media(max-width:900px){.forge-overview-columns{grid-template-columns:minmax(0,1fr)}.forge-overview-grid{grid-template-columns:repeat(2,minmax(0,1fr))}}",
-    "@media(max-width:600px){.forge-overview-actions{grid-template-columns:repeat(2,minmax(0,1fr))}.forge-compare-controls{grid-template-columns:1fr 1fr}.forge-compare-controls button{grid-column:1/-1}.forge-list-tools{margin-left:11px;margin-right:11px}}"
+    "@media(max-width:600px){.forge-compare-controls{grid-template-columns:1fr 1fr}.forge-compare-controls button{grid-column:1/-1}.forge-list-tools{margin-left:11px;margin-right:11px}}"
   ].join("");
   document.head.appendChild(style);
 
@@ -90,16 +85,6 @@
     });
   }
   function nav(name) { if (typeof window.go === "function") window.go(name); }
-  function addAction(parent, title, detail, symbol, page) {
-    var button = node("button", "forge-overview-action");
-    button.type = "button";
-    var mark = node("b", "", symbol);
-    var copy = node("span", "", title);
-    copy.appendChild(node("small", "", detail));
-    button.append(mark, copy);
-    button.addEventListener("click", function () { nav(page); });
-    parent.appendChild(button);
-  }
   function stat(parent, label, value, detail) {
     var card = node("div", "forge-overview-stat");
     card.append(node("small", "", label), node("strong", "", value), node("span", "", detail));
@@ -141,22 +126,10 @@
     var stats = node("div", "forge-overview-grid"); stats.id = "forgeOverviewStats";
     var columns = node("div", "forge-overview-columns");
     var left = node("div"); var right = node("div");
-    var actions = card(left, "Quick actions", "Continue your workflow");
-    var actionGrid = node("div", "forge-overview-actions");
-    addAction(actionGrid, "Prepare data", "Upload and validate datasets", "+", "prepare");
-    addAction(actionGrid, "Train a model", "Configure a new fine-tune", "T", "train");
-    addAction(actionGrid, "Run inference", "Chat with a model", "↗", "run");
-    addAction(actionGrid, "Evaluate", "Measure model performance", "E", "evaluate");
-    addAction(actionGrid, "Connections", "Manage models and runtimes", "⌘", "compute");
-    addAction(actionGrid, "Export", "Fuse, quantize, or publish", "↓", "export");
-    actions.appendChild(actionGrid);
-
-    var workflow = card(left, "Workflow checklist", "Five steps from data to delivery");
-    workflow.id = "forgeOverviewWorkflow";
-    var health = card(right, "System status", "Local environment");
+    var health = card(left, "System status", "Local environment");
     health.id = "forgeOverviewHealth";
-    var active = card(right, "Active work", "Live jobs and downloads");
-    active.id = "forgeOverviewActive";
+    var workflow = card(right, "Workflow checklist", "Five steps from data to delivery");
+    workflow.id = "forgeOverviewWorkflow";
     var recent = card(left, "Recent work", "Latest training, evaluation, and export runs");
     recent.id = "forgeOverviewRecent";
     columns.append(left, right);
@@ -224,24 +197,6 @@
       body.appendChild(row);
     });
   }
-  function setActive(data) {
-    var body = $("#forgeOverviewActive"); if (!body) return;
-    body.replaceChildren();
-    var activeJobs = (data.jobs || []).filter(function (job) { return ACTIVE.has(job.status); });
-    var downloads = (data.downloads || []).filter(function (item) { return item.status === "downloading"; });
-    var entries = activeJobs.map(function (job) { return { title: job.model || job.format || "Forge task", detail: (job.kind || "job") + " · " + (job.current_stage || job.status) + (job.progress != null ? " · " + Number(job.progress).toFixed(0) + "%" : ""), status: job.status, page: job.kind === "evaluation" ? "evaluate" : job.kind === "export" ? "export" : "train" }; });
-    downloads.forEach(function (item) { entries.push({ title: item.model || "Model download", detail: "download · " + (Number(item.percent) || 0).toFixed(0) + "%", status: item.status, page: "compute" }); });
-    if (!entries.length) { body.appendChild(node("div", "forge-overview-empty", "No active work. Start a run or download a model to see live progress here.")); return; }
-    entries.slice(0, 6).forEach(function (item) {
-      var row = node("div", "forge-overview-task");
-      var copy = node("div", "forge-overview-task-copy");
-      copy.append(node("strong", "", item.title), node("small", "", item.detail));
-      var state = node("span", "forge-overview-task-state " + item.status, item.status);
-      var open = node("button", "forge-overview-refresh", "View");
-      open.type = "button"; open.addEventListener("click", function () { nav(item.page); });
-      row.append(copy, state, open); body.appendChild(row);
-    });
-  }
   function setRecent(data) {
     var body = $("#forgeOverviewRecent"); if (!body) return;
     body.replaceChildren();
@@ -279,15 +234,15 @@
       if (results[3].status === "fulfilled") data.jobs = results[3].value.jobs || [];
       if (results[4].status === "fulfilled") data.downloads = results[4].value.downloads || [];
       jobs = data.jobs || jobs;
-      setMetricStats(data); setWorkflow(data); setHealth(data); setActive(data); setRecent(data);
+      setMetricStats(data); setWorkflow(data); setHealth(data); setRecent(data);
       var failed = results.some(function (result) { return result.status === "rejected"; });
       var healthBody = $("#forgeOverviewHealth");
       var title = healthBody && healthBody.parentNode.querySelector(".forge-overview-card-head span");
       if (title) title.textContent = failed ? "Some status sources unavailable" : "Updated just now";
       overviewLast = Date.now();
     } catch (error) {
-      var active = $("#forgeOverviewActive");
-      if (active) { active.replaceChildren(node("div", "forge-overview-empty", error.message || "Could not load workspace information.")); }
+      var health = $("#forgeOverviewHealth");
+      if (health) { health.replaceChildren(node("div", "forge-overview-empty", error.message || "Could not load workspace information.")); }
     } finally {
       overviewBusy = false;
       if (refreshButton) { refreshButton.disabled = false; refreshButton.textContent = "Refresh"; }

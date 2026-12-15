@@ -22,6 +22,8 @@ jobs:
         run: python -m unittest discover -s tests -p 'test_cpt_data.py' -v
       - name: Test ternary packing and calibration
         run: python -m unittest discover -s tests -p 'test_ternary_quant.py' -v
+      - name: Test Neural Playground model analysis and pruning
+        run: python -m unittest discover -s tests -p 'test_neural_playground.py' -v
       - name: Test CPT memory governor
         run: python -m unittest discover -s tests -p 'test_memory_guard.py' -v
       - name: Test chunked CPT loss where MLX is available

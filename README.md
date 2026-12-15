@@ -243,6 +243,21 @@ Forge/
 
 Additional modules support dataset handling, training, model conversion, workspace tools, and the local application launcher.
 
+
+## Neural Playground
+
+Neural Playground inspects local full-model checkpoints by reading their model config and Safetensors tensor headers. It maps supported text-transformer blocks, tensor shapes, dtypes, parameter counts, and recognizable attention / feed-forward / normalization roles. It does not load a complete model to render the graph.
+
+The initial editor supports **transformer-block pruning and reindexing** for supported text-only checkpoints. Saving creates a separate checkpoint: retained tensor values are copied byte-for-byte, layer keys are reindexed, and the model configuration is updated to match the new depth. The original model is unchanged. Multimodal architectures and unfused adapters are rejected rather than exported incorrectly.
+
+**Auto analyze** inspects the selected local checkpoint. **Auto optimize** compares sampled adjacent-block weight projections and proposes high-similarity candidates. This is a structural heuristic, not proof of behavioral redundancy or a substitute for validation. Review suggestions, then test the saved model with perplexity, task benchmarks, and real prompts before relying on it.
+
+## Benchmark comparison and code execution
+
+Forge can compare two completed individual evaluations or suites using their saved item-level predictions. Suite comparisons are reported separately for each benchmark, and code tasks are paired by task identifier where available.
+
+HumanEval, MBPP, BigCodeBench, and LiveCodeBench execute generated Python in local resource-limited subprocesses. This is **not a secure sandbox** and does not guarantee hostile-code isolation or network isolation. Use only trusted models and outputs. SWE-bench remains a separate container-backed workflow.
+
 ## 🛠️ Development
 
 Run the automated Python test suite:

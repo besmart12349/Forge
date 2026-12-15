@@ -171,6 +171,20 @@ class ExpandedScoringTests(unittest.TestCase):
             )
             self.assertFalse(self.runner._is_mlx_vlm_checkpoint(str(text_model)))
 
+    def test_code_prediction_comparison_checks_task_ids(self):
+        result = self.scoring.compare_predictions(
+            [
+                {"index": 0, "task_id": "task-a", "correct": True},
+                {"index": 1, "task_id": "task-b", "correct": False},
+            ],
+            [
+                {"index": 0, "task_id": "task-x", "correct": False},
+                {"index": 1, "task_id": "task-b", "correct": False},
+            ],
+        )
+        self.assertEqual(result["paired_examples"], 1)
+        self.assertEqual(result["unmatched_examples"], 1)
+
     def test_swebench_registry_includes_lite_and_verified(self):
         self.assertIn("swebench_lite", self.runner.SUPPORTED_BENCHMARKS)
         self.assertIn("swebench_verified", self.runner.SUPPORTED_BENCHMARKS)
