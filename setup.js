@@ -191,7 +191,7 @@
     if (log) log.style.display = 'block';
     setBusy(true);
     try {
-      const { id } = await api('POST', { engine: engineChoice }, '/api/setup/install');
+      const { id } = await api('POST', { engine: engineChoice, approved: true }, '/api/setup/install');
       for (;;) {
         await new Promise(r => setTimeout(r, 1500));
         const j = await api('GET', null, '/api/setup/install/' + id);

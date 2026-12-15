@@ -35,6 +35,7 @@ PROTECTED_OUTPUT_HEAD_MODULES = {
 }
 GROUP_SIZES = (64, 128, 256)
 THRESHOLD_MODES = ("auto", "fixed")
+AUTO_CALIBRATION_VALUE_BUDGET = 1024 * 1024
 
 
 def verify_ternary_artifact(artifact_dir: str | Path) -> dict[str, Any]:
@@ -227,7 +228,10 @@ def quantize_weight(
     threshold_weighted = 0.0
     threshold_min = float("inf")
     threshold_max = 0.0
-    batch_groups = 8192
+    batch_groups = (
+        min(8192, max(1, AUTO_CALIBRATION_VALUE_BUDGET // group_size))
+        if threshold_mode == "auto" else 8192
+    )
 
     for group_start in range(0, group_count, batch_groups):
         group_end = min(group_start + batch_groups, group_count)
@@ -343,14 +347,25 @@ def dequantize_weight(
         raise ValueError("Invalid ternary matrix shape or group size.")
     count = int(shape[0]) * int(shape[1])
     padded_count = ((count + group_size - 1) // group_size) * group_size
-    codes = unpack_ternary_codes(packed, padded_count)
+    packed_values = np.asarray(packed, dtype=np.uint8).reshape(-1)
+    required_bytes = (padded_count + 3) // 4
+    if packed_values.size < required_bytes:
+        raise ValueError("Requested ternary code count is outside the packed buffer.")
+    packed_values = packed_values[:required_bytes].astype(np.uint16, copy=False)
     scale_values = np.asarray(scales, dtype=np.float32).reshape(-1)
     expected_scales = padded_count // group_size
-    if scale_values.size != expected_scales or not np.isfinite(scale_values).all():
+    if (scale_values.size != expected_scales or not np.isfinite(scale_values).all()
+            or np.any(scale_values < 0)):
         raise ValueError("Ternary scale count or values do not match the packed matrix.")
-    levels = np.where(codes == 0, -1.0, np.where(codes == 2, 1.0, 0.0)).astype(np.float32)
-    repeated_scales = np.repeat(scale_values, group_size)
-    return (levels * repeated_scales)[:count].reshape(shape)
+    values = np.empty(padded_count, dtype=np.float32)
+    levels = np.array([-1.0, 0.0, 1.0, np.nan], dtype=np.float32)
+    for code_index in range(4):
+        codes = (packed_values >> (2 * code_index)) & 3
+        np.take(levels, codes, out=values[code_index::4])
+    if not np.isfinite(values).all():
+        raise ValueError("Packed data contains the reserved ternary code 3.")
+    values.reshape(-1, group_size)[:] *= scale_values[:, None]
+    return values[:count].reshape(shape)
 
 
 def _quantizable_name(
@@ -540,6 +555,7 @@ def quantize_model_directory(
                         scales_key = prefix + ".scales" if is_matrix else ""
                         biases_key = prefix + ".biases" if is_matrix else ""
                         is_source_quantized = bool(is_matrix and scales_key in key_set)
+                        source_quantization_bytes = 0
                         logical_shape = shape
                         should = bool(is_matrix and _quantizable_name(key, preserve_embeddings, preserve_vision))
 
@@ -554,6 +570,9 @@ def quantize_model_directory(
                             if should:
                                 source_scales = np.asarray(reader.get_tensor(scales_key))
                                 source_biases = np.asarray(reader.get_tensor(biases_key)) if biases_key in key_set else None
+                                source_quantization_bytes = int(source_scales.nbytes)
+                                if source_biases is not None:
+                                    source_quantization_bytes += int(source_biases.nbytes)
                                 dense = mx.dequantize(
                                     mx.array(value), mx.array(source_scales),
                                     mx.array(source_biases) if source_biases is not None else None,
@@ -591,9 +610,7 @@ def quantize_model_directory(
                             quantized_matrices += 1
                             quantized_source_bytes += source_nbytes
                             if is_source_quantized:
-                                quantized_source_bytes += int(np.asarray(reader.get_tensor(scales_key)).nbytes)
-                                if biases_key in key_set:
-                                    quantized_source_bytes += int(np.asarray(reader.get_tensor(biases_key)).nbytes)
+                                quantized_source_bytes += source_quantization_bytes
                             quantized_storage_bytes += int(packed.nbytes + scales_out.nbytes)
                             output_weight_bytes += int(packed.nbytes + scales_out.nbytes)
                             _aggregate_quality(quality, stats, count)

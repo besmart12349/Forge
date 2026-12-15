@@ -5,7 +5,7 @@
  * - Something missing: a notice lists each item, whether Forge can install it, and the manual steps.
  *   "Install and continue" posts the user's approval, follows the install job every 2 seconds, and calls
  *   onReady() once the server reports the feature ready. "Not now" (or Escape) calls onCancel().
- * - The deps API is missing or fails: a plain message appears and onReady() is called, so the caller is not blocked.
+ * - The deps API is missing or fails: a plain message appears and the action is cancelled rather than bypassing checks.
  *
  * No external dependencies. Styles are inline. All server text is written with textContent, never innerHTML.
  * Load it with <script src="/deps_notice.js" defer>.
@@ -132,6 +132,9 @@
     }
     if (item.reboot) {
       append(li, make("p", "A restart may be needed afterwards.", { margin: "4px 0 0", fontSize: "12px", color: colors.muted }));
+    }
+    if (item.note) {
+      append(li, make("p", item.note, { margin: "6px 0 0", fontSize: "12px", color: colors.muted }));
     }
     if (item.manual) {
       append(li, make("p", "Manual: " + item.manual, { margin: "6px 0 0", fontSize: "12px", color: colors.muted, wordBreak: "break-word" }));
@@ -411,8 +414,8 @@
     var opts = options || {};
     var callbacks = { onReady: callback(opts.onReady), onCancel: callback(opts.onCancel) };
     if (typeof feature !== "string" || !feature || feature.length > 40) {
-      plainMessage("Forge could not check this action's requirements. Continuing.");
-      callbacks.onReady();
+      plainMessage("Forge could not verify this action's requirements, so it was not started.");
+      callbacks.onCancel();
       return;
     }
     if (session) {
@@ -436,15 +439,15 @@
         return;
       }
       close(state);
-      plainMessage("Forge could not check its requirements (" + error.message + "). Continuing without the install check.");
-      callbacks.onReady();
+      plainMessage("Forge could not verify its requirements (" + error.message + "). The action was not started.");
+      callbacks.onCancel();
     });
   }
 
   // Evaluation runs answer 409 with a "needs" payload when a dependency is missing. Ask once, then retry the same
   // request with the native fetch so a failed check cannot loop back into this prompt. Training handles its own 409.
   var nativeFetch = window.fetch.bind(window);
-  var GATED = /\/api\/evaluations$/;
+  var GATED = /\/api\/(?:evaluations(?:\/suite)?|chat(?:\/stream)?)$/;
   window.fetch = function (input, init) {
     var url = typeof input === "string" ? input : (input && input.url) || "";
     var method = String((init && init.method) || (input && input.method) || "GET").toUpperCase();

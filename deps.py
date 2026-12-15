@@ -266,6 +266,7 @@ REGISTRY: dict[str, Dependency] = {dep.id: dep for dep in [
                     "https://pypi.org/project/mini-swe-agent/", extra=lambda env: env.find("mini-extra") is not None,
                     note="This also provides the mini-extra command that SWE-bench runs use."),
     _pip_dependency("swebench", "SWE-bench grading", "swebench>=2,<5", ("swebench",), "https://pypi.org/project/swebench/"),
+    _pip_dependency("pillow", "Pillow (image support)", "Pillow", ("PIL",), "https://pypi.org/project/pillow/"),
     Dependency("docker", "Docker (command line and Docker Desktop)", "system", _docker_check, _docker_plan),
     Dependency("docker_daemon", "Docker engine running", "app", _daemon_check, _daemon_plan),
 ]}
@@ -275,8 +276,13 @@ FEATURES: dict[str, tuple[str, tuple[str, ...]]] = {
     "humaneval": ("HumanEval local runner", ("datasets",)),
     "benchmark_datasets": ("Public benchmark datasets", ("datasets",)),
     "mlx_training": ("MLX training", ("mlx_lm",)),
+    "mlx_inference": ("MLX local inference", ("mlx_lm",)),
     "mlx_vision": ("MLX vision", ("mlx_vlm",)),
-    "transformers": ("Transformers engine", ("torch", "transformers", "datasets", "peft")),
+    "transformers": ("Transformers inference", ("torch", "transformers")),
+    "transformers_adapter": ("Transformers adapter inference", ("torch", "transformers", "peft")),
+    "transformers_vision": ("Transformers image inference", ("torch", "transformers", "pillow")),
+    "transformers_vision_adapter": ("Transformers image and adapter inference", ("torch", "transformers", "pillow", "peft")),
+    "transformers_training": ("Transformers training", ("torch", "transformers", "datasets", "peft")),
 }
 
 PIP_SPECS = frozenset(dep.pip_spec for dep in REGISTRY.values() if dep.pip_spec)

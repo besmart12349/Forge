@@ -84,6 +84,15 @@ def chunked_cpt_loss(model, batch, lengths, chunk_tokens=None):
     the default loss, so mlx-lm's training and evaluation loops are unchanged.
     """
     global _announced
+    if len(batch.shape) != 2:
+        raise ValueError("Forge CPT expects batch tokens [batch, sequence].")
+    if len(lengths.shape) != 2 or lengths.shape[1] != 2:
+        raise ValueError("Forge CPT expects batch tokens [batch, sequence] and lengths [batch, 2].")
+    if int(batch.shape[0]) != int(lengths.shape[0]):
+        raise ValueError("Forge CPT batch and sequence-length metadata have different batch sizes.")
+    if int(batch.shape[1]) < 2:
+        raise ValueError("Forge CPT requires at least two tokens per sequence.")
+
     parts = head_and_backbone(model)
     if parts is None:
         raise RuntimeError(
@@ -96,10 +105,6 @@ def chunked_cpt_loss(model, batch, lengths, chunk_tokens=None):
 
     backbone, weight = parts
     chunk = max(1, int(chunk_tokens or chunk_tokens_from_env()))
-    if len(batch.shape) != 2 or len(lengths.shape) != 2 or lengths.shape[1] != 2:
-        raise ValueError("Forge CPT expects batch tokens [batch, sequence] and lengths [batch, 2].")
-    if int(batch.shape[0]) != int(lengths.shape[0]):
-        raise ValueError("Forge CPT batch and sequence-length metadata have different batch sizes.")
     inputs = batch[:, :-1]
     targets = batch[:, 1:]
     hidden = backbone(inputs)
@@ -146,10 +151,15 @@ def install() -> bool:
         print("Forge: this mlx-lm version has no train() to patch; using the standard loss.", flush=True)
         return False
 
+    if getattr(trainer_module, "_forge_chunked_cpt_installed", False):
+        return True
+
     def train_with_chunked_loss(*args, **kwargs):
         kwargs.setdefault("loss", chunked_cpt_loss)
         return original_train(*args, **kwargs)
 
     trainer_module.train = train_with_chunked_loss
     lora_module.train = train_with_chunked_loss
+    trainer_module._forge_chunked_cpt_installed = True
+    lora_module._forge_chunked_cpt_installed = True
     return True

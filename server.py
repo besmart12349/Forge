@@ -744,8 +744,8 @@ def validate_training_controls(num_layers: int | None, validation_fraction: floa
 def metal_status() -> tuple[bool, str]:
     if platform.system() != "Darwin" or platform.machine() != "arm64":
         return False, "Local MLX training requires Apple silicon macOS."
-    if importlib.util.find_spec("mlx") is None or importlib.util.find_spec("mlx_lm") is None:
-        return False, "Install MLX with the Forge launcher to enable local training."
+    if importlib.util.find_spec("mlx") is None:
+        return False, "Install MLX with the Forge launcher to enable local MLX features."
     try:
         check = subprocess.run([sys.executable, "-c", "import mlx.core as mx; print(mx.metal.is_available())"], capture_output=True, text=True, timeout=12)
         if check.returncode == 0 and check.stdout.strip().endswith("True"):
@@ -755,7 +755,9 @@ def metal_status() -> tuple[bool, str]:
         return False, "Could not access the Metal device: " + str(exc)
 
 def cached_metal_status() -> tuple[bool, str]:
-    if time.monotonic() - _STATUS["time"] > 20 or _STATUS["value"] is None:
+    value = _STATUS["value"]
+    missing_mlx = value is not None and not value[0] and value[1].startswith("Install MLX ")
+    if missing_mlx or time.monotonic() - _STATUS["time"] > 20 or value is None:
         _STATUS["value"] = metal_status()
         _STATUS["time"] = time.monotonic()
     return _STATUS["value"]
@@ -1646,6 +1648,23 @@ def dependency_response(feature: str, needs: dict[str, Any]) -> JSONResponse:
     return JSONResponse(status_code=409, content={"detail": "This needs " + labels + " before it can run.", "feature": feature, "needs": needs})
 
 
+def _local_dependency_feature(runtime: str, adapter_path: str | None = None, *, vision: bool = False) -> str:
+    """Return only the install set needed by a selected local runtime action."""
+    if runtime == "mlx":
+        return "mlx_vision" if vision else "mlx_inference"
+    if runtime == "transformers":
+        if vision:
+            return "transformers_vision_adapter" if adapter_path else "transformers_vision"
+        return "transformers_adapter" if adapter_path else "transformers"
+    raise ValueError("A local dependency feature is not defined for runtime " + runtime + ".")
+
+
+def _local_dependency_response(runtime: str, adapter_path: str | None = None, *, vision: bool = False) -> JSONResponse | None:
+    feature = _local_dependency_feature(runtime, adapter_path, vision=vision)
+    needs = deps.check(feature)
+    return dependency_response(feature, needs) if not needs["ready"] else None
+
+
 # Small windows are available for memory-constrained CPT runs; long windows
 # can exhaust unified memory.
 CONTEXT_WINDOW_OPTIONS = [512, 1024, 2048, 4096, 8192, 16384, 32768, 65536, 131072, 200000, 500000, 1000000]
@@ -1800,6 +1819,7 @@ class SSHTestRequest(BaseModel):
 
 class SSHSetupRequest(SSHTestRequest):
     remote_directory: str = Field(default="/workspace/forge", min_length=1, max_length=180)
+    approved: bool = Field(strict=True)
 
 class CloudTestRequest(BaseModel):
     runtime: str = Field(default="openai_compatible")
@@ -2634,15 +2654,7 @@ def train(body: TrainRequest) -> dict[str, Any]:
         raise HTTPException(400, "CPT needs a readable dataset with at least one non-empty text, chat, prompt/completion, or Q+A row.")
     if body.compute_target not in {"local", "ssh_cuda"}:
         raise HTTPException(400, "Choose local MLX or remote SSH GPU compute.")
-    if body.compute_target == "local":
-        metal, message = cached_metal_status()
-        if not metal:
-            raise HTTPException(503, message)
-        if is_mlx_vlm:
-            needs_vlm = deps.check("mlx_vision")
-            if not needs_vlm["ready"]:
-                return dependency_response("mlx_vision", needs_vlm)
-    else:
+    if body.compute_target != "local":
         if body.fine_tune_type != "lora":
             raise HTTPException(400, "Remote CUDA training currently supports LoRA adapters.")
         if not body.ssh_host or not re.fullmatch(SSH_HOST_RE, body.ssh_host):
@@ -2673,9 +2685,16 @@ def train(body: TrainRequest) -> dict[str, Any]:
             raise HTTPException(404, "The selected run has no saved adapter checkpoint.")
     # Missing dependencies are reported only once the request is otherwise valid, just before a run is created.
     if body.compute_target == "local":
-        needs = deps.check("mlx_training")
+        metal, message = cached_metal_status()
+        if not metal and not message.startswith("Install MLX "):
+            raise HTTPException(503, message)
+        feature = "mlx_vision" if is_mlx_vlm else "mlx_training"
+        needs = deps.check(feature)
         if not needs["ready"]:
-            return dependency_response("mlx_training", needs)
+            return dependency_response(feature, needs)
+        metal, message = cached_metal_status()
+        if not metal:
+            raise HTTPException(503, message)
     model_argument = _resolve_model_argument(body.model) if body.compute_target == "local" else body.model
     if is_ministral3 and body.compute_target == "local":
         try:
@@ -3066,8 +3085,14 @@ def create_evaluation(body: EvaluationRequest) -> dict[str, Any]:
         except ValueError as exc:
             raise HTTPException(400, str(exc)) from exc
     else:
-        _local_ready(runtime)
         _local_adapter(adapter_path, runtime)
+        needs_response = _local_dependency_response(
+            runtime, adapter_path,
+            vision=body.benchmark == "chartqa" or _is_mlx_vlm_checkpoint(model_id),
+        )
+        if needs_response:
+            return needs_response
+        _local_ready(runtime)
     if body.benchmark.startswith("swebench_"):
         if not shutil.which("docker"):
             raise HTTPException(400, "SWE-bench requires a running Docker-compatible container runtime. Install and start one first.")
@@ -3128,8 +3153,14 @@ def create_evaluation_suite(body: EvaluationSuiteRequest) -> Any:
         except ValueError as exc:
             raise HTTPException(400, str(exc)) from exc
     else:
-        _local_ready(runtime)
         _local_adapter(adapter_path, runtime)
+        needs_response = _local_dependency_response(
+            runtime, adapter_path,
+            vision="chartqa" in benchmarks or _is_mlx_vlm_checkpoint(model_id),
+        )
+        if needs_response:
+            return needs_response
+        _local_ready(runtime)
 
     needs = deps.check("benchmark_datasets")
     if not needs["ready"]:
@@ -3338,6 +3369,8 @@ def ssh_test(body: SSHTestRequest) -> dict[str, str]:
 
 @app.post("/api/compute/ssh-setup")
 def ssh_setup(body: SSHSetupRequest) -> dict[str, str]:
+    if body.approved is not True:
+        raise HTTPException(400, "Remote dependency installation needs your approval.")
     if not re.fullmatch(SSH_HOST_RE, body.host):
         raise HTTPException(400, "Enter an SSH host or alias such as root@gpu.example.com.")
     if not re.fullmatch(r"/[A-Za-z0-9_./-]{1,180}", body.remote_directory) or ".." in Path(body.remote_directory).parts:
@@ -3346,7 +3379,7 @@ def ssh_setup(body: SSHSetupRequest) -> dict[str, str]:
         raise HTTPException(503, "OpenSSH is not available on this Mac.")
     work = shlex.quote(body.remote_directory)
     env = work + "/.venv"
-    command = "nvidia-smi >/dev/null && mkdir -p " + work + " && python3 -m venv --system-site-packages " + shlex.quote(env) + " && " + shlex.quote(env + "/bin/python") + " -m pip install --upgrade pip transformers datasets peft accelerate"
+    command = "nvidia-smi >/dev/null && mkdir -p " + work + " && python3 -m venv --system-site-packages " + shlex.quote(env) + " && " + shlex.quote(env + "/bin/python") + " -m pip install --upgrade pip transformers datasets peft accelerate pillow"
     try:
         result = subprocess.run(["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=12", body.host, command], capture_output=True, text=True, timeout=900)
     except subprocess.TimeoutExpired as exc:
@@ -3419,8 +3452,13 @@ def chat(body: ChatRequest) -> dict[str, Any]:
             raise HTTPException(502, str(exc)) from exc
         thinking, answer = split_thinking(text)
         return {"response": text, "thinking": thinking, "answer": answer, "model": body.model, "runtime": body.runtime}
-    _local_ready(body.runtime)
     adapter = _local_adapter(body.adapter_path, body.runtime)
+    needs_response = _local_dependency_response(
+        body.runtime, body.adapter_path, vision=bool(body.image)
+    )
+    if needs_response:
+        return needs_response
+    _local_ready(body.runtime)
     model_argument = _resolve_model_argument(body.model)
     request_data = {"runtime": body.runtime, "model": model_argument, "message": body.message, "system": body.system, "image": body.image, "adapter_path": str(adapter) if adapter else None, "max_tokens": body.max_tokens, "temperature": body.temperature, "top_p": body.top_p, "repetition_penalty": body.repetition_penalty, "reasoning_effort": body.reasoning_effort}
     helper = ROOT / "local_chat.py"
@@ -3449,6 +3487,15 @@ def chat_stream(body: ChatRequest) -> StreamingResponse:
     """
     if body.runtime not in ENGINES:
         raise HTTPException(400, "Choose one of: " + ", ".join(ENGINES) + ".")
+    adapter = None
+    if body.runtime not in REMOTE_ENGINES:
+        adapter = _local_adapter(body.adapter_path, body.runtime)
+        needs_response = _local_dependency_response(
+            body.runtime, body.adapter_path, vision=bool(body.image)
+        )
+        if needs_response:
+            return needs_response
+        _local_ready(body.runtime)
 
     def events():
         full = ""
@@ -3462,8 +3509,6 @@ def chat_stream(body: ChatRequest) -> StreamingResponse:
                         full += delta
                         yield "data: " + json.dumps({"delta": delta}, ensure_ascii=False) + "\n\n"
             else:
-                _local_ready(body.runtime)
-                adapter = _local_adapter(body.adapter_path, body.runtime)
                 model_argument = _resolve_model_argument(body.model)
                 request_data = {"runtime": body.runtime, "model": model_argument, "message": body.message, "system": body.system, "image": body.image, "adapter_path": str(adapter) if adapter else None, "max_tokens": body.max_tokens, "temperature": body.temperature, "top_p": body.top_p, "repetition_penalty": body.repetition_penalty, "reasoning_effort": body.reasoning_effort}
                 # Read the helper's stdout line by line so tokens reach
@@ -3640,7 +3685,7 @@ def _watch_export_download(job_id: str, model_id: str, command: list[str], env: 
 @app.post("/api/export")
 def export_model(body: ExportRequest) -> dict[str, Any]:
     metal, message = cached_metal_status()
-    if not metal:
+    if not metal and not message.startswith("Install MLX "):
         raise HTTPException(503, message)
     if body.format not in {"mlx", "gguf", "huggingface", "ternary", "ternary_mlx"}:
         raise HTTPException(400, "Choose MLX, GGUF, Hugging Face, Forge Ternary, or Ternary + MLX export.")
@@ -3653,11 +3698,13 @@ def export_model(body: ExportRequest) -> dict[str, Any]:
     if body.format in {"ternary", "ternary_mlx"} and not 0.25 <= body.ternary_threshold <= 1.5:
         raise HTTPException(400, "Ternary threshold must be between 0.25 and 1.5.")
 
-    # All standalone conversions and ternary exports need the local MLX toolchain.
-    if body.source_type == "base_model" or body.format in {"ternary", "ternary_mlx"}:
-        needs = deps.check("mlx_training")
-        if not needs["ready"]:
-            return dependency_response("mlx_training", needs)
+    # Every export path fuses or converts weights through the local MLX toolchain.
+    needs = deps.check("mlx_training")
+    if not needs["ready"]:
+        return dependency_response("mlx_training", needs)
+    metal, message = cached_metal_status()
+    if not metal:
+        raise HTTPException(503, message)
 
     adapter: Path | None = None
     download_model_id: str | None = None
