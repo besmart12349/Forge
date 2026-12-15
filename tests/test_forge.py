@@ -89,7 +89,11 @@ class ServerTests(unittest.TestCase):
         self.assertIn('format:exportFormat,',html)
         self.assertIn('data-format="ternary_mlx"',html)
         self.assertIn('id="startTernaryMlxExport"',html)
-        self.assertIn('id="modelDownloadActivity"',html)
+        self.assertNotIn('id="modelDownloadActivity"',html)
+        self.assertIn('<script src="/activity_center.js" defer></script>',html)
+        activity=Path(self.server.__file__).with_name("activity_center.js").read_text(encoding="utf-8")
+        self.assertIn('cards.id = "forgeActivityCards"',activity)
+        self.assertIn('downloads.filter(function (item) { return item.status === "downloading"; })',activity)
         self.assertIn('id="notifReadBtn"',html)
         self.assertIn('model.cached?"Already downloaded',html)
         for field_id in ("exportDisplayName", "exportDescription", "exportAuthor", "exportVersion",
