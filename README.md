@@ -1,6 +1,10 @@
 # Forge
 
 <p align="center">
+  <img src="C13CE61B-75EE-4901-84CF-B10FED205645.PNG" alt="Forge logo" width="220" />
+</p>
+
+<p align="center">
   <strong>A local-first workspace for building, fine-tuning, evaluating, and exporting AI models.</strong>
   <br />
   Prepare your data. Train on your hardware. Run models locally or remotely. Measure what changed.
