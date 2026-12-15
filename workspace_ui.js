@@ -713,9 +713,8 @@
 
   function relabel(button, label) {
     if (!button || !label) return;
-    var spans = button.querySelectorAll("span");
-    if (spans.length) spans[spans.length - 1].textContent = label;
-    else {
+    var hasIcon = Boolean(button.querySelector("svg"));
+    if (hasIcon) {
       for (var i = 0; i < button.childNodes.length; i++) {
         if (button.childNodes[i].nodeType === 3 && button.childNodes[i].nodeValue.trim()) {
           button.childNodes[i].nodeValue = " " + label;
@@ -723,6 +722,8 @@
         }
       }
     }
+    var spans = button.querySelectorAll("span");
+    if (spans.length) spans[spans.length - 1].textContent = label;
   }
 
   function initialize() {
