@@ -422,7 +422,7 @@
 
   var style = document.createElement("style");
   style.id = "forge-cobalt-design-system";
-  style.textContent = \`
+  style.textContent = `
     :root {
       --forge-canvas:#f5f7fb; --forge-surface:#fff; --forge-soft:#f7f8fc;
       --forge-ink:#182235; --forge-muted:#7a8497; --forge-line:#e8edf4;
@@ -692,7 +692,7 @@
     @media(prefers-reduced-motion:reduce) {
       *,*::before,*::after { scroll-behavior:auto !important; animation-duration:.01ms !important; animation-iteration-count:1 !important; transition-duration:.01ms !important; }
     }
-  \`;
+  `;
   document.head.appendChild(style);
 
   function makeSection(label, pages, byId) {
