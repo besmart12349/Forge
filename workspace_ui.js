@@ -215,6 +215,7 @@
       { title:"Evaluate benchmarks", detail:"Run model evaluations and compare results", group:"Navigate", icon:"04", action:function(){ navigate("evaluate"); } },
       { title:"Export a model", detail:"Choose MLX, GGUF, Hub, or ternary export", group:"Navigate", icon:"05", action:function(){ navigate("export"); } },
       { title:"Model Manager", detail:"Browse downloaded models, inspect storage, pin, delete, and download checkpoints", group:"Navigate", icon:"M", action:function(){ navigate("compute"); } },
+      { title:"Neural Playground", detail:"Inspect a model architecture, analyze weight similarity, and save a modified checkpoint", group:"Navigate", icon:"N", action:function(){ navigate("neural-playground"); } },
       { title:"Choose base model", detail:"Focus the model ID or local path field", group:"Actions", icon:"M", action:function(){ navigate("prepare"); var input=$("#baseModel"); if(input) input.focus(); } }
     ];
 
@@ -759,7 +760,7 @@
     nav.appendChild(makeSection("Workspace", ["overview","prepare","train","run","evaluate"], byId));
     nav.appendChild(makeSection("Library", ["compute","export"], byId));
 
-    var extras = ["vision","models","data-lab","experiments","playground","system"].filter(function (name) { return Boolean(byId[name]); });
+    var extras = ["vision","models","data-lab","experiments","playground","system","neural-playground"].filter(function (name) { return Boolean(byId[name]); });
     var moreWrap = document.createElement("div");
     moreWrap.className = "forge-nav-more-wrap";
     var moreButton = document.createElement("button");
