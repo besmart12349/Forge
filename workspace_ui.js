@@ -215,7 +215,6 @@
       { title:"Evaluate benchmarks", detail:"Run model evaluations and compare results", group:"Navigate", icon:"04", action:function(){ navigate("evaluate"); } },
       { title:"Export a model", detail:"Choose MLX, GGUF, Hub, or ternary export", group:"Navigate", icon:"05", action:function(){ navigate("export"); } },
       { title:"Model Manager", detail:"Browse downloaded models, inspect storage, pin, delete, and download checkpoints", group:"Navigate", icon:"M", action:function(){ navigate("compute"); } },
-      { title:"Add training data", detail:"Choose one or more local dataset files", group:"Actions", icon:"+", key:"U", action:function(){ var input=$("#upload"); if(input) input.click(); } },
       { title:"Choose base model", detail:"Focus the model ID or local path field", group:"Actions", icon:"M", action:function(){ navigate("prepare"); var input=$("#baseModel"); if(input) input.focus(); } }
     ];
 
@@ -598,6 +597,21 @@
     .dataset-drop:hover,.dataset-drop.drag-over { background:#eff4ff !important; border-color:#8da7ed !important; color:var(--forge-blue) !important; }
     .dataset-drop strong { color:#405b9a !important; font-size:10px !important; }
     .dataset-drop span { color:#91a0bf !important; font-size:9px !important; }
+    .dataset-ingest { margin:10px 17px 14px !important; border:1px dashed #cbd7f2 !important; border-radius:10px !important; background:#f8faff !important; overflow:hidden; }
+    .dataset-ingest .dataset-drop {
+      min-height:64px !important; margin:0 !important; padding:12px 14px !important;
+      width:100%; display:flex !important; flex-direction:row !important; align-items:center !important;
+      justify-content:space-between !important; gap:12px !important; border:0 !important;
+      border-radius:0 !important; background:transparent !important; text-align:left !important;
+    }
+    .dataset-drop-copy { display:grid; gap:3px; min-width:0; }
+    .dataset-ingest .dataset-drop-copy strong { color:#405b9a !important; font-size:10px !important; }
+    .dataset-ingest .dataset-drop-copy span { color:#91a0bf !important; font-size:9px !important; }
+    .dataset-browse-label { margin-left:auto; flex:none; color:#315ee8; font-size:9px; font-weight:700; }
+    .dataset-ingest .dataset-upload-progress { display:grid; gap:0; padding:0 14px !important; }
+    .dataset-ingest .dataset-upload-item { border:0; border-top:1px solid #e3eaff; border-radius:0; background:transparent; padding:10px 0 1px; }
+    .dataset-ingest .dataset-upload-track { height:4px; margin:7px 0 6px; }
+    .dataset-ingest .dataset-upload-fill.processing { background:#315ee8; animation:none; }
     .dataset-list { padding:0 17px 16px !important; gap:6px !important; }
     .dataset-row,.run-row,.eval-history-row,.fl-row { border:0 !important; border-radius:8px !important; background:#f7f8fb !important; }
     .dataset-row:hover,.run-row:hover,.run-row.selected,.eval-history-row:hover,.eval-history-row.selected,.fl-row.selected {
@@ -735,7 +749,7 @@
     if (!Object.keys(byId).length) return;
 
     relabel(byId.run, "Chat");
-    relabel(byId.models, "Registry");
+    relabel(byId.models, "Model catalog");
     relabel(byId["data-lab"], "Data lab");
     relabel(byId.playground, "Playground");
     relabel(byId.system, "System");
@@ -758,7 +772,11 @@
     moreContent.className = "forge-nav-overflow";
     moreContent.id = "forgeNavOverflow";
     moreContent.hidden = true;
-    moreContent.appendChild(makeSection("Advanced", extras, byId));
+    extras.forEach(function (name) {
+      if (!byId[name]) return;
+      byId[name].classList.add("forge-nav-link");
+      moreContent.appendChild(byId[name]);
+    });
     moreWrap.append(moreButton, moreContent);
     nav.appendChild(moreWrap);
 
