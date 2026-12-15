@@ -1098,6 +1098,14 @@ class MultiDatasetTests(unittest.TestCase):
                 self.assertEqual(self.server.dataset_format_for(dataset), "chat")
                 self.assertEqual(self.server.dataset_example_count(dataset), 100000)
 
+    def test_first_run_setup_is_not_injected_or_mounted(self):
+        app_source = (ROOT / "forge_app.py").read_text(encoding="utf-8")
+        self.assertNotIn('"setup.js"', app_source)
+        self.assertNotIn("from setup_api import", app_source)
+        self.assertNotIn("setup_router", app_source)
+        self.assertNotIn("install_router", app_source)
+        self.assertNotIn("avatar_router", app_source)
+
     def test_dataset_delete_endpoint_and_active_run_guard(self):
         from fastapi.testclient import TestClient
         client = TestClient(self.server.app)
