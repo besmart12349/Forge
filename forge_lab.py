@@ -19,6 +19,7 @@ from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel, Field
 
 import server as forge
+import neural_playground as neural
 
 router = APIRouter()
 ACTIVE_STATES = {"queued", "running", "paused", "canceling"}
@@ -859,3 +860,116 @@ def run_custom_benchmark(benchmark_id: str, body: CustomBenchmarkRun) -> dict[st
                               name="forge-custom-benchmark-" + job_id, daemon=True)
     thread.start()
     return {"id": job_id, "status": "queued", "benchmark": record["name"], "items": len(record["items"])}
+
+
+class NeuralArchitectureSave(BaseModel):
+    name: str = Field(min_length=1, max_length=120)
+    keep_layers: list[int] = Field(min_length=1, max_length=512)
+
+
+def _neural_model_path(entry: dict[str, Any]) -> Path:
+    if entry.get("kind") not in {"base_model", "export"}:
+        raise HTTPException(400, "Select a cached base model or a previously exported full checkpoint. Unfused adapters cannot be structurally edited.")
+    candidate = Path(str(entry.get("path") or "")).expanduser()
+    try:
+        resolved = candidate.resolve(strict=True)
+    except OSError as exc:
+        raise HTTPException(404, "The selected model is not available as a local checkpoint.") from exc
+    if not resolved.is_dir() or not (resolved / "config.json").is_file():
+        raise HTTPException(400, "Neural Playground requires a full model directory with config.json and Safetensors weights.")
+    return resolved
+
+
+@router.get("/api/lab/neural/models")
+def neural_model_choices() -> dict[str, Any]:
+    entries = _registry_entries()
+    choices = []
+    for entry in entries:
+        if entry.get("kind") not in {"base_model", "export"}:
+            continue
+        path = Path(str(entry.get("path") or "")).expanduser()
+        try:
+            ready = path.is_dir() and (path / "config.json").is_file()
+        except OSError:
+            ready = False
+        if not ready:
+            continue
+        config = _json(path / "config.json", {})
+        cfg = config.get("text_config") if isinstance(config.get("text_config"), dict) else config
+        choices.append({
+            "id": entry["id"], "title": entry.get("title") or entry.get("model"),
+            "model": entry.get("model"), "kind": entry.get("kind"),
+            "model_type": cfg.get("model_type"), "num_hidden_layers": cfg.get("num_hidden_layers"),
+            "path_bytes": _dir_size(path),
+        })
+    return {"models": choices, "count": len(choices)}
+
+
+@router.get("/api/lab/neural/{entry_id}")
+def neural_model_structure(entry_id: str) -> dict[str, Any]:
+    entry = _find_entry(entry_id)
+    path = _neural_model_path(entry)
+    try:
+        analysis = neural.analyze_model_directory(path, str(entry.get("title") or entry.get("model") or path.name))
+    except (ValueError, OSError) as exc:
+        raise HTTPException(422, str(exc)) from exc
+    return {"entry": {key: entry.get(key) for key in ("id", "title", "model", "kind", "status")},
+            **analysis}
+
+
+@router.post("/api/lab/neural/{entry_id}/optimize")
+def neural_optimize(entry_id: str) -> dict[str, Any]:
+    entry = _find_entry(entry_id)
+    path = _neural_model_path(entry)
+    try:
+        result = neural.optimize_architecture(path, str(entry.get("title") or entry.get("model") or path.name))
+    except (ValueError, OSError) as exc:
+        raise HTTPException(422, str(exc)) from exc
+    return result
+
+
+@router.post("/api/lab/neural/{entry_id}/save")
+def neural_save_architecture(entry_id: str, body: NeuralArchitectureSave) -> dict[str, Any]:
+    entry = _find_entry(entry_id)
+    source = _neural_model_path(entry)
+    name = body.name.strip()
+    if not name:
+        raise HTTPException(422, "Enter a name for the optimized model.")
+    export_id = uuid.uuid4().hex[:12]
+    export_dir = forge.EXPORTS / export_id
+    model_dir = export_dir / "model"
+    try:
+        result = neural.prune_model_directory(
+            source, model_dir, body.keep_layers,
+            model_name=str(entry.get("title") or entry.get("model") or source.name),
+        )
+        record = {
+            "id": export_id, "model": entry.get("model") or source.name,
+            "format": "mlx", "status": "completed",
+            "created_at": time.strftime("%Y-%m-%d %H:%M:%S"),
+            "output": str(model_dir), "output_name": name,
+            "source_type": "neural_playground",
+            "source_entry_id": entry_id,
+            "neural_architecture": {
+                "original_layer_count": result["original_layer_count"],
+                "new_layer_count": result["new_layer_count"],
+                "retained_layers": result["retained_layers"],
+                "removed_layers": result["removed_layers"],
+            },
+        }
+        _atomic_json(export_dir / "export.json", record)
+    except (ValueError, OSError) as exc:
+        shutil.rmtree(export_dir, ignore_errors=True)
+        raise HTTPException(422, str(exc)) from exc
+    return {
+        "id": "export_" + export_id, "export_id": export_id,
+        "name": name, "model_path": str(model_dir),
+        "format": "mlx", "status": "completed",
+        "original_layer_count": result["original_layer_count"],
+        "new_layer_count": result["new_layer_count"],
+        "retained_layers": result["retained_layers"],
+        "removed_layers": result["removed_layers"],
+        "total_parameters": result["total_parameters"],
+        "approximate_removed_parameters": result["approximate_removed_parameters"],
+        "weight_shards": result["weight_shards"],
+    }
