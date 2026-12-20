@@ -1,6 +1,7 @@
 """Dense Llama/Mistral to Hugging Face Mixtral-style MoE checkpoint conversion."""
 from __future__ import annotations
 
+import importlib.util
 import json
 import math
 import os
@@ -76,6 +77,8 @@ def inspect_dense_model(model_dir: str | Path) -> dict[str, Any]:
         reasons.append(str(exc))
     dtype_name = str(config.get("torch_dtype") or "float16").lower().replace("torch.", "")
     dtype_bytes = DTYPE_BYTES.get(dtype_name, 2)
+    if dtype_name == "bfloat16" and importlib.util.find_spec("torch") is None:
+        reasons.append("This BF16 checkpoint requires PyTorch for tensor-safe conversion; install torch in the Forge environment.")
     total_bytes = sum(path.stat().st_size for path in shards)
     if len(shards) == 1 and index:
         total_bytes = int((index.get("metadata") or {}).get("total_size") or total_bytes)
@@ -154,9 +157,48 @@ def convert_dense_checkpoint(model_dir: str | Path, output_dir: str | Path,
                              strategy: str = "split", seed: int = 42,
                              progress: Callable[[int, str], None] | None = None) -> dict[str, Any]:
     """Convert a local dense checkpoint; this initializes, but does not train, its experts."""
-    import numpy as np
-    from safetensors import safe_open
-    from safetensors.numpy import save_file
+    dtype_name = str(_read_json(Path(model_dir).expanduser().resolve() / "config.json").get("torch_dtype") or "float16").lower().replace("torch.", "")
+    torch_mode = dtype_name == "bfloat16"
+    if torch_mode:
+        try:
+            import torch
+            from safetensors.torch import save_file
+        except ImportError as exc:
+            raise MoEBuilderError("BF16 conversion requires PyTorch and safetensors.torch.") from exc
+        from safetensors import safe_open
+        torch_generator = torch.Generator(device="cpu").manual_seed(seed)
+        def contiguous(value): return value.contiguous()
+        def random_router(dtype, experts, width):
+            return (torch.randn((experts, width), generator=torch_generator, dtype=dtype) * 0.02).contiguous()
+        def clone_tensor(value): return value.clone()
+        def split_tensor(value, axis, start, width, dtype):
+            shape = list(value.shape); shape[axis] = width
+            converted = torch.zeros(shape, dtype=dtype, device="cpu")
+            end = min(start + width, intermediate)
+            if end > start:
+                if axis == 0: converted[:end - start, :] = value[start:end, :]
+                else: converted[:, :end - start] = value[:, start:end]
+            return converted.contiguous()
+        def tensor_nbytes(value): return int(value.numel() * value.element_size())
+        open_framework = "pt"
+    else:
+        import numpy as np
+        from safetensors import safe_open
+        from safetensors.numpy import save_file
+        rng = np.random.default_rng(seed)
+        def contiguous(value): return np.ascontiguousarray(value)
+        def random_router(dtype, experts, width): return rng.normal(0.0, 0.02, size=(experts, width)).astype(dtype)
+        def clone_tensor(value): return value.copy()
+        def split_tensor(value, axis, start, width, dtype):
+            shape = list(value.shape); shape[axis] = width
+            converted = np.zeros(shape, dtype=dtype)
+            end = min(start + width, intermediate)
+            if end > start:
+                if axis == 0: converted[:end - start, :] = value[start:end, :]
+                else: converted[:, :end - start] = value[:, start:end]
+            return np.ascontiguousarray(converted)
+        def tensor_nbytes(value): return int(value.nbytes)
+        open_framework = "numpy"
 
     source = Path(model_dir).expanduser().resolve()
     target = Path(output_dir).expanduser().resolve()
@@ -174,6 +216,13 @@ def convert_dense_checkpoint(model_dir: str | Path, output_dir: str | Path,
     required_bytes = int(estimates["estimated_output_bytes"] * 1.12)
     if required_bytes > shutil.disk_usage(target.parent).free:
         raise MoEBuilderError("Not enough free disk space for the estimated output plus 12% headroom.")
+    try:
+        import psutil
+        working_set = estimates["estimated_output_bytes"] / max(1, int(inspection["num_hidden_layers"]))
+        if working_set > psutil.virtual_memory().available * 0.55:
+            raise MoEBuilderError("The estimated per-layer conversion working set is too large for currently available memory. Use partition mode or a smaller checkpoint.")
+    except ImportError:
+        pass
     shards, _index = _weight_files(source)
     work = Path(tempfile.mkdtemp(prefix=target.name + ".building-", dir=str(target.parent)))
     try:
@@ -187,8 +236,7 @@ def convert_dense_checkpoint(model_dir: str | Path, output_dir: str | Path,
         expert_width = int(target_config["intermediate_size"])
         weight_map: dict[str, str] = {}
         total_tensor_bytes = 0
-        rng = np.random.default_rng(seed)
-
+        
         def save_shard(filename: str, tensors: dict[str, Any]) -> None:
             nonlocal total_tensor_bytes
             if not tensors:
@@ -196,14 +244,14 @@ def convert_dense_checkpoint(model_dir: str | Path, output_dir: str | Path,
             save_file(tensors, str(work / filename), metadata={"format": "pt"})
             for key, tensor in tensors.items():
                 weight_map[key] = filename
-                total_tensor_bytes += int(tensor.nbytes)
+                total_tensor_bytes += tensor_nbytes(tensor)
 
         for layer_index in range(layer_count):
             layer_tensors: dict[str, Any] = {}
             converted_projections: set[str] = set()
             router_key = "model.layers." + str(layer_index) + ".block_sparse_moe.gate.weight"
             for shard_path in shards:
-                with safe_open(str(shard_path), framework="numpy", device="cpu") as handle:
+                with safe_open(str(shard_path), framework=open_framework, device="cpu") as handle:
                     for key in handle.keys():
                         layer_match = LAYER_RE.match(key)
                         if not layer_match or int(layer_match.group(1)) != layer_index:
@@ -211,35 +259,28 @@ def convert_dense_checkpoint(model_dir: str | Path, output_dir: str | Path,
                         mlp_match = MLP_RE.match(key)
                         if mlp_match:
                             projection = mlp_match.group(2)
-                            tensor = np.ascontiguousarray(handle.get_tensor(key))
+                            tensor = contiguous(handle.get_tensor(key))
                             if router_key not in layer_tensors:
-                                router = rng.normal(0.0, 0.02, size=(num_experts, hidden)).astype(tensor.dtype)
-                                layer_tensors[router_key] = np.ascontiguousarray(router)
+                                router = random_router(tensor.dtype, num_experts, hidden)
+                                layer_tensors[router_key] = contiguous(router)
                             for expert_index in range(num_experts):
                                 prefix = ("model.layers." + str(layer_index) +
                                           ".block_sparse_moe.experts." + str(expert_index) + ".")
                                 target_name = {"gate_proj": "w1", "down_proj": "w2", "up_proj": "w3"}[projection]
                                 if strategy == "replicate":
-                                    converted = tensor.copy()
+                                    converted = clone_tensor(tensor)
                                 else:
                                     axis = 1 if projection == "down_proj" else 0
                                     start = expert_index * expert_width
                                     end = min(start + expert_width, intermediate)
-                                    shape = list(tensor.shape)
-                                    shape[axis] = expert_width
-                                    converted = np.zeros(shape, dtype=tensor.dtype)
-                                    if end > start:
-                                        if axis == 0:
-                                            converted[:end - start, :] = tensor[start:end, :]
-                                        else:
-                                            converted[:, :end - start] = tensor[:, start:end]
-                                layer_tensors[prefix + target_name + ".weight"] = np.ascontiguousarray(converted)
+                                    converted = split_tensor(tensor, axis, start, expert_width, tensor.dtype)
+                                layer_tensors[prefix + target_name + ".weight"] = contiguous(converted)
                             converted_projections.add(projection)
                         else:
                             if ".mlp." in key:
                                 raise MoEBuilderError("Unsupported dense FFN tensor " + key +
                                     ". Only standard bias-free Llama/Mistral FFNs are supported.")
-                            layer_tensors[key] = np.ascontiguousarray(handle.get_tensor(key))
+                            layer_tensors[key] = contiguous(handle.get_tensor(key))
             if converted_projections != {"gate_proj", "up_proj", "down_proj"}:
                 missing = sorted({"gate_proj", "up_proj", "down_proj"} - converted_projections)
                 raise MoEBuilderError("Layer " + str(layer_index) + " is missing required dense FFN tensor(s): " +
@@ -256,7 +297,7 @@ def convert_dense_checkpoint(model_dir: str | Path, output_dir: str | Path,
             with safe_open(str(shard_path), framework="numpy", device="cpu") as handle:
                 for key in handle.keys():
                     if not LAYER_RE.match(key):
-                        shared_tensors[key] = np.ascontiguousarray(handle.get_tensor(key))
+                        shared_tensors[key] = contiguous(handle.get_tensor(key))
             filename = "model-shared-" + str(shard_index).zfill(5) + ".safetensors"
             save_shard(filename, shared_tensors)
 

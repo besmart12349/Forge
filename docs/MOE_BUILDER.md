@@ -22,7 +22,7 @@ not automatically export MLX or GGUF formats.
 ## Current scope
 
 - Supported source architectures: standard Hugging Face Llama and Mistral.
-- Required weights: unquantized .safetensors checkpoint shards.
+- Required weights: unquantized .safetensors checkpoint shards. BF16 checkpoints also require PyTorch; FP16/FP32 checkpoints use the NumPy backend.
 - Unsupported: quantized checkpoints, .bin checkpoints, custom remote-code
   architectures, and source FFNs with projection biases.
 - Output: a standard Hugging Face Mixtral-compatible model folder in
