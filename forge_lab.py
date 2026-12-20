@@ -19,6 +19,7 @@ from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel, Field
 
 import server as forge
+import moe_builder
 
 router = APIRouter()
 ACTIVE_STATES = {"queued", "running", "paused", "canceling"}
@@ -859,3 +860,130 @@ def run_custom_benchmark(benchmark_id: str, body: CustomBenchmarkRun) -> dict[st
                               name="forge-custom-benchmark-" + job_id, daemon=True)
     thread.start()
     return {"id": job_id, "status": "queued", "benchmark": record["name"], "items": len(record["items"])}
+
+
+# Local dense-to-MoE conversion builder
+MOE_BUILDS = forge.DATA / "moe-builds"
+MOE_BUILDS.mkdir(parents=True, exist_ok=True)
+
+
+class MoEInspectRequest(BaseModel):
+    model: str = Field(min_length=1, max_length=1000)
+
+
+class MoEBuildRequest(BaseModel):
+    model: str = Field(min_length=1, max_length=1000)
+    output_name: str = Field(default="moe-model", min_length=1, max_length=80)
+    num_experts: int = Field(default=8, ge=2, le=16)
+    experts_per_token: int = Field(default=2, ge=1, le=15)
+    strategy: str = "split"
+    seed: int = Field(default=42, ge=0, le=2147483647)
+
+
+def _moe_source_path(model: str) -> Path:
+    candidate = Path(model).expanduser()
+    if candidate.is_dir():
+        return candidate.resolve()
+    try:
+        cached = forge._resolve_cached_model_path(model)
+    except Exception:
+        cached = None
+    if cached and Path(cached).is_dir():
+        return Path(cached).resolve()
+    raise HTTPException(
+        404,
+        "Model not found locally. Download the Hugging Face checkpoint in Forge first, or enter a local checkpoint folder.",
+    )
+
+
+def _moe_job_path(job_id: str) -> Path:
+    return MOE_BUILDS / (forge.safe_id(job_id) + ".json")
+
+
+def _save_moe_job(record: dict[str, Any]) -> None:
+    _atomic_json(_moe_job_path(str(record["id"])), record)
+
+
+def _run_moe_build(job_id: str, source: str, target: str, options: dict[str, Any]) -> None:
+    record = _json(_moe_job_path(job_id), {})
+    record.update({"status": "running", "progress": 1, "message": "Preparing local checkpoint"})
+    _save_moe_job(record)
+
+    def update(progress: int, message: str) -> None:
+        record.update({"progress": max(0, min(100, int(progress))), "message": str(message)})
+        _save_moe_job(record)
+
+    try:
+        result = moe_builder.convert_dense_checkpoint(
+            source, target,
+            num_experts=int(options["num_experts"]),
+            experts_per_token=int(options["experts_per_token"]),
+            strategy=str(options["strategy"]),
+            seed=int(options["seed"]),
+            progress=update,
+        )
+        record.update({
+            "status": "completed", "progress": 100, "message": "MoE checkpoint is ready",
+            "result": result, "ended_at": forge.now(),
+        })
+    except Exception as exc:
+        record.update({
+            "status": "failed", "progress": int(record.get("progress") or 0),
+            "message": "MoE conversion failed", "error": str(exc), "ended_at": forge.now(),
+        })
+    _save_moe_job(record)
+
+
+@router.post("/api/lab/moe-builder/inspect")
+def inspect_moe_source(body: MoEInspectRequest) -> dict[str, Any]:
+    source = _moe_source_path(body.model)
+    try:
+        return moe_builder.inspect_dense_model(source)
+    except moe_builder.MoEBuilderError as exc:
+        raise HTTPException(400, str(exc)) from exc
+
+
+@router.post("/api/lab/moe-builder/build")
+def start_moe_build(body: MoEBuildRequest) -> dict[str, Any]:
+    if body.strategy not in {"split", "replicate"}:
+        raise HTTPException(400, "Choose split or replicate for expert initialization.")
+    if body.experts_per_token >= body.num_experts:
+        raise HTTPException(400, "Experts per token must be lower than the total expert count.")
+    try:
+        source = _moe_source_path(body.model)
+        inspection = moe_builder.inspect_dense_model(source)
+        if not inspection["supported"]:
+            raise HTTPException(400, inspection["reason"])
+        estimates = moe_builder.estimate_moe_size(
+            inspection, body.num_experts, body.experts_per_token, body.strategy
+        )
+    except moe_builder.MoEBuilderError as exc:
+        raise HTTPException(400, str(exc)) from exc
+    output_name = forge.safe_id(body.output_name)
+    target = (forge.MODELS / output_name).resolve()
+    if target.exists():
+        raise HTTPException(409, "That output folder already exists. Choose a different output name.")
+    job_id = uuid.uuid4().hex[:12]
+    record = {
+        "id": job_id, "kind": "moe_conversion", "status": "queued", "progress": 0,
+        "message": "Waiting for the local conversion worker", "source": str(source),
+        "output_path": str(target), "options": body.model_dump(),
+        "estimates": estimates, "created_at": forge.now(),
+    }
+    _save_moe_job(record)
+    worker = threading.Thread(
+        target=_run_moe_build,
+        args=(job_id, str(source), str(target), body.model_dump()),
+        daemon=True,
+        name="forge-moe-" + job_id,
+    )
+    worker.start()
+    return {"job": record}
+
+
+@router.get("/api/lab/moe-builder/jobs/{job_id}")
+def moe_build_status(job_id: str) -> dict[str, Any]:
+    record = _json(_moe_job_path(job_id))
+    if not isinstance(record, dict):
+        raise HTTPException(404, "MoE conversion job not found.")
+    return {"job": record}
