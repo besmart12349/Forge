@@ -1820,6 +1820,9 @@ class EvaluationRequest(BaseModel):
     cost_limit: float = Field(default=0.5, ge=0, le=100)
     max_new_tokens: int | None = Field(default=None, ge=16, le=8192)
     reasoning_effort: str = "auto"
+    task_ids: list[str] = Field(default_factory=list, max_length=220)
+    exclude_mature: bool = True
+    offline: bool = False
 
     @field_validator("reasoning_effort")
     @classmethod
@@ -2815,7 +2818,31 @@ def list_benchmarks() -> dict[str, Any]:
     return {"benchmarks": [{
         "id": key, "name": spec["name"], "metric": spec["metric"],
         "dataset": spec["dataset"], "category": spec.get("category"),
+        "public_subset": spec.get("public_subset", False),
+        "public_task_count": spec.get("public_task_count"),
+        "full_research_task_count": spec.get("full_research_task_count"),
     } for key, spec in BENCHMARKS.items()]}
+
+
+@app.get("/api/gdpval/tasks")
+def list_gdpval_tasks(exclude_mature: bool = True, offline: bool = False) -> dict[str, Any]:
+    from gdpval_eval import filter_tasks, load_gdpval_tasks
+    try:
+        loaded = load_gdpval_tasks(DATA / "gdpval", offline=offline)
+        filtered = filter_tasks(loaded["tasks"], exclude_mature=exclude_mature)
+        sectors = sorted({task["sector"] for task in filtered["tasks"]})
+        occupations = sorted({task["occupation"] for task in filtered["tasks"]})
+        return {
+            **filtered,
+            "revision": loaded["revision"],
+            "sectors": sectors,
+            "occupations": occupations,
+            "missing_assets": loaded["missing_assets"],
+            "public_subset_task_count": 220,
+            "full_research_task_count": 1320,
+        }
+    except Exception as exc:
+        raise HTTPException(503, str(exc)) from exc
 
 
 def _save_autotrain(run_id: str) -> None:
@@ -3090,11 +3117,11 @@ def create_evaluation(body: EvaluationRequest) -> dict[str, Any]:
     eval_id = uuid.uuid4().hex[:12]
     folder = EVALUATIONS / eval_id
     folder.mkdir(parents=True)
-    meta = {"id": eval_id, "kind": "evaluation", "benchmark": body.benchmark, "model": model_id, "model_label": (export_record.get("model_metadata", {}).get("name") or Path(model_id).name) if export_record else requested_model, "runtime": runtime, "export_id": body.export_id, "export_format": export_record.get("format") if export_record else None, "adapter_path": adapter_path if runtime in {"mlx", "transformers"} else None, "max_samples": body.max_samples, "max_new_tokens": body.max_new_tokens, "reasoning_effort": body.reasoning_effort, "cost_limit": body.cost_limit, "status": "queued", "progress": 0, "step": 0, "iterations": body.max_samples, "created_at": now(), "logs": []}
+    meta = {"id": eval_id, "kind": "evaluation", "benchmark": body.benchmark, "model": model_id, "model_label": (export_record.get("model_metadata", {}).get("name") or Path(model_id).name) if export_record else requested_model, "runtime": runtime, "export_id": body.export_id, "export_format": export_record.get("format") if export_record else None, "adapter_path": adapter_path if runtime in {"mlx", "transformers"} else None, "max_samples": body.max_samples, "max_new_tokens": body.max_new_tokens, "reasoning_effort": body.reasoning_effort, "cost_limit": body.cost_limit, "task_ids": body.task_ids, "exclude_mature": body.exclude_mature, "offline": body.offline, "status": "queued", "progress": 0, "step": 0, "iterations": body.max_samples, "created_at": now(), "logs": []}
     (folder / "evaluation.json").write_text(json.dumps(meta, indent=2), encoding="utf-8")
     with LOCK:
         JOBS[eval_id] = meta
-    request_data = {"id": eval_id, "benchmark": body.benchmark, "model": model_id, "runtime": runtime, "adapter_path": (str(_local_adapter(adapter_path, runtime)) if adapter_path else None) if runtime in {"mlx", "transformers"} else None, "endpoint": body.endpoint, "api_key": body.api_key, "max_samples": body.max_samples, "cost_limit": body.cost_limit, "max_new_tokens": body.max_new_tokens, "reasoning_effort": body.reasoning_effort, "export_id": body.export_id, "output": str(folder / "evaluation.json")}
+    request_data = {"id": eval_id, "benchmark": body.benchmark, "model": model_id, "runtime": runtime, "adapter_path": (str(_local_adapter(adapter_path, runtime)) if adapter_path else None) if runtime in {"mlx", "transformers"} else None, "endpoint": body.endpoint, "api_key": body.api_key, "max_samples": body.max_samples, "cost_limit": body.cost_limit, "max_new_tokens": body.max_new_tokens, "reasoning_effort": body.reasoning_effort, "export_id": body.export_id, "task_ids": body.task_ids, "exclude_mature": body.exclude_mature, "offline": body.offline, "gdpval_cache_dir": str(DATA / "gdpval"), "output": str(folder / "evaluation.json")}
     start_job(eval_id, [sys.executable, str(ROOT / "benchmark_eval.py")], input_data=json.dumps(request_data))
     return {"id": eval_id, "status": "queued"}
 
@@ -3110,6 +3137,8 @@ def create_evaluation_suite(body: EvaluationSuiteRequest) -> Any:
         raise HTTPException(400, "Unknown benchmark: " + ", ".join(unknown) + ".")
     if any(key.startswith("swebench_") for key in benchmarks):
         raise HTTPException(400, "SWE-bench requires a separate repository test environment and is not supported by the native benchmark runner.")
+    if "gdpval" in benchmarks:
+        raise HTTPException(400, "GDPval requires a dedicated work-product run.")
 
     exported_model, export_record = _resolve_evaluation_export(body.export_id)
     runtime = "mlx" if exported_model else body.runtime
@@ -3368,6 +3397,28 @@ def get_job(job_id: str) -> dict[str, Any]:
     if evaluation.exists():
         return _with_job_timing(json.loads(evaluation.read_text(encoding="utf-8")))
     raise HTTPException(404, "Job not found.")
+
+
+@app.get("/api/gdpval/export/{job_id}")
+def export_gdpval(job_id: str, format: str = "json") -> FileResponse:
+    job_id = safe_id(job_id)
+    evaluation = EVALUATIONS / job_id / "evaluation.json"
+    if not evaluation.exists():
+        raise HTTPException(404, "GDPval evaluation not found.")
+    result = json.loads(evaluation.read_text(encoding="utf-8"))
+    if result.get("benchmark") != "gdpval":
+        raise HTTPException(400, "The selected evaluation is not GDPval.")
+    from gdpval_eval import export_gdpval_csv, export_gdpval_json
+    folder = EVALUATIONS / job_id
+    if format == "csv":
+        path = folder / ("gdpval-" + job_id + ".csv")
+        export_gdpval_csv(result, path)
+        media_type = "text/csv"
+    else:
+        path = folder / ("gdpval-" + job_id + ".json")
+        export_gdpval_json(result, path)
+        media_type = "application/json"
+    return FileResponse(path, media_type=media_type, filename=path.name)
 
 ADAPTER_WEIGHT_FILES = {
     "mlx": ("adapters.safetensors",),
