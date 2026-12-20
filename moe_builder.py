@@ -1,4 +1,4 @@
-"""Dense Llama/Mistral to Hugging Face Mixtral-style MoE checkpoint conversion."""
+"""Dense Llama/Mistral/Qwen2 to Mixtral-style MoE conversion with scoped diagnostics."""
 from __future__ import annotations
 
 import importlib.util
@@ -13,7 +13,7 @@ from typing import Any, Callable
 
 LAYER_RE = re.compile(r"^model\.layers\.(\d+)\.")
 MLP_RE = re.compile(r"^model\.layers\.(\d+)\.mlp\.(gate_proj|up_proj|down_proj)\.weight$")
-SUPPORTED_MODEL_TYPES = {"llama", "mistral"}
+SUPPORTED_MODEL_TYPES = {"llama", "mistral", "qwen2"}
 DTYPE_BYTES = {"float16": 2, "bfloat16": 2, "float32": 4, "float64": 8,
                "half": 2, "fp16": 2, "bf16": 2, "fp32": 4}
 
@@ -49,33 +49,76 @@ def _weight_files(model_dir: Path) -> tuple[list[Path], dict[str, Any]]:
     if files:
         return files, {}
     if list(model_dir.glob("*.bin")) or list(model_dir.glob("pytorch_model*.bin")):
-        raise MoEBuilderError("This builder requires safetensors weights; .bin checkpoints are not supported.")
+        raise MoEBuilderError("This converter reads safetensors directly. A PyTorch .bin checkpoint may still be a valid Transformers model, but this MoE conversion path cannot safely repack it yet. Use a safetensors checkpoint for this operation.")
     raise MoEBuilderError("No Hugging Face safetensors checkpoint was found in this folder.")
 
 
 def inspect_dense_model(model_dir: str | Path) -> dict[str, Any]:
-    """Inspect a local Hugging Face checkpoint without loading its tensors."""
+    """Inspect a local Hugging Face checkpoint and explain conversion scope."""
     root = Path(model_dir).expanduser().resolve()
     if not root.is_dir():
-        raise MoEBuilderError("The model path is not a local directory. Download the model in Forge first.")
+        raise MoEBuilderError(
+            "Forge could not find a complete local checkpoint. Download the model in Model Manager "
+            "first, or enter its local checkpoint folder."
+        )
     config = _read_json(root / "config.json")
     model_type = str(config.get("model_type") or "").lower()
-    hidden, intermediate, layers = (
-        config.get("hidden_size"), config.get("intermediate_size"), config.get("num_hidden_layers")
-    )
+    text_config = config.get("text_config") if isinstance(config.get("text_config"), dict) else {}
+    dims = text_config if text_config and not config.get("hidden_size") else config
+    hidden = dims.get("hidden_size", config.get("hidden_size"))
+    intermediate = dims.get("intermediate_size", config.get("intermediate_size"))
+    layers = dims.get("num_hidden_layers", config.get("num_hidden_layers"))
     reasons: list[str] = []
+
     if model_type not in SUPPORTED_MODEL_TYPES:
-        reasons.append("Only standard Hugging Face Llama and Mistral dense checkpoints are supported currently.")
+        if model_type == "muse_glimmer" or str(text_config.get("model_type") or "") == "muse_glimmer_text":
+            reasons.append(
+                "Muse Glimmer is a valid dense multimodal checkpoint, but this MoE Builder only emits "
+                "standard Mixtral architecture. Muse Glimmer has its own multimodal wrapper, vision encoder, "
+                "and hybrid-attention text decoder; rewriting its layers as Mixtral would discard required "
+                "architecture behavior. This is a limitation of this conversion tool, not a Forge-wide model ban."
+            )
+        else:
+            reasons.append(
+                "This MoE Builder currently has no conversion adapter for the "
+                + (model_type or "unknown")
+                + " architecture. It converts standard dense Llama and Mistral checkpoints to Mixtral format. "
+                "This does not determine whether the model can be used by Forge's other runtimes or workflows."
+            )
+
+    if model_type == "qwen2":
+        if config.get("attention_bias") is True:
+            reasons.append("This Qwen2 checkpoint enables attention projection biases, which the Mixtral target cannot preserve.")
+        if config.get("mlp_bias") is True:
+            reasons.append("This Qwen2 checkpoint enables MLP biases, which the Mixtral target cannot preserve.")
+        if config.get("use_sliding_window") is True:
+            reasons.append("This Qwen2 checkpoint enables sliding-window attention, which the Mixtral target cannot preserve.")
+        heads = config.get("num_attention_heads")
+        head_dim = config.get("head_dim")
+        if isinstance(heads, int) and heads > 0 and isinstance(head_dim, int) and isinstance(hidden, int):
+            if hidden % heads or head_dim != hidden // heads:
+                reasons.append("This Qwen2 checkpoint uses a non-standard attention head dimension that the Mixtral target cannot preserve.")
+
+    is_multimodal = bool(config.get("vision_config")) or bool(config.get("image_token_id"))
+    if is_multimodal:
+        reasons.append("This converter only preserves text-only Llama, Mistral, and standard Qwen2 checkpoints. It cannot preserve a vision encoder, projector, or multimodal wrapper.")
+
     if config.get("quantization_config"):
-        reasons.append("Quantized checkpoints must be dequantized before MoE conversion.")
+        reasons.append("Quantized checkpoints must be dequantized before this conversion.")
     if not all(isinstance(value, int) and value > 0 for value in (hidden, intermediate, layers)):
-        reasons.append("config.json must define hidden_size, intermediate_size, and num_hidden_layers.")
+        reasons.append(
+            "The model config does not expose hidden_size, intermediate_size, and num_hidden_layers "
+            "at the top level or inside text_config."
+        )
     try:
         shards, index = _weight_files(root)
     except MoEBuilderError as exc:
         shards, index = [], {}
         reasons.append(str(exc))
-    dtype_name = str(config.get("torch_dtype") or "float16").lower().replace("torch.", "")
+    dtype_name = str(
+        config.get("torch_dtype") or config.get("dtype")
+        or dims.get("torch_dtype") or "float16"
+    ).lower().replace("torch.", "")
     dtype_bytes = DTYPE_BYTES.get(dtype_name, 2)
     if dtype_name == "bfloat16" and importlib.util.find_spec("torch") is None:
         reasons.append("This BF16 checkpoint requires PyTorch for tensor-safe conversion; install torch in the Forge environment.")
@@ -84,7 +127,10 @@ def inspect_dense_model(model_dir: str | Path) -> dict[str, Any]:
         total_bytes = int((index.get("metadata") or {}).get("total_size") or total_bytes)
     return {
         "supported": not reasons, "reason": " ".join(reasons), "model_path": str(root),
-        "model_type": model_type, "architectures": config.get("architectures") or [],
+        "model_type": model_type,
+        "text_model_type": str(text_config.get("model_type") or "") or None,
+        "architectures": config.get("architectures") or [],
+        "is_multimodal": bool(config.get("vision_config")) or bool(config.get("image_token_id")),
         "hidden_size": hidden if isinstance(hidden, int) else None,
         "intermediate_size": intermediate if isinstance(intermediate, int) else None,
         "num_hidden_layers": layers if isinstance(layers, int) else None,
@@ -92,7 +138,6 @@ def inspect_dense_model(model_dir: str | Path) -> dict[str, Any]:
         "weight_bytes": total_bytes,
         "estimated_parameters": int(total_bytes / dtype_bytes) if total_bytes else None,
     }
-
 
 def make_moe_config(source_config: dict[str, Any], num_experts: int,
                     experts_per_token: int, strategy: str) -> dict[str, Any]:
@@ -103,9 +148,28 @@ def make_moe_config(source_config: dict[str, Any], num_experts: int,
         raise MoEBuilderError("Expert count must be between 2 and 16.")
     if experts_per_token < 1 or experts_per_token >= num_experts:
         raise MoEBuilderError("Experts per token must be at least 1 and lower than the expert count.")
-    if str(source_config.get("model_type") or "").lower() not in SUPPORTED_MODEL_TYPES:
-        raise MoEBuilderError("Only Llama and Mistral dense checkpoints can be converted.")
+    model_type = str(source_config.get("model_type") or "").lower()
+    if model_type not in SUPPORTED_MODEL_TYPES:
+        raise MoEBuilderError(
+            "This MoE Builder has no conversion adapter for " + (model_type or "unknown") +
+            ". Forge may still support the model through another compatible runtime or workflow."
+        )
+    if model_type == "qwen2":
+        if source_config.get("attention_bias") is True or source_config.get("mlp_bias") is True:
+            raise MoEBuilderError("This Qwen2 checkpoint has attention or MLP biases that the Mixtral target cannot preserve.")
+        if source_config.get("use_sliding_window") is True:
+            raise MoEBuilderError("This Qwen2 checkpoint uses sliding-window attention that the Mixtral target cannot preserve.")
+        heads = source_config.get("num_attention_heads")
+        head_dim = source_config.get("head_dim")
+        hidden = source_config.get("hidden_size")
+        if isinstance(heads, int) and heads > 0 and isinstance(head_dim, int) and isinstance(hidden, int):
+            if hidden % heads or head_dim != hidden // heads:
+                raise MoEBuilderError("This Qwen2 checkpoint uses a non-standard attention head dimension.")
     result = dict(source_config)
+    if model_type == "qwen2":
+        result.pop("use_sliding_window", None)
+        result.pop("max_window_layers", None)
+        result.pop("sliding_window", None)
     result["model_type"] = "mixtral"
     result["architectures"] = ["MixtralForCausalLM"]
     result["num_local_experts"] = num_experts
@@ -147,7 +211,7 @@ def _ignore_weight_files(_directory: str, names: list[str]) -> set[str]:
     ignored = set()
     for name in names:
         lower = name.lower()
-        if lower.endswith((".safetensors", ".bin", ".pt", ".pth")) or name == "model.safetensors.index.json":
+        if lower.endswith((".safetensors", ".bin", ".pt", ".pth")) or name in {"model.safetensors.index.json", "pytorch_model.bin.index.json"}:
             ignored.add(name)
     return ignored
 
@@ -157,7 +221,8 @@ def convert_dense_checkpoint(model_dir: str | Path, output_dir: str | Path,
                              strategy: str = "split", seed: int = 42,
                              progress: Callable[[int, str], None] | None = None) -> dict[str, Any]:
     """Convert a local dense checkpoint; this initializes, but does not train, its experts."""
-    dtype_name = str(_read_json(Path(model_dir).expanduser().resolve() / "config.json").get("torch_dtype") or "float16").lower().replace("torch.", "")
+    dtype_config = _read_json(Path(model_dir).expanduser().resolve() / "config.json")
+    dtype_name = str(dtype_config.get("torch_dtype") or dtype_config.get("dtype") or "float16").lower().replace("torch.", "")
     torch_mode = dtype_name == "bfloat16"
     if torch_mode:
         try:
@@ -294,7 +359,7 @@ def convert_dense_checkpoint(model_dir: str | Path, output_dir: str | Path,
         # Preserve embeddings, final normalization, output head, and other non-layer tensors.
         for shard_index, shard_path in enumerate(shards, start=1):
             shared_tensors: dict[str, Any] = {}
-            with safe_open(str(shard_path), framework="numpy", device="cpu") as handle:
+            with safe_open(str(shard_path), framework=open_framework, device="cpu") as handle:
                 for key in handle.keys():
                     if not LAYER_RE.match(key):
                         shared_tensors[key] = contiguous(handle.get_tensor(key))

@@ -8,6 +8,7 @@ import platform
 import random
 import re
 import shutil
+import subprocess
 import sys
 import threading
 import time
@@ -862,7 +863,7 @@ def run_custom_benchmark(benchmark_id: str, body: CustomBenchmarkRun) -> dict[st
     return {"id": job_id, "status": "queued", "benchmark": record["name"], "items": len(record["items"])}
 
 
-# Local dense-to-MoE conversion builder
+# Local dense-to-MoE conversion builder and one-click workflow.
 MOE_BUILDS = forge.DATA / "moe-builds"
 MOE_BUILDS.mkdir(parents=True, exist_ok=True)
 
@@ -872,12 +873,252 @@ class MoEInspectRequest(BaseModel):
 
 
 class MoEBuildRequest(BaseModel):
-    model: str = Field(min_length=1, max_length=1000)
+    source_type: str = "base_model"
+    model: str | None = Field(default=None, max_length=1000)
+    training_run_id: str | None = Field(default=None, max_length=80)
     output_name: str = Field(default="moe-model", min_length=1, max_length=80)
     num_experts: int = Field(default=8, ge=2, le=16)
     experts_per_token: int = Field(default=2, ge=1, le=15)
     strategy: str = "split"
     seed: int = Field(default=42, ge=0, le=2147483647)
+
+
+def _moe_run_record(run_id: str) -> tuple[Path, dict[str, Any], Path]:
+    key = forge.safe_id(run_id)
+    run_dir = (forge.RUNS / key).resolve()
+    record_path = run_dir / "run.json"
+    record = _json(record_path)
+    if not isinstance(record, dict) or str(record.get("id") or "") != key:
+        raise HTTPException(404, "The selected training run was not found.")
+    if record.get("status") != "completed":
+        raise HTTPException(409, "MoE Builder can only use a successful, completed training run.")
+    if record.get("compute_target", "local") != "local":
+        raise HTTPException(400, "This run used remote CUDA/PEFT training. The current MoE pipeline can fuse local MLX adapters only.")
+    adapter = Path(str(record.get("adapter_path") or (run_dir / "adapters"))).expanduser().resolve()
+    if not adapter.is_relative_to(run_dir) or not (adapter / "adapters.safetensors").is_file():
+        raise HTTPException(400, "The completed run does not contain a local MLX adapters.safetensors file to merge.")
+    return run_dir, record, adapter
+
+
+def _moe_job_path(job_id: str) -> Path:
+    return MOE_BUILDS / (forge.safe_id(job_id) + ".json")
+
+
+def _save_moe_job(record: dict[str, Any]) -> None:
+    _atomic_json(_moe_job_path(str(record["id"])), record)
+
+
+def _moe_read_model_config(model: str) -> tuple[Path | None, dict[str, Any]]:
+    candidate = Path(model).expanduser()
+    if candidate.is_dir():
+        config_path = candidate.resolve() / "config.json"
+        config = _json(config_path)
+        if not isinstance(config, dict):
+            raise moe_builder.MoEBuilderError("The selected local folder does not contain a readable config.json.")
+        return candidate.resolve(), config
+
+    try:
+        cached = forge._resolve_cached_model_path(model)
+    except Exception:
+        cached = None
+    if cached and Path(cached).is_dir():
+        config = _json(Path(cached) / "config.json")
+        if not isinstance(config, dict):
+            raise moe_builder.MoEBuilderError("The cached model is missing a readable config.json.")
+        return Path(cached).resolve(), config
+
+    if not forge.MODEL_ID_RE.fullmatch(model or ""):
+        raise moe_builder.MoEBuilderError("Enter a local checkpoint folder or a Hugging Face model ID in account/model format.")
+
+    try:
+        from huggingface_hub import hf_hub_download
+        config_file = Path(hf_hub_download(repo_id=model, filename="config.json"))
+    except Exception as exc:
+        raise moe_builder.MoEBuilderError("Could not read the model's small config.json from Hugging Face: " + str(exc)[:350]) from exc
+    config = _json(config_file)
+    if not isinstance(config, dict):
+        raise moe_builder.MoEBuilderError("The Hugging Face repository did not provide a readable config.json.")
+    return None, config
+
+
+def _moe_validate_architecture(config: dict[str, Any], options: dict[str, Any]) -> None:
+    model_type = str(config.get("model_type") or "").lower()
+    if model_type == "muse_glimmer":
+        raise moe_builder.MoEBuilderError(
+            "Muse Glimmer 1.5 was identified, but no architecture-preserving Muse Glimmer MoE adapter exists yet. "
+            "Its dedicated perception encoder and local/global hybrid-attention text stack cannot be rewritten as Mixtral "
+            "without losing required behavior. Forge stopped after checking config.json; it did not download the full checkpoint."
+        )
+    if model_type not in moe_builder.SUPPORTED_MODEL_TYPES:
+        raise moe_builder.MoEBuilderError(
+            "No MoE conversion adapter exists for " + (model_type or "unknown") +
+            ". Current adapters are standard text-only Llama, Mistral, and guarded Qwen2. This does not block other Forge workflows."
+        )
+    if config.get("vision_config") or config.get("image_token_id"):
+        raise moe_builder.MoEBuilderError(
+            "This model is multimodal. The current MoE converter only preserves text-only transformer checkpoints; "
+            "it does not rewrite vision encoders, projectors, or multimodal wrappers."
+        )
+    if config.get("quantization_config"):
+        raise moe_builder.MoEBuilderError("The MoE conversion path requires unquantized safetensors weights.")
+    try:
+        moe_builder.make_moe_config(
+            config,
+            int(options["num_experts"]),
+            int(options["experts_per_token"]),
+            str(options["strategy"]),
+        )
+    except (KeyError, TypeError, ValueError) as exc:
+        raise moe_builder.MoEBuilderError("The source configuration cannot be represented by the current Mixtral adapter: " + str(exc)) from exc
+
+
+def _moe_ensure_model(job_id: str, model: str, options: dict[str, Any],
+                      update: Any) -> Path:
+    cached_path, config = _moe_read_model_config(model)
+    _moe_validate_architecture(config, options)
+    if cached_path is not None:
+        update(8, "Using the existing local model checkpoint")
+        return cached_path
+
+    update(4, "Compatible architecture found. Downloading the Hugging Face checkpoint.")
+    def report(downloaded: int, total: int | None, filename: str) -> None:
+        if total and total > 0:
+            fraction = max(0.0, min(1.0, downloaded / total))
+            percent = 4 + int(fraction * 24)
+        else:
+            percent = 5
+        detail = "Downloading model weights"
+        if filename:
+            detail += " · " + Path(filename).name[:90]
+        update(percent, detail)
+    try:
+        snapshot = forge._snapshot_download_model(model, report)
+    except Exception as exc:
+        raise RuntimeError("Model download failed: " + str(exc)) from exc
+    path = Path(snapshot).expanduser().resolve()
+    if not (path / "config.json").is_file():
+        raise RuntimeError("The download finished without a usable config.json.")
+    return path
+
+
+def _moe_fuse_training_run(run_id: str, source_path: Path, workspace: Path) -> Path:
+    _run_dir, _record, adapter = _moe_run_record(run_id)
+    fused = workspace / "fused-base-model"
+    command = [
+        sys.executable, "-m", "mlx_lm", "fuse",
+        "--model", str(source_path),
+        "--adapter-path", str(adapter),
+        "--save-path", str(fused),
+    ]
+    try:
+        result = subprocess.run(command, capture_output=True, text=True, timeout=7200)
+    except subprocess.TimeoutExpired as exc:
+        raise RuntimeError("Merging the selected training run exceeded the two-hour safety limit.") from exc
+    if result.returncode:
+        detail = (result.stderr or result.stdout or "mlx_lm fuse returned a nonzero exit code.")[-1200:]
+        raise RuntimeError("Could not merge the completed MLX training run into its base model: " + detail)
+    if not fused.is_dir() or not (fused / "config.json").is_file():
+        raise RuntimeError("Adapter fusion finished without producing a complete model folder.")
+    return fused
+
+
+def _run_moe_build(job_id: str, options: dict[str, Any]) -> None:
+    record = _json(_moe_job_path(job_id), {})
+    record.update({"status": "running", "progress": 1, "message": "Checking source and model architecture"})
+    _save_moe_job(record)
+
+    def update(progress: int, message: str) -> None:
+        record.update({
+            "progress": max(0, min(100, int(progress))),
+            "message": str(message),
+            "updated_at": forge.now(),
+        })
+        _save_moe_job(record)
+
+    workspace = MOE_BUILDS / (job_id + "-work")
+    try:
+        workspace.mkdir(parents=True, exist_ok=False)
+        source_type = str(options.get("source_type") or "base_model")
+        training_run_id = options.get("training_run_id") if source_type == "training_run" else None
+        if training_run_id:
+            _run_dir, run_record, _adapter = _moe_run_record(str(training_run_id))
+            source_model = str(run_record.get("model") or "").strip()
+            if not source_model:
+                raise RuntimeError("The selected completed run does not identify its base model.")
+            record["source_model"] = source_model
+            record["model"] = source_model
+            record["training_run_id"] = str(training_run_id)
+            _save_moe_job(record)
+        else:
+            source_model = str(options.get("model") or "").strip()
+            if not source_model:
+                raise RuntimeError("Enter a Hugging Face model ID or local checkpoint folder.")
+
+        source_path = _moe_ensure_model(job_id, source_model, options, update)
+        if training_run_id:
+            update(30, "Merging the successful training run into a temporary base checkpoint")
+            source_path = _moe_fuse_training_run(str(training_run_id), source_path, workspace)
+        update(34, "Inspecting the complete checkpoint and estimating MoE size")
+        inspection = moe_builder.inspect_dense_model(source_path)
+        if not inspection["supported"]:
+            raise moe_builder.MoEBuilderError(inspection["reason"])
+        estimates = moe_builder.estimate_moe_size(
+            inspection,
+            int(options["num_experts"]),
+            int(options["experts_per_token"]),
+            str(options["strategy"]),
+        )
+        output_name = forge.safe_id(str(options.get("output_name") or "moe-model"))
+        target = (forge.MODELS / output_name).resolve()
+        if target == forge.MODELS.resolve() or forge.MODELS.resolve() not in target.parents:
+            raise RuntimeError("The output name must resolve to a folder inside Forge's local models directory.")
+        if target.exists():
+            raise RuntimeError("That output folder already exists. Change the output name and start again.")
+        record.update({
+            "source": str(source_path),
+            "output_path": str(target),
+            "estimates": estimates,
+            "inspection": inspection,
+        })
+        _save_moe_job(record)
+
+        def conversion_progress(progress: int, message: str) -> None:
+            update(34 + int(max(0, min(100, progress)) * 0.65), message)
+
+        result = moe_builder.convert_dense_checkpoint(
+            source_path, target,
+            num_experts=int(options["num_experts"]),
+            experts_per_token=int(options["experts_per_token"]),
+            strategy=str(options["strategy"]),
+            seed=int(options["seed"]),
+            progress=conversion_progress,
+        )
+        result.update({
+            "source_model": source_model,
+            "training_run_id": training_run_id,
+            "router_status": "initialized_randomly",
+            "requires_specialization_training": True,
+        })
+        record.update({
+            "status": "completed",
+            "progress": 100,
+            "message": "MoE checkpoint created. Router and expert specialization still require training.",
+            "result": result,
+            "requires_specialization_training": True,
+            "export_formats": ["mlx", "gguf", "ternary", "ternary_mlx", "huggingface"],
+            "ended_at": forge.now(),
+        })
+    except Exception as exc:
+        record.update({
+            "status": "failed",
+            "progress": int(record.get("progress") or 0),
+            "message": "MoE build failed",
+            "error": str(exc) or exc.__class__.__name__,
+            "ended_at": forge.now(),
+        })
+    finally:
+        shutil.rmtree(workspace, ignore_errors=True)
+        _save_moe_job(record)
 
 
 def _moe_source_path(model: str) -> Path:
@@ -892,46 +1133,45 @@ def _moe_source_path(model: str) -> Path:
         return Path(cached).resolve()
     raise HTTPException(
         404,
-        "Model not found locally. Download the Hugging Face checkpoint in Forge first, or enter a local checkpoint folder.",
+        "No complete local checkpoint was found. Use Start to let Forge download a compatible Hugging Face model automatically.",
     )
 
 
-def _moe_job_path(job_id: str) -> Path:
-    return MOE_BUILDS / (forge.safe_id(job_id) + ".json")
+@router.get("/api/lab/moe-builder/sources")
+def moe_builder_sources() -> dict[str, Any]:
+    training_runs = []
+    for record_path in forge.RUNS.glob("*/run.json"):
+        run = _json(record_path)
+        if not isinstance(run, dict) or run.get("status") != "completed":
+            continue
+        if run.get("compute_target", "local") != "local":
+            continue
+        run_id = str(run.get("id") or record_path.parent.name)
+        try:
+            _run_dir, verified, adapter = _moe_run_record(run_id)
+        except HTTPException:
+            continue
+        training_runs.append({
+            "id": run_id,
+            "model": str(verified.get("model") or ""),
+            "fine_tune_type": verified.get("fine_tune_type") or "adapter",
+            "training_mode": verified.get("training_mode") or "training",
+            "created_at": verified.get("created_at") or "",
+            "adapter_bytes": _dir_size(adapter),
+        })
+    training_runs.sort(key=lambda item: item.get("created_at") or "", reverse=True)
 
-
-def _save_moe_job(record: dict[str, Any]) -> None:
-    _atomic_json(_moe_job_path(str(record["id"])), record)
-
-
-def _run_moe_build(job_id: str, source: str, target: str, options: dict[str, Any]) -> None:
-    record = _json(_moe_job_path(job_id), {})
-    record.update({"status": "running", "progress": 1, "message": "Preparing local checkpoint"})
-    _save_moe_job(record)
-
-    def update(progress: int, message: str) -> None:
-        record.update({"progress": max(0, min(100, int(progress))), "message": str(message)})
-        _save_moe_job(record)
-
+    cached_models = []
     try:
-        result = moe_builder.convert_dense_checkpoint(
-            source, target,
-            num_experts=int(options["num_experts"]),
-            experts_per_token=int(options["experts_per_token"]),
-            strategy=str(options["strategy"]),
-            seed=int(options["seed"]),
-            progress=update,
-        )
-        record.update({
-            "status": "completed", "progress": 100, "message": "MoE checkpoint is ready",
-            "result": result, "ended_at": forge.now(),
-        })
-    except Exception as exc:
-        record.update({
-            "status": "failed", "progress": int(record.get("progress") or 0),
-            "message": "MoE conversion failed", "error": str(exc), "ended_at": forge.now(),
-        })
-    _save_moe_job(record)
+        for item in forge.cache_model_details():
+            if item.get("complete"):
+                cached_models.append({
+                    "id": str(item.get("id") or ""),
+                    "name": str(item.get("name") or item.get("id") or ""),
+                })
+    except Exception:
+        pass
+    return {"training_runs": training_runs, "cached_models": cached_models}
 
 
 @router.post("/api/lab/moe-builder/inspect")
@@ -945,35 +1185,53 @@ def inspect_moe_source(body: MoEInspectRequest) -> dict[str, Any]:
 
 @router.post("/api/lab/moe-builder/build")
 def start_moe_build(body: MoEBuildRequest) -> dict[str, Any]:
+    if body.source_type not in {"base_model", "training_run"}:
+        raise HTTPException(400, "Choose a base model or a successful local training run.")
     if body.strategy not in {"split", "replicate"}:
         raise HTTPException(400, "Choose split or replicate for expert initialization.")
     if body.experts_per_token >= body.num_experts:
         raise HTTPException(400, "Experts per token must be lower than the total expert count.")
-    try:
-        source = _moe_source_path(body.model)
-        inspection = moe_builder.inspect_dense_model(source)
-        if not inspection["supported"]:
-            raise HTTPException(400, inspection["reason"])
-        estimates = moe_builder.estimate_moe_size(
-            inspection, body.num_experts, body.experts_per_token, body.strategy
-        )
-    except moe_builder.MoEBuilderError as exc:
-        raise HTTPException(400, str(exc)) from exc
+    source_model = str(body.model or "").strip()
+    training_run_id = None
+    if body.source_type == "training_run":
+        if not body.training_run_id:
+            raise HTTPException(400, "Choose a successful local training run.")
+        _run_dir, run_record, _adapter = _moe_run_record(body.training_run_id)
+        source_model = str(run_record.get("model") or "").strip()
+        if not source_model:
+            raise HTTPException(400, "The selected training run does not identify its base model.")
+        training_run_id = forge.safe_id(body.training_run_id)
+    elif not source_model:
+        raise HTTPException(400, "Enter a Hugging Face model ID or local checkpoint folder.")
+
     output_name = forge.safe_id(body.output_name)
     target = (forge.MODELS / output_name).resolve()
+    if target == forge.MODELS.resolve() or forge.MODELS.resolve() not in target.parents:
+        raise HTTPException(400, "Choose a valid output folder name.")
     if target.exists():
         raise HTTPException(409, "That output folder already exists. Choose a different output name.")
     job_id = uuid.uuid4().hex[:12]
+    options = body.model_dump()
+    options["model"] = source_model
+    options["training_run_id"] = training_run_id
     record = {
-        "id": job_id, "kind": "moe_conversion", "status": "queued", "progress": 0,
-        "message": "Waiting for the local conversion worker", "source": str(source),
-        "output_path": str(target), "options": body.model_dump(),
-        "estimates": estimates, "created_at": forge.now(),
+        "id": job_id,
+        "kind": "moe_conversion",
+        "status": "queued",
+        "progress": 0,
+        "message": "Queued for architecture check",
+        "source_type": body.source_type,
+        "source_model": source_model,
+        "model": source_model,
+        "training_run_id": training_run_id,
+        "output_name": output_name,
+        "options": options,
+        "created_at": forge.now(),
     }
     _save_moe_job(record)
     worker = threading.Thread(
         target=_run_moe_build,
-        args=(job_id, str(source), str(target), body.model_dump()),
+        args=(job_id, options),
         daemon=True,
         name="forge-moe-" + job_id,
     )
@@ -985,5 +1243,5 @@ def start_moe_build(body: MoEBuildRequest) -> dict[str, Any]:
 def moe_build_status(job_id: str) -> dict[str, Any]:
     record = _json(_moe_job_path(job_id))
     if not isinstance(record, dict):
-        raise HTTPException(404, "MoE conversion job not found.")
+        raise HTTPException(404, "MoE build job not found.")
     return {"job": record}

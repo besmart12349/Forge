@@ -666,19 +666,31 @@
   }
   function buildMoEBuilderPage() {
     var page = addPage("moe-builder", "MoE Builder", "Forge Lab · architecture conversion",
-      "Convert supported local dense checkpoints into Mixtral-style sparse-expert models. Conversion initializes weights; it does not train expert specialization.");
+      "Choose a Hugging Face model or a successful local training run. Forge downloads or merges the source, builds the MoE, then exposes benchmark and export actions.");
     if (!page || page.dataset.flBuilt) return;
     page.dataset.flBuilt = "1";
 
     var grid = el("div", "fl-grid");
-    var sourceCard = card(grid, "Source checkpoint", "Use a model already downloaded in Forge, or enter its local folder path");
-    var model = el("input", "fl-input"); model.id = "flMoeModel";
-    model.placeholder = "Hugging Face ID or local checkpoint folder";
+    var sourceCard = card(grid, "Source", "Start from a model repository, a local checkpoint, or a successful local training run");
+    var sourceType = el("select", "fl-select");
+    [["base_model","Hugging Face / local model"],["training_run","Successful training run"]].forEach(function (pair) {
+      var option = document.createElement("option"); option.value = pair[0]; option.textContent = pair[1]; sourceType.appendChild(option);
+    });
     var sourceField = el("div", "fl-field");
-    sourceField.append(el("label", "", "Model ID / local path"), model);
-    sourceCard.appendChild(sourceField);
+    sourceField.append(el("label", "", "Source type"), sourceType);
+    var model = el("input", "fl-input");
+    model.id = "flMoeModel";
+    model.placeholder = "account/model-name or local checkpoint folder";
+    var modelList = document.createElement("datalist"); modelList.id = "flMoeCachedModels"; model.setAttribute("list", modelList.id);
+    var modelField = el("div", "fl-field");
+    modelField.append(el("label", "", "Hugging Face model ID / local path"), model, modelList);
+    var trainingRun = el("select", "fl-select"); trainingRun.id = "flMoeTrainingRun";
+    var runField = el("div", "fl-field");
+    runField.append(el("label", "", "Completed local training run"), trainingRun);
+    sourceCard.append(sourceField, modelField, runField);
+    var refreshSources = button("Refresh sources", loadSources, ""); sourceCard.appendChild(refreshSources);
 
-    var settings = card(grid, "Expert topology", "Configure sparse routing and expert initialization");
+    var settings = card(grid, "Expert topology", "Choose the expert count and initialization strategy");
     var fields = el("div", "fl-fields");
     var experts = el("select", "fl-select"); experts.id = "flMoeExperts";
     [[4,"4 experts"],[8,"8 experts"],[16,"16 experts"]].forEach(function (pair) {
@@ -692,63 +704,148 @@
     });
     var strategy = el("select", "fl-select"); strategy.id = "flMoeStrategy";
     [["split","Partition FFN neurons · smaller"],["replicate","Replicate full FFN · larger"]].forEach(function (pair) {
-      var option = document.createElement("option"); option.value = pair[0]; option.textContent = pair[1];
-      strategy.appendChild(option);
+      var option = document.createElement("option"); option.value = pair[0]; option.textContent = pair[1]; strategy.appendChild(option);
     });
-    var output = el("input", "fl-input"); output.id = "flMoeOutput"; output.value = "moe-model";
-    output.maxLength = 80;
-    [[experts,"Total experts"],[topK,"Experts active per token"],[strategy,"Initialization strategy"],[output,"Output folder name"]].forEach(function (pair) {
-      var field = el("div", "fl-field"); field.append(el("label","",pair[1]),pair[0]); fields.appendChild(field);
+    var output = el("input", "fl-input"); output.id = "flMoeOutput"; output.value = "moe-model"; output.maxLength = 80;
+    [[experts,"Total experts"],[topK,"Experts active per token"],[strategy,"Initialization strategy"],[output,"Output model name"]].forEach(function (pair) {
+      var field = el("div", "fl-field"); field.append(el("label", "", pair[1]), pair[0]); fields.appendChild(field);
     });
     settings.appendChild(fields);
 
     var actions = el("div", "fl-button-row");
-    var inspectButton = button("Inspect checkpoint", inspect, "primary");
-    var buildButton = button("Build MoE checkpoint", build, "primary");
-    buildButton.disabled = true;
-    actions.append(inspectButton, buildButton);
-    sourceCard.appendChild(actions);
-    sourceCard.appendChild(el("div", "fl-muted",
-      "Current support: unquantized Hugging Face Llama/Mistral checkpoints with safetensors weights. Download the source model first."));
-
-    var resultCard = card(page, "Inspection and conversion", "Architecture compatibility, parameter estimates, and live build status");
+    var startButton = button("Start MoE build", start, "primary");
+    actions.appendChild(startButton); settings.appendChild(actions);
+    settings.appendChild(el("div", "fl-muted",
+      "Start handles the source automatically: it downloads a compatible model when needed, or merges the selected completed local MLX adapter before conversion. Only standard text-only Llama, Mistral, and guarded Qwen2 checkpoints are currently supported. Muse Glimmer 1.5 is detected and stopped before its full checkpoint is downloaded."));
+    var resultCard = card(page, "Build progress", "Download, optional adapter merge, architecture check, and conversion");
     var result = el("div"); result.id = "flMoeResult";
-    result.appendChild(el("div","fl-empty","Enter a local or cached model ID, then inspect it."));
+    result.appendChild(el("div", "fl-empty", "Choose a source and press Start MoE build."));
     resultCard.appendChild(result);
 
-    var inspected = null;
+    var sourceState = { trainingRuns: [], cachedModels: [] };
+    var activeJobId = null;
     var polling = false;
-    function showInspection(data) {
-      result.replaceChildren();
-      result.appendChild(el("div", data.supported ? "fl-chip good" : "fl-chip warn",
-        data.supported ? "Compatible source checkpoint" : "Not currently supported"));
-      var details = el("div", "fl-list");
-      kv(details, "Architecture", data.model_type);
-      kv(details, "Layers", data.num_hidden_layers);
-      kv(details, "Hidden size", data.hidden_size);
-      kv(details, "Dense FFN width", data.intermediate_size);
-      kv(details, "Weight shards", data.weight_shards);
-      kv(details, "Approx. parameters", data.estimated_parameters ? (data.estimated_parameters / 1e9).toFixed(2) + "B" : "—");
-      kv(details, "Checkpoint size", data.weight_bytes ? (data.weight_bytes / 1073741824).toFixed(2) + " GiB" : "—");
-      result.appendChild(details);
-      if (data.reason) result.appendChild(el("div","fl-result",data.reason));
-      result.appendChild(el("div","fl-muted",
-        "Partition mode keeps total parameter count near the source but activates only a subset of its original FFN neurons per token. Replicate mode preserves full-width expert initialization but expands storage substantially. Both modes need continued training and evaluation."));
-      buildButton.disabled = !data.supported;
+    var benchmarkOptions = null;
+
+    function syncSourceFields() {
+      var isRun = sourceType.value === "training_run";
+      modelField.style.display = isRun ? "none" : "grid";
+      runField.style.display = isRun ? "grid" : "none";
     }
-    async function inspect() {
-      inspectButton.disabled = true; inspectButton.textContent = "Inspecting…";
-      buildButton.disabled = true; inspected = null;
-      result.replaceChildren(el("div","fl-empty","Reading model config and checkpoint index…"));
-      try {
-        var data = await jsonPost("/api/lab/moe-builder/inspect","POST",{model:model.value.trim()});
-        inspected = data;
-        showInspection(data);
-      } catch (error) {
-        result.replaceChildren(el("div","fl-result",error.message));
-      } finally {
-        inspectButton.disabled = false; inspectButton.textContent = "Inspect checkpoint";
+    sourceType.addEventListener("change", syncSourceFields);
+    experts.addEventListener("change", function () {
+      if (Number(topK.value) >= Number(experts.value)) topK.value = "2";
+    });
+    function loadSources() {
+      refreshSources.disabled = true; refreshSources.textContent = "Refreshing…";
+      return api("/api/lab/moe-builder/sources").then(function (data) {
+        sourceState.trainingRuns = data.training_runs || [];
+        sourceState.cachedModels = data.cached_models || [];
+        trainingRun.replaceChildren();
+        if (!sourceState.trainingRuns.length) {
+          var empty = document.createElement("option"); empty.value = ""; empty.textContent = "No completed local MLX runs available"; trainingRun.appendChild(empty);
+        } else {
+          sourceState.trainingRuns.forEach(function (item) {
+            var option = document.createElement("option"); option.value = item.id;
+            option.textContent = (item.model || "Unknown model") + " · " + (item.fine_tune_type || "adapter") + " · " + item.id;
+            trainingRun.appendChild(option);
+          });
+        }
+        modelList.replaceChildren();
+        sourceState.cachedModels.forEach(function (item) {
+          var option = document.createElement("option"); option.value = item.id; option.label = item.name || item.id; modelList.appendChild(option);
+        });
+      }).catch(function (error) {
+        toast("Could not load MoE sources: " + error.message, "warning");
+      }).finally(function () {
+        refreshSources.disabled = false; refreshSources.textContent = "Refresh sources";
+      });
+    }
+    function renderInspection(job) {
+      var inspection = job.inspection || {};
+      var estimates = job.estimates || {};
+      var result = el("div", "fl-list");
+      kv(result, "Architecture", inspection.model_type);
+      kv(result, "Layers", inspection.num_hidden_layers);
+      kv(result, "Hidden size", inspection.hidden_size);
+      kv(result, "Dense FFN width", inspection.intermediate_size);
+      kv(result, "Checkpoint size", inspection.weight_bytes ? formatBytes(inspection.weight_bytes) : "—");
+      kv(result, "Estimated total parameters", estimates.estimated_total_parameters ? (estimates.estimated_total_parameters / 1e9).toFixed(2) + "B" : "—");
+      kv(result, "Estimated active parameters", estimates.estimated_active_parameters ? (estimates.estimated_active_parameters / 1e9).toFixed(2) + "B" : "—");
+      kv(result, "Output tensor size", job.result && job.result.total_tensor_bytes ? formatBytes(job.result.total_tensor_bytes) : "—");
+      return result;
+    }
+    async function loadBenchmarks() {
+      if (benchmarkOptions) return benchmarkOptions;
+      var data = await api("/api/benchmarks");
+      benchmarkOptions = data.benchmarks || [];
+      return benchmarkOptions;
+    }
+    function pollExternal(id, label, node) {
+      async function tick() {
+        try {
+          var job = await api("/api/jobs/" + encodeURIComponent(id));
+          node.textContent = label + ": " + (job.status || "queued") + (job.progress !== undefined ? " · " + Number(job.progress || 0) + "%" : "") + (job.current_stage ? " · " + job.current_stage : "");
+          if (job.status !== "completed" && job.status !== "failed" && job.status !== "canceled") window.setTimeout(tick, 2200);
+          else if (job.status === "failed") node.textContent += " · " + (job.error || "See job logs.");
+        } catch (error) { node.textContent = label + ": status unavailable (" + error.message + ")"; }
       }
+      tick();
+    }
+    function addPostBuildActions(job) {
+      var panel = el("div", "fl-result");
+      panel.appendChild(el("strong", "", "Next: benchmark or export this MoE checkpoint"));
+      panel.appendChild(el("div", "fl-muted", "The conversion initializes experts and a router; it does not train expert specialization. Benchmark results measure this initialization until you train the MoE."));
+      var benchField = el("div", "fl-field");
+      var benchSelect = el("select", "fl-select");
+      benchField.append(el("label", "", "Benchmark"), benchSelect);
+      var benchStatus = el("div", "fl-muted");
+      var benchButton = button("Benchmark MoE", async function () {
+        benchButton.disabled = true; benchStatus.textContent = "Queueing benchmark…";
+        try {
+          var response = await jsonPost("/api/evaluations", "POST", {
+            benchmark: benchSelect.value, model: job.output_path, runtime: "mlx", max_samples: 100
+          });
+          if (response.id) { benchStatus.textContent = "Benchmark queued · " + response.id; pollExternal(response.id, "Benchmark", benchStatus); }
+          else { benchStatus.textContent = response.message || JSON.stringify(response); }
+        } catch (error) { benchStatus.textContent = error.message; }
+        finally { benchButton.disabled = false; }
+      }, "primary");
+      loadBenchmarks().then(function (items) {
+        benchSelect.replaceChildren();
+        items.forEach(function (item) {
+          var option = document.createElement("option"); option.value = item.id; option.textContent = item.name + " · " + item.metric; benchSelect.appendChild(option);
+        });
+        if (!items.length) { var option = document.createElement("option"); option.value = ""; option.textContent = "No benchmarks available"; benchSelect.appendChild(option); benchButton.disabled = true; }
+      }).catch(function (error) { benchStatus.textContent = "Could not load benchmarks: " + error.message; benchButton.disabled = true; });
+      panel.append(benchField, benchButton, benchStatus);
+
+      var exportField = el("div", "fl-field");
+      var exportSelect = el("select", "fl-select");
+      [["mlx","MLX checkpoint"],["gguf","GGUF"],["ternary","Forge Ternary"],["ternary_mlx","Ternary + MLX"],["huggingface","Hugging Face Hub"]].forEach(function (pair) {
+        var option = document.createElement("option"); option.value = pair[0]; option.textContent = pair[1]; exportSelect.appendChild(option);
+      });
+      exportField.append(el("label", "", "Export format"), exportSelect);
+      var repoId = el("input", "fl-input"); repoId.placeholder = "account/model-name";
+      var repoField = el("div", "fl-field"); repoField.append(el("label", "", "Hugging Face destination (Hub export only)"), repoId); repoField.style.display = "none";
+      exportSelect.addEventListener("change", function () { repoField.style.display = exportSelect.value === "huggingface" ? "grid" : "none"; });
+      var exportStatus = el("div", "fl-muted");
+      var exportButton = button("Export MoE", async function () {
+        if (exportSelect.value === "huggingface" && !repoId.value.trim()) { exportStatus.textContent = "Enter the destination repository as account/model-name."; return; }
+        exportButton.disabled = true; exportStatus.textContent = "Queueing export…";
+        try {
+          var response = await jsonPost("/api/export", "POST", {
+            model: job.output_path, source_type: "base_model", format: exportSelect.value,
+            output_name: output.value.trim() + "-export",
+            repo_id: exportSelect.value === "huggingface" ? repoId.value.trim() : null
+          });
+          if (response.id) { exportStatus.textContent = "Export queued · " + response.id; pollExternal(response.id, "Export", exportStatus); }
+          else { exportStatus.textContent = response.message || JSON.stringify(response); }
+        } catch (error) { exportStatus.textContent = error.message; }
+        finally { exportButton.disabled = false; }
+      }, "primary");
+      panel.append(exportField, repoField, exportButton, exportStatus);
+      result.appendChild(panel);
     }
     async function poll(jobId) {
       if (polling) return;
@@ -758,59 +855,62 @@
           var data = await api("/api/lab/moe-builder/jobs/" + encodeURIComponent(jobId));
           var job = data.job || {};
           result.replaceChildren();
-          result.appendChild(el("div","fl-chip " + (job.status === "completed" ? "good" : job.status === "failed" ? "bad" : "warn"), job.status || "running"));
-          var progress = el("div","fl-bar"); var fill = el("i");
-          fill.style.width = String(Math.max(0,Math.min(100,Number(job.progress)||0))) + "%";
+          result.appendChild(el("div", "fl-chip " + (job.status === "completed" ? "good" : job.status === "failed" ? "bad" : "warn"), job.status || "running"));
+          var progress = el("div", "fl-bar"); var fill = el("i");
+          fill.style.width = String(Math.max(0, Math.min(100, Number(job.progress) || 0))) + "%";
           progress.appendChild(fill); result.appendChild(progress);
-          result.appendChild(el("div","fl-result",String(job.message || "Converting…") + " · " + (Number(job.progress)||0) + "%"));
+          result.appendChild(el("div", "fl-result", String(job.message || "Building…") + " · " + (Number(job.progress) || 0) + "%"));
+          if (job.inspection) result.appendChild(renderInspection(job));
           if (job.status === "completed" && job.result) {
-            kv(result,"Output",job.result.output_path);
-            kv(result,"Estimated total parameters",(job.result.estimated_total_parameters / 1e9).toFixed(2) + "B");
-            kv(result,"Estimated active parameters",(job.result.estimated_active_parameters / 1e9).toFixed(2) + "B");
-            kv(result,"Output tensor size",(job.result.total_tensor_bytes / 1073741824).toFixed(2) + " GiB");
-            buildButton.disabled = false; polling = false; return;
+            kv(result, "Output", job.output_path);
+            kv(result, "Router", "Initialized · specialization training still required");
+            polling = false; activeJobId = null;
+            addPostBuildActions(job);
+            startButton.disabled = false; startButton.textContent = "Start MoE build";
+            return;
           }
           if (job.status === "failed") {
-            result.appendChild(el("div","fl-result",String(job.error || "The conversion failed.")));
-            buildButton.disabled = false; polling = false; return;
+            result.appendChild(el("div", "fl-result", String(job.error || "The MoE build failed.")));
+            polling = false; activeJobId = null;
+            startButton.disabled = false; startButton.textContent = "Start MoE build";
+            return;
           }
           window.setTimeout(tick, 1800);
         } catch (error) {
-          result.appendChild(el("div","fl-result","Could not refresh build status: " + error.message));
-          polling = false;
+          result.appendChild(el("div", "fl-result", "Could not refresh build status: " + error.message));
+          polling = false; startButton.disabled = false; startButton.textContent = "Start MoE build";
         }
       }
       tick();
     }
-    async function build() {
-      if (!inspected || !inspected.supported) return;
-      var count = Number(experts.value), active = Number(topK.value);
-      if (active >= count) {
-        toast("Experts active per token must be lower than the total expert count.", "warning");
-        return;
-      }
-      buildButton.disabled = true; buildButton.textContent = "Starting…";
+    async function start() {
+      var total = Number(experts.value), active = Number(topK.value);
+      if (active >= total) { toast("Experts active per token must be lower than the total expert count.", "warning"); return; }
+      if (sourceType.value === "base_model" && !model.value.trim()) { toast("Enter a model ID or local checkpoint folder.", "warning"); return; }
+      if (sourceType.value === "training_run" && !trainingRun.value) { toast("Choose a successful local training run.", "warning"); return; }
+      startButton.disabled = true; startButton.textContent = "Starting…";
+      result.replaceChildren(el("div", "fl-empty", "Queueing architecture check and source preparation…"));
       try {
-        var data = await jsonPost("/api/lab/moe-builder/build","POST",{
-          model: model.value.trim(), output_name: output.value.trim(),
-          num_experts: count, experts_per_token: active, strategy: strategy.value
-        });
+        var request = {
+          source_type: sourceType.value,
+          model: sourceType.value === "base_model" ? model.value.trim() : null,
+          training_run_id: sourceType.value === "training_run" ? trainingRun.value : null,
+          output_name: output.value.trim(),
+          num_experts: total, experts_per_token: active, strategy: strategy.value
+        };
+        var data = await jsonPost("/api/lab/moe-builder/build", "POST", request);
         var job = data.job || {};
-        result.replaceChildren(el("div","fl-result","Conversion job queued. The local builder writes only to Forge's models folder."));
-        polling = false; poll(job.id);
+        activeJobId = job.id; polling = false;
+        startButton.textContent = "Building…";
+        poll(job.id);
       } catch (error) {
-        result.replaceChildren(el("div","fl-result",error.message));
-        buildButton.disabled = false;
-      } finally {
-        buildButton.textContent = "Build MoE checkpoint";
+        result.replaceChildren(el("div", "fl-result", error.message));
+        startButton.disabled = false; startButton.textContent = "Start MoE build";
       }
     }
-    model.addEventListener("input", function () { inspected = null; buildButton.disabled = true; });
-    experts.addEventListener("change", function () {
-      if (Number(topK.value) >= Number(experts.value)) topK.value = "2";
-    });
+    syncSourceFields();
+    loadSources();
   }
-
   async function loadLeaderboard() {
     var target = $("#flLeaderboard"); if (!target) return;
     try {
