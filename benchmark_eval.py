@@ -38,6 +38,18 @@ DEFAULT_MAX_NEW_TOKENS = {"choice": 256, "number": 768, "text": 512}
 SCORER_NAME = "bench_scoring v" + PROMPT_VERSION
 
 BENCHMARKS = {
+    "gdpval": {
+        "name": "OpenAI GDPval",
+        "dataset": "openai/gdpval",
+        "split": "public",
+        "metric": "Expert/human work-product comparison",
+        "runner": "gdpval",
+        "category": "work_products",
+        "max_samples": 220,
+        "public_subset": True,
+        "public_task_count": 220,
+        "full_research_task_count": 1320,
+    },
     "swebench_lite": {
         "name": "SWE-bench Lite", "dataset": "princeton-nlp/SWE-bench_Lite",
         "split": "test", "metric": "Resolved issues (%)", "runner": "swebench", "category": "coding",
@@ -1311,6 +1323,8 @@ def run_suite(request: dict, folder: Path, generate=None) -> dict:
         raise ValueError("The suite contains an unsupported benchmark.")
     if any(key.startswith("swebench_") for key in selected):
         raise ValueError("SWE-bench is not supported by Forge's native benchmark runner.")
+    if "gdpval" in selected:
+        raise ValueError("GDPval work-product evaluation requires a dedicated GDPval run.")
 
     started = time.monotonic()
     results = []
@@ -1381,6 +1395,11 @@ def main() -> int:
     if benchmark.startswith("swebench_"):
         output_path = Path(request["output"])
         result = run_swebench_benchmark(request, output_path.parent, build_generator(request))
+    elif benchmark == "gdpval":
+        from gdpval_eval import run_gdpval_tasks
+        output_path = Path(request["output"])
+        cache_dir = Path(request.get("gdpval_cache_dir") or (output_path.parent / "gdpval_cache"))
+        result = run_gdpval_tasks(request, output_path.parent, build_generator(request), cache_dir)
     elif benchmark == "humaneval":
         output_path = Path(request["output"])
         result = run_humaneval_benchmark(request, output_path.parent, build_generator(request))

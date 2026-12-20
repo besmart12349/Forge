@@ -64,6 +64,17 @@ Designed around local-first workflows and Apple silicon, Forge also connects to 
 - **Benchmarking:** Evaluate general knowledge, reasoning, math, vision, and coding tasks.
 - **Experiment analysis:** Review per-item predictions, compare benchmark runs, and inspect statistical results where supported.
 
+### OpenAI GDPval
+
+Forge can discover and run the public GDPval work-task subset from `openai/gdpval`. It preserves task IDs, prompts, rubrics, sector/occupation metadata, and reference-file relationships, and saves generated deliverables in each evaluation folder.
+
+- The public gold subset contains **220 tasks across 44 occupations and 9 sectors**.
+- The full research set contains **1,320 tasks**. Forge never presents the public subset as the full benchmark.
+- The downloaded Hugging Face snapshot is pinned to a resolved commit SHA and cached under Forge's data directory.
+- The default safety filter excludes sexual and intoxicant-related tasks. A safety-filtered run reports exact included/excluded counts and is not directly comparable with public gold or full-research scores.
+- GDPval is work-product-oriented. Forge does not invent an official automated score or API: results are exported for expert/human review and explicitly marked `human_review_required`.
+- Missing assets and model or runtime failures remain visible in JSON/CSV exports instead of being silently omitted.
+
 ### Export and compression
 
 - Fuse supported adapters into standard MLX model folders.

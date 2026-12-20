@@ -210,6 +210,13 @@ class ExpandedScoringTests(unittest.TestCase):
         self.assertFalse(passed)
         self.assertIn("not allowed", detail)
 
+    def test_gdpval_benchmark_is_registered(self):
+        self.assertIn("gdpval", self.runner.SUPPORTED_BENCHMARKS)
+        spec = self.runner.BENCHMARKS["gdpval"]
+        self.assertEqual(spec["runner"], "gdpval")
+        self.assertEqual(spec["public_task_count"], 220)
+        self.assertEqual(spec["full_research_task_count"], 1320)
+
     def test_new_coding_benchmarks_are_registered(self):
         self.assertIn("swebench_full", self.runner.SUPPORTED_BENCHMARKS)
         self.assertIn("bigcodebench", self.runner.SUPPORTED_BENCHMARKS)
