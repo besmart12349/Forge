@@ -2164,6 +2164,10 @@ def _snapshot_download_model(repo_id: str, progress_cb) -> str:
         total_bytes = None
     downloaded = [0]
     state_lock = threading.Lock()
+    # Hugging Face may recreate a tqdm bar when a file is retried or resumed.
+    # Count the high-water mark for each file, not every transfer attempt;
+    # otherwise retries can make aggregate bytes exceed the repository total.
+    file_progress: dict[tuple[str, int | None], int] = {}
 
     class _ProgressTqdm(_tqdm):
         def __init__(self, *args, **kwargs):
@@ -2172,16 +2176,24 @@ def _snapshot_download_model(repo_id: str, progress_cb) -> str:
             kwargs["disable"] = False
             kwargs.setdefault("file", io.StringIO())
             super().__init__(*args, **kwargs)
-            self._seen = 0
+            self._progress_key = (
+                str(getattr(self, "desc", "") or ""),
+                int(self.total) if self.total is not None else None,
+            )
 
         def update(self, n=1):
             super().update(n)
-            delta = self.n - self._seen
-            self._seen = self.n
-            if delta > 0:
-                with state_lock:
-                    downloaded[0] += delta
-                progress_cb(downloaded[0], total_bytes, getattr(self, "desc", "") or "")
+            current = max(0, int(self.n))
+            with state_lock:
+                previous = file_progress.get(self._progress_key, 0)
+                if current > previous:
+                    file_progress[self._progress_key] = current
+                    downloaded[0] += current - previous
+                    # The repo listing is authoritative for the denominator.
+                    if total_bytes:
+                        downloaded[0] = min(downloaded[0], total_bytes)
+                current_total = downloaded[0]
+            progress_cb(current_total, total_bytes, getattr(self, "desc", "") or "")
 
     snapshot_path = Path(snapshot_download(repo_id, tqdm_class=_ProgressTqdm))
     if not _local_model_dir_is_complete(snapshot_path):
