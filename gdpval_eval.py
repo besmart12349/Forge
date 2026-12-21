@@ -107,8 +107,171 @@ def resolve_revision(cache_dir: Path, offline: bool = False) -> str:
     return resolved
 
 
+def _resolve_snapshot_attachment(snapshot: Path, name: str) -> tuple[Path | None, str]:
+    """Resolve a dataset attachment without allowing paths outside the snapshot."""
+    from urllib.parse import unquote, urlparse
+
+    raw = str(name or "").strip()
+    if "://" in raw:
+        raw = urlparse(raw).path
+    raw = unquote(raw).replace("\\", "/")
+    while raw.startswith("./"):
+        raw = raw[2:]
+    if not raw or raw.startswith("/") or any(part == ".." for part in raw.split("/")):
+        return None, "unsafe_path"
+
+    root = snapshot.expanduser().resolve()
+    relative = Path(*[part for part in raw.split("/") if part not in {"", "."}])
+    direct = root / relative
+
+    def inside_root(candidate: Path) -> bool:
+        try:
+            candidate.resolve().relative_to(root)
+            return candidate.is_file()
+        except (OSError, ValueError):
+            return False
+
+    if inside_root(direct):
+        return direct.resolve(), "present"
+
+    wanted = relative.as_posix()
+    basename = relative.name
+    matches: list[Path] = []
+    try:
+        for candidate in root.rglob("*"):
+            if not candidate.is_file():
+                continue
+            try:
+                rel = candidate.relative_to(root).as_posix()
+            except ValueError:
+                continue
+            if rel == wanted or rel.endswith("/" + wanted):
+                if inside_root(candidate):
+                    matches.append(candidate.resolve())
+        if not matches:
+            for candidate in root.rglob(basename):
+                if inside_root(candidate):
+                    matches.append(candidate.resolve())
+    except OSError:
+        return None, "unavailable"
+    unique = sorted(set(matches))
+    if len(unique) == 1:
+        return unique[0], "present"
+    if len(unique) > 1:
+        return None, "ambiguous"
+    return None, "missing"
+
+
+MAX_REFERENCE_FILE_BYTES = 8 * 1024 * 1024
+MAX_REFERENCE_ARCHIVE_BYTES = 32 * 1024 * 1024
+MAX_REFERENCE_FILE_CHARS = 12000
+MAX_REFERENCE_TOTAL_CHARS = 48000
+
+
+def _xml_text(payload: bytes) -> str:
+    import xml.etree.ElementTree as ET
+    root = ET.fromstring(payload)
+    return "\n".join(value.strip() for value in root.itertext() if value and value.strip())
+
+
+def _extract_xlsx_text(path: Path) -> str:
+    import xml.etree.ElementTree as ET
+    import zipfile
+
+    with zipfile.ZipFile(path) as archive:
+        infos = archive.infolist()
+        if sum(item.file_size for item in infos) > MAX_REFERENCE_ARCHIVE_BYTES:
+            raise ValueError("XLSX reference expands beyond the safe extraction limit.")
+        names = set(archive.namelist())
+        shared: list[str] = []
+        if "xl/sharedStrings.xml" in names:
+            root = ET.fromstring(archive.read("xl/sharedStrings.xml"))
+            shared = ["".join(node.itertext()) for node in root if node.tag.endswith("}si")]
+        sheets = sorted(
+            name for name in names
+            if re.fullmatch(r"xl/worksheets/sheet\d+\.xml", name)
+        )
+        output: list[str] = []
+        for sheet in sheets[:30]:
+            root = ET.fromstring(archive.read(sheet))
+            for row in root.iter():
+                if not row.tag.endswith("}row"):
+                    continue
+                values: list[str] = []
+                for cell in row:
+                    if not cell.tag.endswith("}c"):
+                        continue
+                    kind = cell.attrib.get("t", "")
+                    value_node = next((node for node in cell if node.tag.endswith("}v")), None)
+                    if kind == "inlineStr":
+                        value = "".join(node.itertext() for node in cell if node.tag.endswith("}is"))
+                    elif value_node is not None:
+                        value = value_node.text or ""
+                        if kind == "s":
+                            try:
+                                value = shared[int(value)]
+                            except (ValueError, IndexError):
+                                value = ""
+                    else:
+                        value = ""
+                    values.append(value)
+                if any(values):
+                    output.append(" | ".join(values))
+        return "\n".join(output)
+
+
+def _extract_reference_text(path: Path) -> tuple[str | None, str | None]:
+    """Extract bounded text from supported GDPval reference assets.
+
+    Binary formats that need a vision or specialized runtime are reported as
+    unsupported instead of being represented to the model as if it had read them.
+    """
+    suffix = path.suffix.lower()
+    try:
+        if path.stat().st_size > MAX_REFERENCE_FILE_BYTES:
+            return None, "file_too_large"
+        if suffix in {".txt", ".md", ".csv", ".tsv", ".json", ".jsonl", ".yaml", ".yml",
+                      ".xml", ".html", ".htm", ".rtf", ".log"}:
+            value = path.read_text(encoding="utf-8-sig", errors="replace")
+            if suffix in {".html", ".htm"}:
+                import html
+                value = html.unescape(re.sub(r"<[^>]+>", " ", value))
+            elif suffix == ".rtf":
+                value = re.sub(r"\\'[0-9a-fA-F]{2}|\\[a-zA-Z]+-?\d* ?|[{}]", " ", value)
+        elif suffix == ".pdf":
+            from pypdf import PdfReader
+            reader = PdfReader(str(path))
+            value = "\n".join((page.extract_text() or "") for page in reader.pages[:30])
+        elif suffix in {".docx", ".pptx"}:
+            import zipfile
+            member = "word/document.xml" if suffix == ".docx" else None
+            with zipfile.ZipFile(path) as archive:
+                infos = archive.infolist()
+                if sum(item.file_size for item in infos) > MAX_REFERENCE_ARCHIVE_BYTES:
+                    return None, "file_too_large"
+                if member:
+                    value = _xml_text(archive.read(member))
+                else:
+                    slides = sorted(
+                        name for name in archive.namelist()
+                        if re.fullmatch(r"ppt/slides/slide\d+\.xml", name)
+                    )
+                    value = "\n".join(_xml_text(archive.read(name)) for name in slides[:30])
+        elif suffix == ".xlsx":
+            value = _extract_xlsx_text(path)
+        else:
+            return None, "unsupported_format"
+    except Exception as exc:
+        return None, "read_error: " + str(exc)[:240]
+
+    value = value.strip()
+    if not value:
+        return None, "no_extractable_text"
+    return value[:MAX_REFERENCE_FILE_CHARS], None
+
+
 def load_gdpval_tasks(cache_dir: Path, offline: bool = False) -> dict[str, Any]:
-    """Load and normalize tasks; snapshots include reference/attachment files."""
+    """Load and normalize tasks, resolve their reference assets, and pin the snapshot."""
     cache_dir.mkdir(parents=True, exist_ok=True)
     revision = resolve_revision(cache_dir, offline=offline)
     try:
@@ -137,13 +300,18 @@ def load_gdpval_tasks(cache_dir: Path, offline: bool = False) -> dict[str, Any]:
     missing_assets = []
     for task in tasks:
         task["attachment_status"] = {}
+        task["attachment_paths"] = {}
         for name in task["attachments"]:
             if not name:
                 continue
-            matches = [f for f in files if f == name or f.endswith("/" + name)]
-            task["attachment_status"][name] = "present" if matches else "missing"
-            if not matches:
-                missing_assets.append({"task_id": task["task_id"], "attachment": name})
+            path, status = _resolve_snapshot_attachment(snapshot, name)
+            task["attachment_status"][name] = status
+            if path is not None:
+                task["attachment_paths"][name] = str(path)
+            else:
+                missing_assets.append({
+                    "task_id": task["task_id"], "attachment": name, "status": status,
+                })
     return {
         "tasks": tasks,
         "revision": revision,
@@ -152,6 +320,39 @@ def load_gdpval_tasks(cache_dir: Path, offline: bool = False) -> dict[str, Any]:
         "missing_assets": missing_assets,
         "public_subset_declared": len(tasks) == GDPVAL_PUBLIC_TASK_COUNT,
     }
+
+
+def _reference_context(task: dict[str, Any], snapshot: Path) -> tuple[str, list[str], list[dict[str, str]]]:
+    """Return extracted attachment text and explicit file errors for one task."""
+    sections: list[str] = []
+    included: list[str] = []
+    unavailable: list[dict[str, str]] = []
+    paths = task.get("attachment_paths") or {}
+    statuses = task.get("attachment_status") or {}
+    remaining = MAX_REFERENCE_TOTAL_CHARS
+
+    for name in task.get("attachments") or []:
+        if remaining <= 0:
+            unavailable.append({"attachment": name, "reason": "task_reference_text_limit"})
+            continue
+        path_value = paths.get(name)
+        path = Path(path_value) if path_value else None
+        status = statuses.get(name)
+        if path is None and status not in {"missing", "ambiguous", "unsafe_path", "unavailable"}:
+            path, status = _resolve_snapshot_attachment(snapshot, name)
+        if status != "present" or path is None or not path.is_file():
+            unavailable.append({"attachment": name, "reason": status or "missing"})
+            continue
+        value, error = _extract_reference_text(path)
+        if error:
+            unavailable.append({"attachment": name, "reason": error})
+            continue
+        clipped = (value or "")[:min(MAX_REFERENCE_FILE_CHARS, remaining)]
+        sections.append("### " + str(name) + "\n" + clipped)
+        included.append(str(name))
+        remaining -= len(clipped)
+
+    return "\n\n".join(sections), included, unavailable
 
 
 def _deliverable_name(task_id_value: str, row: dict[str, Any]) -> str:
@@ -187,11 +388,27 @@ def run_gdpval_tasks(request: dict[str, Any], folder: Path,
     results = []
 
     for task in tasks:
-        missing = [name for name, status in task["attachment_status"].items() if status == "missing"]
-        if missing:
+        unavailable_assets = [
+            {"attachment": name, "reason": status}
+            for name, status in (task.get("attachment_status") or {}).items()
+            if status != "present"
+        ]
+        if unavailable_assets:
+            missing_only = all(item["reason"] == "missing" for item in unavailable_assets)
             results.append({
                 "task_id": task["task_id"], "sector": task["sector"], "occupation": task["occupation"],
-                "status": "missing_assets", "missing_assets": missing,
+                "status": "missing_assets" if missing_only else "reference_assets_unavailable",
+                "missing_assets": unavailable_assets,
+                "grading_status": "unavailable",
+            })
+            continue
+        reference_text, reference_files_used, unsupported_references = _reference_context(
+            task, Path(loaded["snapshot"])
+        )
+        if unsupported_references:
+            results.append({
+                "task_id": task["task_id"], "sector": task["sector"], "occupation": task["occupation"],
+                "status": "unsupported_reference_files", "reference_file_errors": unsupported_references,
                 "grading_status": "unavailable",
             })
             continue
@@ -208,8 +425,8 @@ def run_gdpval_tasks(request: dict[str, Any], folder: Path,
             "GDPval work task. Preserve the task's real-world deliverable requirements.\n\n"
             "Prompt:\n" + (task["prompt"] or "[missing prompt]") + "\n\n"
             "Rubric:\n" + (task["rubric"] or "[rubric not provided]") + "\n\n"
-            "Available reference files:\n" + (
-                "\n".join("- " + name for name in task["attachments"]) or "[none]"
+            "Reference file contents (extracted from the dataset snapshot):\n" + (
+                reference_text or "[none]"
             )
         )
         try:
@@ -220,7 +437,8 @@ def run_gdpval_tasks(request: dict[str, Any], folder: Path,
             results.append({
                 "task_id": task["task_id"], "sector": task["sector"], "occupation": task["occupation"],
                 "status": "completed", "artifact": str(artifact),
-                "artifact_name": name, "grading_status": "human_review_required",
+                "artifact_name": name, "reference_files_used": reference_files_used,
+                "grading_status": "human_review_required",
             })
         except Exception as exc:
             results.append({
@@ -230,8 +448,8 @@ def run_gdpval_tasks(request: dict[str, Any], folder: Path,
             })
 
     completed = sum(item["status"] == "completed" for item in results)
-    skipped = sum(item["status"] == "missing_assets" for item in results)
-    unsupported = sum(item["status"] == "unsupported_task_type" for item in results)
+    skipped = sum(item["status"] in {"missing_assets", "reference_assets_unavailable"} for item in results)
+    unsupported = sum(item["status"] in {"unsupported_task_type", "unsupported_reference_files"} for item in results)
     errors = sum(item["status"] == "error" for item in results)
     return {
         "benchmark": "gdpval",
