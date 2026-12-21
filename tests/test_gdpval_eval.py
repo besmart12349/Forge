@@ -173,3 +173,27 @@ class GDPvalTests(unittest.TestCase):
             self.assertEqual(text, "")
             self.assertEqual(included, [])
             self.assertEqual(unavailable[0]["reason"], "unsupported_format")
+
+
+    def test_extracts_spreadsheet_reference_values(self):
+        import zipfile
+
+        with tempfile.TemporaryDirectory() as temp:
+            path = Path(temp) / "finance.xlsx"
+            with zipfile.ZipFile(path, "w") as archive:
+                archive.writestr(
+                    "xl/sharedStrings.xml",
+                    '<sst xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">'
+                    '<si><t>Department</t></si><si><t>Revenue</t></si><si><t>Finance</t></si></sst>',
+                )
+                archive.writestr(
+                    "xl/worksheets/sheet1.xml",
+                    '<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">'
+                    '<sheetData><row r="1"><c r="A1" t="s"><v>0</v></c><c r="B1" t="s"><v>1</v></c></row>'
+                    '<row r="2"><c r="A2" t="s"><v>2</v></c><c r="B2"><v>42000</v></c></row>'
+                    '</sheetData></worksheet>',
+                )
+            value, error = self.mod._extract_reference_text(path)
+            self.assertIsNone(error)
+            self.assertIn("Finance", value)
+            self.assertIn("42000", value)
