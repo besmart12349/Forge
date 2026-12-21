@@ -100,3 +100,76 @@ class GDPvalTests(unittest.TestCase):
             self.assertEqual(result["completed"], 0)
             self.assertEqual(result["results"][0]["status"], "missing_assets")
             self.assertEqual(result["grading_status"], "human_review_required")
+
+
+    def test_resolves_reference_assets_safely_and_rejects_parent_paths(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            nested = root / "references"
+            nested.mkdir()
+            asset = nested / "brief.txt"
+            asset.write_text("Revenue increased by 12 percent.", encoding="utf-8")
+            path, status = self.mod._resolve_snapshot_attachment(root, "references/brief.txt")
+            self.assertEqual(status, "present")
+            self.assertEqual(path, asset.resolve())
+            path, status = self.mod._resolve_snapshot_attachment(root, "../outside.txt")
+            self.assertIsNone(path)
+            self.assertEqual(status, "unsafe_path")
+
+    def test_reference_text_is_extracted_for_the_model_prompt(self):
+        mod = self.mod
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            snapshot = root / "snapshot"
+            snapshot.mkdir()
+            asset = snapshot / "brief.txt"
+            asset.write_text("Confidential input: quarterly revenue was 12 percent higher.", encoding="utf-8")
+            path, status = mod._resolve_snapshot_attachment(snapshot, "brief.txt")
+            self.assertEqual(status, "present")
+            loaded = {
+                "tasks": [{
+                    "task_id": "reference-1", "prompt": "Summarize the business result.",
+                    "rubric": "Use accurate figures.", "sector": "Finance",
+                    "occupation": "Analyst", "attachments": ["brief.txt"],
+                    "attachment_status": {"brief.txt": "present"},
+                    "attachment_paths": {"brief.txt": str(path)},
+                    "raw": {}, "safety_filtered": False,
+                }],
+                "revision": "b" * 40, "snapshot": str(snapshot),
+                "missing_assets": [], "public_subset_declared": False,
+            }
+            original = mod.load_gdpval_tasks
+            mod.load_gdpval_tasks = lambda *_args, **_kwargs: loaded
+            prompts = []
+            try:
+                result = mod.run_gdpval_tasks(
+                    {"model": "test", "runtime": "stub", "exclude_mature": True},
+                    root / "run",
+                    lambda messages, _tokens: prompts.append(messages[0]["content"]) or "A short report.",
+                    root / "cache",
+                )
+            finally:
+                mod.load_gdpval_tasks = original
+
+            self.assertEqual(result["completed"], 1)
+            self.assertIn("quarterly revenue was 12 percent higher", prompts[0])
+            self.assertIn("brief.txt", result["results"][0]["reference_files_used"])
+            self.assertEqual(result["results"][0]["grading_status"], "human_review_required")
+
+    def test_binary_reference_without_text_extractor_is_reported_not_ignored(self):
+        mod = self.mod
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            snapshot = root / "snapshot"
+            snapshot.mkdir()
+            asset = snapshot / "diagram.png"
+            asset.write_bytes(b"not-a-real-image")
+            task = {
+                "attachments": ["diagram.png"],
+                "attachment_status": {"diagram.png": "present"},
+                "attachment_paths": {"diagram.png": str(asset)},
+            }
+            text, included, unavailable = mod._reference_context(task, snapshot)
+            self.assertEqual(text, "")
+            self.assertEqual(included, [])
+            self.assertEqual(unavailable[0]["reason"], "unsupported_format")
