@@ -29,6 +29,9 @@ class DownloadProgressTests(unittest.TestCase):
         def fake_snapshot_download(repo_id, tqdm_class):
             first = tqdm_class(total=100, desc="model.safetensors")
             first.update(80)
+            # Simulate a retry/resume bar for the same file. Its progress
+            # reaches the file's full size, so aggregate progress must be 100,
+            # not 180.
             retry = tqdm_class(total=100, desc="model.safetensors")
             retry.update(100)
             return "/tmp/fake-model"

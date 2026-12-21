@@ -812,7 +812,7 @@ const EXPORT_META_FIELDS={name:"editModelName",description:"editModelDescription
 function fillExportMetadataEditor(j){const enabled=j?.kind==="export"&&j.status==="completed";$("saveExportMetadata").disabled=!enabled;if(!enabled){$("metadataEditStatus").textContent=j?.kind==="export"?"Waiting for completion":"Select export";$("metadataEditNote").textContent="Select a completed export job to edit its metadata. Saving does not rerun conversion or change model weights.";return}if($("exportMetadataEditor").dataset.loadedJob===j.id)return;$("exportMetadataEditor").dataset.loadedJob=j.id;const meta=j.model_metadata||{};for(const [key,id] of Object.entries(EXPORT_META_FIELDS))$(id).value=meta[key]||"";$("metadataEditStatus").textContent=j.format==="huggingface"?"Hugging Face":"Local export";$("metadataEditNote").textContent="Editing "+(j.model_name||meta.name||j.output||j.id)+". Changes update the exported metadata files; model weights remain unchanged."}
 async function saveExportMetadata(){if(!activeJob)return;const button=$("saveExportMetadata");button.disabled=true;try{const payload={};for(const [key,id] of Object.entries(EXPORT_META_FIELDS)){const apiKey=key==="notes"?"model_card_notes":"model_"+(key==="pipeline_tag"?"pipeline_tag":key==="system_prompt"?"system_prompt":key==="name"?"name":key);payload[apiKey]=$(id).value.trim();}await api("/api/exports/"+encodeURIComponent(activeJob)+"/metadata",{method:"PUT",headers:{"Content-Type":"application/json"},body:JSON.stringify(payload)});$("metadataEditStatus").textContent="Saved";$("metadataEditNote").textContent="Metadata files updated successfully. The model weights were not changed.";toast("Export metadata saved");await loadJobs()}catch(e){$("metadataEditStatus").textContent="Save failed";$("metadataEditNote").textContent=e.message;toast(e.message)}finally{button.disabled=false}}
 $("saveExportMetadata").onclick=saveExportMetadata;
-function renderJob(j){$("jobStatus").textContent=j.status;$("jobStatus").className="tag "+(j.status==="completed"?"green":j.status==="failed"||j.status==="canceled"?"red":"");$("jobLed").className="led "+(j.status==="running"?"good":j.status==="failed"||j.status==="canceled"?"bad":"");const reasoningSummary=j.kind==="training"&&j.training_mode!=="cpt"&&j.reasoning_emphasis?" · reasoning "+j.reasoning_emphasis+(j.reasoning_train_percent!=null?" · "+Number(j.reasoning_train_percent).toFixed(1)+"% examples":"")+(j.reasoning_added_rows?" · +"+j.reasoning_added_rows+" rows":""):"";$("activeRunMeta").textContent=(j.model||j.format||j.kind)+" · "+j.id+reasoningSummary;$("progressFill").style.width=(j.progress||0)+"%";$("progressLabel").textContent=(j.progress||0)+"%";$("stepLabel").textContent=(j.step||0)+" / "+(j.iterations||"—")+" steps"+(j.loss?" · loss "+j.loss:"")+(j.tokens_per_second?" · "+j.tokens_per_second+" tok/s":"");const pcText=paramCountText(j);const pcEl=$("paramCountLine");if(pcEl){pcEl.textContent=pcText;pcEl.classList.toggle("hidden",!pcText)}$("trainLogs").innerHTML=j.logs?.length?j.logs.map(l=>'<div class="log-row"><time>'+esc(l.time)+'</time><span>'+esc(l.text)+'</span></div>').join(""):'<div class="log-empty">Waiting for process output…</div>';$("trainLogs").scrollTop=$("trainLogs").scrollHeight;const active=["queued","running","paused","canceling"].includes(j.status);$("jobControls").classList.toggle("hidden",!active);$("pauseJob").classList.toggle("hidden",j.status!=="running");$("resumeJob").classList.toggle("hidden",j.status!=="paused");$("cancelJob").disabled=j.status==="canceling";if(j.kind==="export"){fillExportMetadataEditor(j);$("exportStatus").textContent=j.status;$("exportStatus").className="tag "+(j.status==="completed"?"green":j.status==="failed"?"red":"");$("exportLogs").innerHTML=j.logs?.length?j.logs.map(l=>'<div class="log-row"><time>'+esc(l.time)+'</time><span>'+esc(l.text)+'</span></div>').join(""):'<div class="log-empty">Waiting for export output…</div>'}if(j.status==="failed")$("trainError").textContent=j.error||"Training failed.";updateWorkflowSteps()}
+function renderJob(j){$("jobStatus").textContent=j.status;$("jobStatus").className="tag "+(j.status==="completed"?"green":j.status==="failed"||j.status==="canceled"?"red":"");$("jobLed").className="led "+(j.status==="running"?"good":j.status==="failed"||j.status==="canceled"?"bad":"");const reasoningSummary=j.kind==="training"&&j.training_mode!=="cpt"&&j.reasoning_emphasis?" · reasoning "+j.reasoning_emphasis+(j.reasoning_train_percent!=null?" · "+Number(j.reasoning_train_percent).toFixed(1)+"% examples":"")+(j.reasoning_added_rows?" · +"+j.reasoning_added_rows+" rows":""):"";$("activeRunMeta").textContent=(j.model||j.format||j.kind)+" · "+j.id+reasoningSummary;$("progressFill").style.width=(j.progress||0)+"%";$("progressLabel").textContent=(j.progress||0)+"%"+(j.kind==="export"&&j.current_stage?" · "+j.current_stage:"");$("stepLabel").textContent=(j.step||0)+" / "+(j.iterations||"—")+" steps"+(j.loss?" · loss "+j.loss:"")+(j.tokens_per_second?" · "+j.tokens_per_second+" tok/s":"");const pcText=paramCountText(j);const pcEl=$("paramCountLine");if(pcEl){pcEl.textContent=pcText;pcEl.classList.toggle("hidden",!pcText)}$("trainLogs").innerHTML=j.logs?.length?j.logs.map(l=>'<div class="log-row"><time>'+esc(l.time)+'</time><span>'+esc(l.text)+'</span></div>').join(""):'<div class="log-empty">Waiting for process output…</div>';$("trainLogs").scrollTop=$("trainLogs").scrollHeight;const active=["queued","running","paused","canceling"].includes(j.status);$("jobControls").classList.toggle("hidden",!active);$("pauseJob").classList.toggle("hidden",j.status!=="running");$("resumeJob").classList.toggle("hidden",j.status!=="paused");$("cancelJob").disabled=j.status==="canceling";if(j.kind==="export"){fillExportMetadataEditor(j);$("exportStatus").textContent=j.status;$("exportStatus").className="tag "+(j.status==="completed"?"green":j.status==="failed"?"red":"");$("exportStage").textContent=j.current_stage||((j.status==="completed")?"Export complete":(j.status==="failed")?(j.error||"Export failed"):"Preparing export…");$("exportLogs").innerHTML=j.logs?.length?j.logs.map(l=>'<div class="log-row"><time>'+esc(l.time)+'</time><span>'+esc(l.text)+'</span></div>').join(""):'<div class="log-empty">Waiting for export output…</div>'}if(j.status==="failed")$("trainError").textContent=j.error||"Training failed.";updateWorkflowSteps()}
 let metricsBusy=false;
 function drawMetricChart(history){const points=(history||[]).slice(-45);const pathFor=key=>points.map((p,i)=>{if(p[key]==null)return null;const x=38+(i/Math.max(1,points.length-1))*377,y=15+(100-Math.max(0,Math.min(100,p[key])))*1.2;return (i?"L":"M")+x.toFixed(1)+" "+y.toFixed(1)}).filter(Boolean).join(" ");$("hostCpuPath").setAttribute("d",pathFor("host_cpu_percent"));$("processCpuPath").setAttribute("d",pathFor("process_cpu_percent"))}
 async function loadMetrics(){if(metricsBusy)return;metricsBusy=true;try{const m=await api("/api/metrics"+(activeJob?"?job_id="+encodeURIComponent(activeJob):""));const mb=n=>n==null?"—":(n/1024/1024).toFixed(0)+" MB";$("hostCpuStat").textContent=m.host_cpu_percent.toFixed(0)+"%";$("hostRamStat").textContent=mb(m.host_memory_used)+" / "+(m.host_memory_total/1024/1024/1024).toFixed(1)+" GB · "+m.host_memory_percent.toFixed(0)+"%";$("hostRamGauge").style.width=m.host_memory_percent+"%";$("cpuStat").textContent=m.process_cpu_percent==null?"—":m.process_cpu_percent.toFixed(0)+"%";$("ramStat").textContent=mb(m.process_memory);$("gpuStat").textContent=m.accelerator+(m.gpu&&m.gpu.includes("utilization")?" · "+m.gpu:"");$("gpuMemoryStat").textContent=m.gpu_memory||"—";drawMetricChart(m.history);$("metricUpdated").textContent="Updated "+new Date().toLocaleTimeString([], {hour:"2-digit",minute:"2-digit",second:"2-digit"})}catch(e){$("metricUpdated").textContent="Metrics unavailable · "+e.message}finally{metricsBusy=false}}
@@ -821,6 +821,25 @@ $("pauseJob").onclick=()=>controlJob("pause");$("resumeJob").onclick=()=>control
 $("chatModel").oninput=()=>{$("chatTitle").textContent=$("chatModel").value};$("maxTokens").oninput=e=>$("tokenLabel").textContent=e.target.value;$("temperature").oninput=e=>$("temperatureLabel").textContent=Number(e.target.value).toFixed(1);$("topP").oninput=e=>$("topPLabel").textContent=Number(e.target.value).toFixed(2);$("repetitionPenalty").oninput=e=>$("repeatLabel").textContent=Number(e.target.value).toFixed(2);
 function splitThinking(text){const m=text.match(/<(?:think|thinking)>([\s\S]*?)<\/(?:think|thinking)>/);if(m){return{thinking:m[1].trim(),answer:(text.slice(0,m.index)+text.slice(m.index+m[0].length)).trim()}}const open=text.match(/<(?:think|thinking)>/);if(open){const before=text.slice(0,open.index).trim();return{thinking:text.slice(open.index+open[0].length).trim(),answer:before}}return{thinking:"",answer:text}}
 function renderChatAnswer(bubble,raw){const show=$("showThinking").checked;const parts=splitThinking(raw);bubble.innerHTML="";if(show&&parts.thinking){const details=document.createElement("details");details.className="thinking";details.open=!parts.answer;const summary=document.createElement("summary");summary.textContent=parts.answer?"Thinking (click to expand)":"Thinking…";details.append(summary);const body=document.createElement("div");body.className="thinking-body";body.textContent=parts.thinking;details.append(body);bubble.append(details)}const answer=document.createElement("div");answer.className="answer-body";answer.textContent=parts.answer||(show&&parts.thinking?"":"");bubble.append(answer)}
+const CHAT_HISTORY_KEY="forge.runChat.history.v1";
+const CHAT_CONVERSATION_KEY="forge.runChat.conversationId.v1";
+let chatHistory=[];
+let chatConversationId=sessionStorage.getItem(CHAT_CONVERSATION_KEY);
+if(!chatConversationId){chatConversationId=(crypto.randomUUID?crypto.randomUUID():("forge-"+Date.now()+"-"+Math.random().toString(16).slice(2)));sessionStorage.setItem(CHAT_CONVERSATION_KEY,chatConversationId)}
+try{const saved=JSON.parse(sessionStorage.getItem(CHAT_HISTORY_KEY)||"[]");if(Array.isArray(saved))chatHistory=saved.filter(item=>item&&["user","assistant"].includes(item.role)&&typeof item.content==="string").slice(-40)}catch{chatHistory=[]}
+function persistChatHistory(){chatHistory=chatHistory.slice(-40);sessionStorage.setItem(CHAT_HISTORY_KEY,JSON.stringify(chatHistory))}
+function restoreChatHistory(){
+ for(const item of chatHistory){
+  const row=document.createElement("div");row.className="message "+(item.role==="user"?"user":"");
+  if(item.role==="assistant"){const mark=document.createElement("img");mark.className="assistant-mark";mark.src="/assets/foundation-mark.png";mark.alt="";row.append(mark)}
+  const bubble=document.createElement("div");bubble.className="bubble";
+  if(item.role==="assistant")renderChatAnswer(bubble,item.content);else bubble.textContent=item.content;
+  row.append(bubble);$("messages").append(row);
+ }
+ if(chatHistory.length){$("welcome").classList.add("hidden");$("chatBody").scrollTop=$("chatBody").scrollHeight}
+}
+restoreChatHistory();
+
 let chatImageData=null,chatImageLoad=null;$("chatImage").onchange=()=>{const f=$("chatImage").files[0];if(!f)return;if(f.size>10*1024*1024){$("chatError").textContent="Image must be under 10 MB.";$("chatImage").value="";return}const reader=new FileReader();chatImageLoad=new Promise((resolve,reject)=>{reader.onload=()=>{chatImageData=reader.result;$("imageThumb").src=chatImageData;$("imagePreview").classList.remove("hidden");resolve()};reader.onerror=()=>reject(new Error("The selected image could not be read."))});reader.readAsDataURL(f)};$("removeImage").onclick=()=>{chatImageData=null;chatImageLoad=null;$("chatImage").value="";$("imagePreview").classList.add("hidden")};let chatSendInFlight=false;
 async function send(){
  if(chatSendInFlight)return;
@@ -856,16 +875,23 @@ async function send(){
  $("messages").append(pending);
  $("chatBody").scrollTop=$("chatBody").scrollHeight;
  const payload={
-  model:$("chatModel").value.trim(),message:value,system:$("systemPrompt").value,image:imageData,
+  model:$("chatModel").value.trim(),message:value,history:chatHistory.slice(),conversation_id:chatConversationId,system:$("systemPrompt").value,image:imageData,
   adapter_path:LOCAL_ADAPTER.has($("chatRuntime").value)?($("chatAdapter").value||null):null,
   runtime:$("chatRuntime").value,endpoint:sessionStorage.getItem("forge.endpoint"),
   api_key:sessionStorage.getItem("forge.key"),max_tokens:Number($("maxTokens").value),
   temperature:Number($("temperature").value),top_p:Number($("topP").value),
   repetition_penalty:Number($("repetitionPenalty").value),reasoning_effort:$("reasoningEffort").value
  };
- let raw="",completed=false;
+ const historyStart=chatHistory.length;
+ chatHistory.push({role:"user",content:value},{role:"assistant",content:""});
+ persistChatHistory();
+ let raw="",completed=false,lastPersistedLength=0;
  const bubble=pending.querySelector(".bubble");
- const render=()=>{bubble.textContent="";renderChatAnswer(bubble,raw);$("chatBody").scrollTop=$("chatBody").scrollHeight};
+ const render=()=>{
+  bubble.textContent="";renderChatAnswer(bubble,raw);
+  if(raw.length-lastPersistedLength>=128){chatHistory[historyStart+1].content=raw;persistChatHistory();lastPersistedLength=raw.length}
+  $("chatBody").scrollTop=$("chatBody").scrollHeight
+ };
  const consumeEvent=eventText=>{
   const line=eventText.split(/\r?\n/).find(line=>line.startsWith("data:"));
   if(!line)return;
@@ -909,12 +935,14 @@ async function send(){
   if(!completed&&buffer.trim())consumeEvent(buffer);
   if(!completed)throw new Error("The response stream closed before Forge finished the reply. No second generation was started.");
   render();
+  chatHistory[historyStart+1].content=raw;
+  persistChatHistory();
   chatHasRun=true;
   localStorage.setItem("forge.chatHasRun","true");
   updateWorkflowSteps();
  }catch(error){
-  if(raw){render();chatHasRun=true;localStorage.setItem("forge.chatHasRun","true");updateWorkflowSteps()}
-  else{pending.remove()}
+  if(raw){render();chatHistory[historyStart+1].content=raw;persistChatHistory();chatHasRun=true;localStorage.setItem("forge.chatHasRun","true");updateWorkflowSteps()}
+  else{pending.remove();chatHistory.splice(historyStart+1,1);persistChatHistory()}
   $("chatError").textContent=error.message||"Forge could not generate a response.";
  }finally{
   chatSendInFlight=false;button.disabled=false;$("chatBody").scrollTop=$("chatBody").scrollHeight;
