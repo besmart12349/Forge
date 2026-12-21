@@ -14,7 +14,8 @@ are written in Triton for CUDA and cannot run on Metal, so this is a rewrite of
 the algorithm in MLX rather than a port of their kernels.
 
 Models whose LM head is not a plain float weight (quantized heads, biased
-heads, or unknown layouts) keep mlx-lm's default loss.
+heads, or unknown layouts) are rejected. The CPT entry point stops the run rather
+than silently falling back to the full-logits loss and risking a memory spike.
 """
 
 import os
@@ -132,18 +133,19 @@ def install() -> bool:
 
     mlx-lm binds `train` by name inside mlx_lm.lora, so both the trainer module
     and the lora module are patched. A loss passed explicitly still wins.
-    Returns False, with a log line, if this mlx-lm build lacks the names to
-    patch; the run then uses mlx-lm's standard loss.
+    Returns False if this mlx-lm build lacks the names to patch. The CPT entry
+    point treats that as a fatal compatibility error; it must not start with the
+    standard full-logits loss because that can exceed the protected memory budget.
     """
     try:
         from mlx_lm import lora as lora_module
         from mlx_lm.tuner import trainer as trainer_module
     except ImportError as exc:
-        print(f"Forge: chunked CPT loss unavailable ({exc}); using the standard loss.", flush=True)
+        print(f"Forge: chunked CPT loss unavailable ({exc}); CPT cannot start safely.", flush=True)
         return False
     original_train = getattr(trainer_module, "train", None)
     if original_train is None or not hasattr(lora_module, "train"):
-        print("Forge: this mlx-lm version has no train() to patch; using the standard loss.", flush=True)
+        print("Forge: this mlx-lm version has no train() to patch; CPT cannot start safely.", flush=True)
         return False
 
     def train_with_chunked_loss(*args, **kwargs):
