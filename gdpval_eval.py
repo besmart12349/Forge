@@ -204,7 +204,7 @@ def _extract_xlsx_text(path: Path) -> str:
                     kind = cell.attrib.get("t", "")
                     value_node = next((node for node in cell if node.tag.endswith("}v")), None)
                     if kind == "inlineStr":
-                        value = "".join(node.itertext() for node in cell if node.tag.endswith("}is"))
+                        value = "".join(text for node in cell if node.tag.endswith("}is") for text in node.itertext())
                     elif value_node is not None:
                         value = value_node.text or ""
                         if kind == "s":
@@ -494,7 +494,8 @@ def export_gdpval_csv(result: dict[str, Any], path: Path) -> None:
     import csv
     path.parent.mkdir(parents=True, exist_ok=True)
     fields = ["task_id", "sector", "occupation", "status", "artifact", "error",
-              "grading_status", "missing_assets", "unsupported_type"]
+              "grading_status", "missing_assets", "unsupported_type",
+              "reference_files_used", "reference_file_errors"]
     with path.open("w", newline="", encoding="utf-8") as handle:
         writer = csv.DictWriter(handle, fieldnames=fields)
         writer.writeheader()
