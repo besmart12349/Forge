@@ -280,5 +280,116 @@ class TernaryArtifactTests(unittest.TestCase):
                 verify_ternary_artifact(destination)
 
 
+class _Reader:
+    def __init__(self, tensors):
+        self.tensors = tensors
+    def __enter__(self):
+        return self
+    def __exit__(self, *args):
+        return False
+    def keys(self):
+        return list(self.tensors)
+    def get_tensor(self, key):
+        return self.tensors[key].copy()
+
+
+def _fake_mlx(readers_by_file, mlx_core=None):
+    safe_open_module = types.ModuleType("safetensors")
+    safe_open_module.safe_open = lambda path, framework=None: readers_by_file[Path(path).name]
+    mlx_module = types.ModuleType("mlx")
+    mlx_module.__path__ = []
+    return {
+        "safetensors": safe_open_module,
+        "mlx": mlx_module,
+        "mlx.core": mlx_core or types.ModuleType("mlx.core"),
+    }
+
+
+class TernaryIntegrityTests(unittest.TestCase):
+    KEY = "model.layers.0.self_attn.q_proj.weight"
+
+    def _export(self, temp):
+        root = Path(temp)
+        source, destination = root / "source", root / "ternary"
+        source.mkdir()
+        (source / "model.safetensors").write_bytes(b"synthetic")
+        (source / "config.json").write_text("{}", encoding="utf-8")
+        # 130 values in 64-wide groups: 62 padding slots in the final group.
+        matrix = np.linspace(-1.0, 1.0, 130, dtype=np.float32).reshape(2, 65)
+        with patch.dict(sys.modules, _fake_mlx({"model.safetensors": _Reader({self.KEY: matrix})})):
+            quantize_model_directory(source, destination, group_size=64)
+        return destination
+
+    def _entry(self, destination):
+        manifest = json.loads((destination / "forge_ternary.json").read_text(encoding="utf-8"))
+        return manifest["tensor_map"][self.KEY]
+
+    def _poke(self, destination, offset, data):
+        with (destination / "weights.forgebin").open("r+b") as handle:
+            handle.seek(offset)
+            handle.write(data)
+
+    def test_verifier_accepts_clean_export(self):
+        with tempfile.TemporaryDirectory() as temp:
+            self.assertTrue(verify_ternary_artifact(self._export(temp))["valid"])
+
+    def test_verifier_rejects_reserved_code_three(self):
+        with tempfile.TemporaryDirectory() as temp:
+            destination = self._export(temp)
+            self._poke(destination, self._entry(destination)["codes_storage"]["offset"], b"\xff")
+            with self.assertRaisesRegex(ValueError, "reserved code 3"):
+                verify_ternary_artifact(destination)
+
+    def test_verifier_rejects_non_finite_scale(self):
+        with tempfile.TemporaryDirectory() as temp:
+            destination = self._export(temp)
+            self._poke(destination, self._entry(destination)["scales_storage"]["offset"],
+                       np.float16(np.nan).tobytes())
+            with self.assertRaisesRegex(ValueError, "non-finite"):
+                verify_ternary_artifact(destination)
+
+    def test_verifier_rejects_non_zero_padding(self):
+        with tempfile.TemporaryDirectory() as temp:
+            destination = self._export(temp)
+            # Byte 32 holds values 128..131; values 130 and 131 are padding.
+            codes_offset = self._entry(destination)["codes_storage"]["offset"]
+            self._poke(destination, codes_offset + 32, b"\x00")
+            with self.assertRaisesRegex(ValueError, "padding"):
+                verify_ternary_artifact(destination)
+
+    def test_cross_shard_mlx_quantized_weight_is_ternarized(self):
+        # MLX may place a packed weight and its scales/biases in different shards.
+        dense = np.linspace(-1.0, 1.0, 512, dtype=np.float32).reshape(8, 64)
+        mlx_core = types.ModuleType("mlx.core")
+        mlx_core.array = lambda value: value
+        mlx_core.float32 = np.float32
+        mlx_core.dequantize = lambda w, s, b, group_size, bits, mode: dense.copy()
+        down = "model.layers.0.mlp.down_proj"
+        shard_a = _Reader({
+            down + ".weight": np.arange(64, dtype=np.uint32).reshape(8, 8),
+            "model.layers.0.mlp.up_proj.weight": np.linspace(-1, 1, 128, dtype=np.float32).reshape(2, 64),
+        })
+        shard_b = _Reader({
+            down + ".scales": np.full((8, 1), 0.5, dtype=np.float16),
+            down + ".biases": np.zeros((8, 1), dtype=np.float16),
+        })
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            source, destination = root / "source", root / "ternary"
+            source.mkdir()
+            (source / "a.safetensors").write_bytes(b"shard a")
+            (source / "b.safetensors").write_bytes(b"shard b")
+            (source / "config.json").write_text(json.dumps(
+                {"quantization": {"group_size": 64, "bits": 4}}), encoding="utf-8")
+            with patch.dict(sys.modules, _fake_mlx({"a.safetensors": shard_a, "b.safetensors": shard_b}, mlx_core)):
+                quantize_model_directory(source, destination, group_size=64)
+            manifest = json.loads((destination / "forge_ternary.json").read_text(encoding="utf-8"))
+            entry = manifest["tensor_map"][down + ".weight"]
+            self.assertEqual(entry["kind"], "ternary")
+            self.assertEqual(entry["source_quantization"]["bits"], 4)
+            self.assertNotIn(down + ".scales", manifest["tensor_map"])
+            self.assertTrue(verify_ternary_artifact(destination)["valid"])
+
+
 if __name__ == "__main__":
     unittest.main()

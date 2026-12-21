@@ -21,6 +21,7 @@
 - Supports dense floating-point matrices and standard MLX-LM quantized matrices (dequantized one matrix at a time before ternarization); it processes weight shards sequentially.
 - The artifact is a custom packed storage format, not a standard MLX-LM/Transformers checkpoint. A native MLX ternary layer and loader are not included yet; standard task benchmarks cannot run against the packed artifact in this release.
 - Added focused tests for code packing, decoding, quantization shape, threshold validation, and protected tensor selection.
+- Hardened export integrity: MLX packed weights are now matched with their scales and biases across all safetensors shards (previously a split weight was silently kept unquantized). Verification scans every ternary tensor for reserved code 3, non-zero padding codes, and non-finite or negative FP16 scales.
 
 ## Lower memory for local continued pretraining (unreleased)
 

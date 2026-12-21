@@ -15,6 +15,7 @@ import math
 import os
 import shutil
 import tempfile
+from contextlib import ExitStack, nullcontext
 from pathlib import Path
 from typing import Any
 
@@ -35,6 +36,49 @@ PROTECTED_OUTPUT_HEAD_MODULES = {
 }
 GROUP_SIZES = (64, 128, 256)
 THRESHOLD_MODES = ("auto", "fixed")
+
+
+_SCAN_CHUNK_BYTES = 1 << 20
+
+
+def _check_ternary_storage(
+    handle,
+    tensor_name: str,
+    codes_desc: dict[str, Any],
+    scales_desc: dict[str, Any],
+    parameter_count: int,
+    padded_count: int,
+) -> None:
+    """Scan one ternary tensor's packed codes and FP16 scales in bounded chunks."""
+    codes_start = int(codes_desc["offset"])
+    codes_end = codes_start + int(codes_desc["nbytes"])
+    position = codes_start
+    while position < codes_end:
+        size = min(_SCAN_CHUNK_BYTES, codes_end - position)
+        handle.seek(position)
+        block = np.frombuffer(handle.read(size), dtype=np.uint8)
+        # Code 3 is the only 2-bit slot with both bits set.
+        if np.any(block & (block >> 1) & 0x55):
+            raise ValueError("Ternary tensor " + tensor_name + " contains the reserved code 3.")
+        position += size
+    # Padding slots are written as code 1 (zero); anything else means misalignment or corruption.
+    tail_byte = parameter_count // 4
+    tail_bytes = int(codes_desc["nbytes"]) - tail_byte
+    handle.seek(codes_start + tail_byte)
+    tail = unpack_ternary_codes(np.frombuffer(handle.read(tail_bytes), dtype=np.uint8), tail_bytes * 4)
+    first = parameter_count - tail_byte * 4
+    if np.any(tail[first:first + (padded_count - parameter_count)] != 1):
+        raise ValueError("Ternary tensor " + tensor_name + " has non-zero padding codes.")
+    scale_start = int(scales_desc["offset"])
+    scale_end = scale_start + int(scales_desc["nbytes"])
+    position = scale_start
+    while position < scale_end:
+        size = min(_SCAN_CHUNK_BYTES, scale_end - position)
+        handle.seek(position)
+        values = np.frombuffer(handle.read(size), dtype=np.float16)
+        if not np.isfinite(values).all() or np.any(values < 0):
+            raise ValueError("Ternary tensor " + tensor_name + " has non-finite or negative FP16 scales.")
+        position += size
 
 
 def verify_ternary_artifact(artifact_dir: str | Path) -> dict[str, Any]:
@@ -117,6 +161,8 @@ def verify_ternary_artifact(artifact_dir: str | Path) -> dict[str, Any]:
                 raise ValueError("Ternary tensor " + tensor_name + " has an invalid packed-code buffer.")
             if np.dtype(scales["dtype"]) != np.dtype(np.float16) or int(scales["nbytes"]) != ((padded_count + group_size - 1) // group_size) * 2:
                 raise ValueError("Ternary tensor " + tensor_name + " has an invalid FP16 scale buffer.")
+            with data_path.open("rb") as handle:
+                _check_ternary_storage(handle, tensor_name, codes, scales, parameter_count, padded_count)
             ternary_parameters += parameter_count
             ternary_matrices += 1
         elif kind == "preserved":
@@ -496,8 +542,33 @@ def quantize_model_directory(
     }
     quantized_matrices = 0
     output_shards: list[str] = []
+    reader_stack = ExitStack()
 
     try:
+        # Index every shard first: MLX can split a packed weight and its scales/biases
+        # across shards, and a per-shard view would miss those companions.
+        readers: dict[Path, Any] = {}
+        key_index: dict[str, Path] = {}
+        for shard in shards:
+            reader = reader_stack.enter_context(safe_open(str(shard), framework="np"))
+            readers[shard] = reader
+            for key in reader.keys():
+                if key in key_index:
+                    raise ValueError("Tensor " + key + " appears in more than one safetensors shard.")
+                key_index[key] = shard
+        key_set = key_index
+
+        def fetch(name: str) -> np.ndarray:
+            return np.asarray(readers[key_index[name]].get_tensor(name))
+
+        skipped_side_keys: set[str] = set()
+        if quant_config:
+            for candidate in key_index:
+                if candidate.endswith(".weight") and candidate[:-len(".weight")] + ".scales" in key_index:
+                    if _quantizable_name(candidate, preserve_embeddings, preserve_vision):
+                        prefix = candidate[:-len(".weight")]
+                        skipped_side_keys.add(prefix + ".scales")
+                        skipped_side_keys.add(prefix + ".biases")
         _copy_non_weight_files(source, stage)
         output_config = dict(config)
         output_config.pop("quantization", None)
@@ -513,20 +584,8 @@ def quantize_model_directory(
                 original_weight_bytes += shard.stat().st_size
                 relative = shard.relative_to(source)
                 log("Ternary export: reading tensor shard " + str(shard_index) + "/" + str(len(shards)) + " (" + relative.name + ").")
-                with safe_open(str(shard), framework="np") as reader:
+                with nullcontext(readers[shard]) as reader:
                     keys = list(reader.keys())
-                    key_set = set(keys)
-                    ternarized_packed_matrices: set[str] = set()
-                    if quant_config:
-                        for candidate in keys:
-                            if candidate.endswith(".weight") and candidate[:-len(".weight")] + ".scales" in key_set:
-                                if _quantizable_name(candidate, preserve_embeddings, preserve_vision):
-                                    ternarized_packed_matrices.add(candidate)
-                    skipped_side_keys: set[str] = set()
-                    for matrix_key in ternarized_packed_matrices:
-                        prefix = matrix_key[:-len(".weight")]
-                        skipped_side_keys.add(prefix + ".scales")
-                        skipped_side_keys.add(prefix + ".biases")
 
                     for key in keys:
                         if key in skipped_side_keys:
@@ -552,8 +611,8 @@ def quantize_model_directory(
                                 raise ValueError("Unsupported source MLX quantization mode: " + q_mode)
                             logical_shape = (shape[0], shape[-1] * 32 // q_bits)
                             if should:
-                                source_scales = np.asarray(reader.get_tensor(scales_key))
-                                source_biases = np.asarray(reader.get_tensor(biases_key)) if biases_key in key_set else None
+                                source_scales = fetch(scales_key)
+                                source_biases = fetch(biases_key) if biases_key in key_set else None
                                 dense = mx.dequantize(
                                     mx.array(value), mx.array(source_scales),
                                     mx.array(source_biases) if source_biases is not None else None,
@@ -591,9 +650,9 @@ def quantize_model_directory(
                             quantized_matrices += 1
                             quantized_source_bytes += source_nbytes
                             if is_source_quantized:
-                                quantized_source_bytes += int(np.asarray(reader.get_tensor(scales_key)).nbytes)
+                                quantized_source_bytes += int(fetch(scales_key).nbytes)
                                 if biases_key in key_set:
-                                    quantized_source_bytes += int(np.asarray(reader.get_tensor(biases_key)).nbytes)
+                                    quantized_source_bytes += int(fetch(biases_key).nbytes)
                             quantized_storage_bytes += int(packed.nbytes + scales_out.nbytes)
                             output_weight_bytes += int(packed.nbytes + scales_out.nbytes)
                             _aggregate_quality(quality, stats, count)
@@ -701,3 +760,5 @@ def quantize_model_directory(
     except Exception:
         shutil.rmtree(stage, ignore_errors=True)
         raise
+    finally:
+        reader_stack.close()
