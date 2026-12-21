@@ -25,7 +25,7 @@
 
 ## Lower memory for local continued pretraining (unreleased)
 
-- **Chunked CPT loss.** mlx-lm's default loss builds the full `[batch, seq, vocab]` logits tensor. For a 0.8B model with a large vocabulary that tensor, its softmax and its gradient dominate peak memory, and gradient checkpointing does not reduce it. Local CPT now runs through `cpt_train.py`, which uses `cpt_loss.py`: cross-entropy over token chunks, with each chunk recomputed in the backward pass. The maths is unchanged; the unit tests check loss and gradients against mlx-lm's default loss for tied and untied heads, and fall back to the default loss for unusual head layouts.
+- **Chunked CPT loss.** mlx-lm's default loss builds the full `[batch, seq, vocab]` logits tensor. For a 0.8B model with a large vocabulary that tensor, its softmax and its gradient dominate peak memory, and gradient checkpointing does not reduce it. Local CPT now runs through `cpt_train.py`, which uses `cpt_loss.py`: cross-entropy over token chunks, with each chunk recomputed in the backward pass. The maths is unchanged; the unit tests check loss and gradients against mlx-lm's default loss for tied and untied heads, and verify that unsupported LM-head layouts are rejected before training rather than falling back to the higher-memory default loss.
 - **Measured on CPU MLX, not on a Mac yet.** With a 50k vocabulary and 1,024 tokens, peak memory fell from about 1.76 GiB to about 1.0 GiB in a synthetic test. Validate peak memory on Apple silicon before relying on it.
 - **Scope.** Applies to local MLX CPT only; SFT, vision, and remote CUDA runs are unchanged. The Unsloth kernels that inspired this are Triton/CUDA and do not run on Metal, so this is a rewrite of the algorithm in MLX.
 
