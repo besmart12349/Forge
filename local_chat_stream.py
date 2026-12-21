@@ -14,6 +14,11 @@ runtime = request.get("runtime", "mlx")
 messages = []
 if request.get("system"):
     messages.append({"role": "system", "content": request["system"]})
+for item in request.get("history", [])[-40:]:
+    if isinstance(item, dict) and item.get("role") in {"user", "assistant"} and isinstance(item.get("content"), str):
+        content = item["content"].strip()
+        if content:
+            messages.append({"role": item["role"], "content": content[:20000]})
 messages.append({"role": "user", "content": request["message"]})
 max_tokens = int(request.get("max_tokens", 512))
 temperature = float(request.get("temperature", 0.7))

@@ -1339,6 +1339,8 @@ def start_job(job_id: str, command: list[str], env: dict[str, str] | None = None
                     job["error"] = tail_error("\n".join(row["text"] for row in job["logs"]))
                 elif job["status"] == "completed":
                     job["progress"] = 100
+                    if job.get("kind") == "export":
+                        job["current_stage"] = "Export complete"
                 job["logs"].append({"time": now(), "text": "Process finished with exit code " + str(code)})
                 if job.get("kind") == "training" and job["status"] == "completed":
                     adapter_dir = Path(job["adapter_path"]) if job.get("adapter_path") else RUNS / job_id / "adapters"
@@ -1364,7 +1366,7 @@ def start_job(job_id: str, command: list[str], env: dict[str, str] | None = None
                 if record_path and record_path.exists():
                     record = json.loads(record_path.read_text(encoding="utf-8"))
                     record.update(status="failed", error=str(exc), ended_at=JOBS[job_id]["ended_at"])
-                    record.update({key: JOBS[job_id][key] for key in (*_TRAINED_TOKEN_KEYS, "memory_guard", "memory_profile", "memory_reserve_gb", "memory_limit_gb", "memory_pressure", "memory_guard_enabled", "memory_cap_strategy") if key in JOBS[job_id]})
+                    record.update({key: JOBS[job_id][key] for key in ("progress", "current_stage", "metadata_result", "published_url", *_TRAINED_TOKEN_KEYS, "memory_guard", "memory_profile", "memory_reserve_gb", "memory_limit_gb", "memory_pressure", "memory_guard_enabled", "memory_cap_strategy") if key in JOBS[job_id]})
                     record_path.write_text(json.dumps(record, indent=2), encoding="utf-8")
     threading.Thread(target=work, name="forge-" + job_id, daemon=True).start()
 
@@ -1728,6 +1730,8 @@ class VisionProjectRequest(BaseModel):
 class ChatRequest(BaseModel):
     model: str = Field(min_length=2, max_length=240)
     message: str = Field(min_length=1, max_length=20000)
+    history: list[dict[str, str]] = Field(default_factory=list, max_length=40)
+    conversation_id: str | None = Field(default=None, max_length=80)
     system: str = Field(default="", max_length=10000)
     image: str | None = Field(default=None, max_length=20000000)
     adapter_path: str | None = None
@@ -3467,12 +3471,28 @@ def _local_ready(runtime: str) -> None:
     else:
         raise HTTPException(400, "Choose one of: " + ", ".join(ENGINES) + ".")
 
+def _chat_history_messages(history: list[dict[str, str]]) -> list[dict[str, str]]:
+    """Validate and normalize prior visible turns for the same Run chat session."""
+    messages: list[dict[str, str]] = []
+    for item in history[-40:]:
+        if not isinstance(item, dict):
+            continue
+        role = item.get("role")
+        content = item.get("content")
+        if role not in {"user", "assistant"} or not isinstance(content, str):
+            continue
+        content = content.strip()
+        if content:
+            messages.append({"role": role, "content": content[:20000]})
+    return messages
+
+
 @app.post("/api/chat")
 def chat(body: ChatRequest) -> dict[str, Any]:
     if body.runtime not in ENGINES:
         raise HTTPException(400, "Choose one of: " + ", ".join(ENGINES) + ".")
     if body.runtime in REMOTE_ENGINES:
-        messages = ([{"role": "system", "content": body.system}] if body.system else []) + [{"role": "user", "content": body.message}]
+        messages = ([{"role": "system", "content": body.system}] if body.system else []) + _chat_history_messages(body.history) + [{"role": "user", "content": body.message}]
         try:
             engine = remote_engine(body.runtime, body.endpoint, body.model, body.api_key)
             text = engine.generate(messages, max_tokens=body.max_tokens, temperature=body.temperature, top_p=body.top_p, repetition_penalty=body.repetition_penalty, image=body.image, reasoning_effort=body.reasoning_effort)
@@ -3485,7 +3505,7 @@ def chat(body: ChatRequest) -> dict[str, Any]:
     _local_ready(body.runtime)
     adapter = _local_adapter(body.adapter_path, body.runtime)
     model_argument = _resolve_model_argument(body.model)
-    request_data = {"runtime": body.runtime, "model": model_argument, "message": body.message, "system": body.system, "image": body.image, "adapter_path": str(adapter) if adapter else None, "max_tokens": body.max_tokens, "temperature": body.temperature, "top_p": body.top_p, "repetition_penalty": body.repetition_penalty, "reasoning_effort": body.reasoning_effort}
+    request_data = {"runtime": body.runtime, "model": model_argument, "message": body.message, "history": _chat_history_messages(body.history), "conversation_id": body.conversation_id, "system": body.system, "image": body.image, "adapter_path": str(adapter) if adapter else None, "max_tokens": body.max_tokens, "temperature": body.temperature, "top_p": body.top_p, "repetition_penalty": body.repetition_penalty, "reasoning_effort": body.reasoning_effort}
     helper = ROOT / "local_chat.py"
     try:
         result = subprocess.run([sys.executable, str(helper)], input=json.dumps(request_data), text=True, capture_output=True, timeout=900)
@@ -3518,7 +3538,7 @@ def chat_stream(body: ChatRequest) -> StreamingResponse:
         reasoning_control = None
         try:
             if body.runtime in REMOTE_ENGINES:
-                messages = ([{"role": "system", "content": body.system}] if body.system else []) + [{"role": "user", "content": body.message}]
+                messages = ([{"role": "system", "content": body.system}] if body.system else []) + _chat_history_messages(body.history) + [{"role": "user", "content": body.message}]
                 engine = remote_engine(body.runtime, body.endpoint, body.model, body.api_key)
                 for delta in engine.generate_stream(messages, max_tokens=body.max_tokens, temperature=body.temperature, top_p=body.top_p, repetition_penalty=body.repetition_penalty, image=body.image, reasoning_effort=body.reasoning_effort):
                     if delta:
@@ -3528,7 +3548,7 @@ def chat_stream(body: ChatRequest) -> StreamingResponse:
                 _local_ready(body.runtime)
                 adapter = _local_adapter(body.adapter_path, body.runtime)
                 model_argument = _resolve_model_argument(body.model)
-                request_data = {"runtime": body.runtime, "model": model_argument, "message": body.message, "system": body.system, "image": body.image, "adapter_path": str(adapter) if adapter else None, "max_tokens": body.max_tokens, "temperature": body.temperature, "top_p": body.top_p, "repetition_penalty": body.repetition_penalty, "reasoning_effort": body.reasoning_effort}
+                request_data = {"runtime": body.runtime, "model": model_argument, "message": body.message, "history": _chat_history_messages(body.history), "conversation_id": body.conversation_id, "system": body.system, "image": body.image, "adapter_path": str(adapter) if adapter else None, "max_tokens": body.max_tokens, "temperature": body.temperature, "top_p": body.top_p, "repetition_penalty": body.repetition_penalty, "reasoning_effort": body.reasoning_effort}
                 # Read the helper's stdout line by line so tokens reach
                 # the browser as they are generated, not after the run ends.
                 # stderr goes to a temp file, not a pipe: a pipe that is
