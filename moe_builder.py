@@ -337,7 +337,6 @@ def convert_dense_checkpoint(model_dir: str | Path, output_dir: str | Path,
                                 else:
                                     axis = 1 if projection == "down_proj" else 0
                                     start = expert_index * expert_width
-                                    end = min(start + expert_width, intermediate)
                                     converted = split_tensor(tensor, axis, start, expert_width, tensor.dtype)
                                 layer_tensors[prefix + target_name + ".weight"] = contiguous(converted)
                             converted_projections.add(projection)

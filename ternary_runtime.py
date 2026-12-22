@@ -47,8 +47,10 @@ def _read_array(payload: np.memmap, descriptor: dict[str, Any]) -> np.ndarray:
     dtype = np.dtype(descriptor["dtype"])
     shape = tuple(int(dim) for dim in descriptor["shape"])
     offset, size = int(descriptor["offset"]), int(descriptor["nbytes"])
-    return np.frombuffer(payload, dtype=dtype, count=int(np.prod(shape, dtype=np.int64)) if shape else 1,
-                         offset=offset).reshape(shape)
+    count = int(np.prod(shape, dtype=np.int64)) if shape else 1
+    if count * dtype.itemsize != size:
+        raise ValueError("Ternary tensor byte size does not match its shape and dtype.")
+    return np.frombuffer(payload, dtype=dtype, count=count, offset=offset).reshape(shape)
 
 
 def materialize_ternary_model(artifact_dir: str | Path, output_dir: str | Path) -> dict[str, Any]:

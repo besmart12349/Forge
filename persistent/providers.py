@@ -11,7 +11,7 @@ from pathlib import Path
 from typing import Any
 
 from .config import default_home
-from .multimodal import materialize_messages, MultimodalInputError
+from .multimodal import MediaStore, MultimodalInputError, materialize_messages
 
 PROVIDER_ID_RE = re.compile(r"^[a-zA-Z0-9][a-zA-Z0-9._-]{1,63}$")
 ENV_NAME_RE = re.compile(r"^[A-Z_][A-Z0-9_]{0,127}$")
@@ -218,8 +218,9 @@ class ProviderRegistry:
 
 
 class ProviderClient:
-    def __init__(self, profile: dict[str, Any]):
+    def __init__(self, profile: dict[str, Any], media_store: MediaStore | None = None):
         self.profile = profile
+        self.media_store = media_store
         self.provider_type = profile["type"]
         self.base_url = profile["base_url"]
         self.options = profile.get("options", {})
@@ -334,7 +335,7 @@ class ProviderClient:
 
     def _prepare_messages(self, messages: list[dict]) -> list[dict]:
         try:
-            hydrated = materialize_messages(messages)
+            hydrated = materialize_messages(messages, self.media_store)
         except MultimodalInputError as exc:
             raise ProviderError("Could not load a durable Continuum media attachment: " + str(exc)) from exc
         if self.provider_type != "ollama":

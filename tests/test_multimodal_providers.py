@@ -82,6 +82,7 @@ class MultimodalProviderTests(unittest.TestCase):
         client = ProviderClient(profile("ollama"))
         with tempfile.TemporaryDirectory() as temp:
             store = MediaStore(temp)
+            client = ProviderClient(profile("ollama"), media_store=store)
             reference = store.save("audio", "audio/wav", b"persisted-audio", "wav")
             messages = [{"role": "user", "content": [reference]}]
             self.assertTrue(client._contains_audio(messages))

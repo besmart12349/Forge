@@ -189,8 +189,10 @@ def modalities() -> dict:
     except (ProviderError, ValueError) as exc:
         raise HTTPException(503, str(exc)) from exc
     model = settings.model or client.model
-    adapter_modalities = ["text", "image", "audio", "video_frames"]
-    audio_available = True
+    # Audio is advertised only where the route is known to accept it. Ollama's audio route
+    # depends on the installed version and model, so it is not claimed here.
+    audio_available = profile["type"] != "ollama"
+    adapter_modalities = ["text", "image"] + (["audio"] if audio_available else []) + ["video_frames"]
     if profile["type"] == "ollama":
         audio_note = (
             "Audio is routed through Ollama's OpenAI-compatible /v1/chat/completions endpoint "
