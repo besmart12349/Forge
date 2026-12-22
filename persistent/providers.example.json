@@ -1,0 +1,37 @@
+{
+  "default_provider": "ollama-local",
+  "providers": [
+    {
+      "id": "ollama-local",
+      "name": "Ollama on this Mac",
+      "type": "ollama",
+      "base_url": "http://127.0.0.1:11434",
+      "default_model": "recursive-gemma4-e2b",
+      "api_key_env": null,
+      "tool_mode": "auto",
+      "enabled": true,
+      "options": {
+        "temperature": 0.7,
+        "top_p": 0.9,
+        "max_tokens": 2048,
+        "context_length": 32768
+      }
+    },
+    {
+      "id": "openai-compatible",
+      "name": "Any OpenAI-compatible server",
+      "type": "openai_compatible",
+      "base_url": "https://your-provider.example/v1",
+      "default_model": "your-model-id",
+      "api_key_env": "MODEL_PROVIDER_API_KEY",
+      "tool_mode": "auto",
+      "enabled": true,
+      "options": {
+        "temperature": 0.7,
+        "top_p": 0.9,
+        "max_tokens": 2048,
+        "context_length": 32768
+      }
+    }
+  ]
+}

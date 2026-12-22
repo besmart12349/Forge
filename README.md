@@ -1,19 +1,19 @@
-# Forge
+# Forge-persistent
 
 <p align="center">
   <img src="C13CE61B-75EE-4901-84CF-B10FED205645.PNG" alt="Forge logo" width="220" />
 </p>
 
 <p align="center">
-  <strong>A local-first workspace for building, fine-tuning, evaluating, and exporting AI models.</strong>
+  <strong>Persistent's internal model-training and development engine.</strong>
   <br />
-  Prepare your data. Train on your hardware. Run models locally or remotely. Measure what changed.
+  Build our models. Train our checkpoints. Evaluate what changed.
 </p>
 
 <p align="center">
-  <a href="https://github.com/besmart12349/Forge/stargazers"><img alt="GitHub stars" src="https://img.shields.io/github/stars/besmart12349/Forge?style=for-the-badge&color=20252b" /></a>
-  <a href="https://github.com/besmart12349/Forge/network/members"><img alt="GitHub forks" src="https://img.shields.io/github/forks/besmart12349/Forge?style=for-the-badge&color=20252b" /></a>
-  <a href="https://github.com/besmart12349/Forge/issues"><img alt="GitHub issues" src="https://img.shields.io/github/issues/besmart12349/Forge?style=for-the-badge&color=20252b" /></a>
+  <a href="https://github.com/besmart12349/Forge-persistent/stargazers"><img alt="GitHub stars" src="https://img.shields.io/github/stars/besmart12349/Forge-persistent?style=for-the-badge&color=20252b" /></a>
+  <a href="https://github.com/besmart12349/Forge-persistent/network/members"><img alt="GitHub forks" src="https://img.shields.io/github/forks/besmart12349/Forge-persistent?style=for-the-badge&color=20252b" /></a>
+  <a href="https://github.com/besmart12349/Forge-persistent/issues"><img alt="GitHub issues" src="https://img.shields.io/github/issues/besmart12349/Forge-persistent?style=for-the-badge&color=20252b" /></a>
   <img alt="Platform" src="https://img.shields.io/badge/Apple%20silicon-MLX-555?style=for-the-badge" />
   <img alt="Status" src="https://img.shields.io/badge/Project-active%20development-397a59?style=for-the-badge" />
 </p>
@@ -28,13 +28,28 @@
 
 ---
 
-## Build with your models, not around them.
+## Forge is the engine behind Recursive development.
 
-Forge brings the core model-development workflow into one workspace. Prepare datasets, fine-tune models, run inference, evaluate results, and export checkpoints without stitching together a pile of disconnected tools.
+Forge is Persistent's internal tool for preparing datasets, fine-tuning models, running evaluations, exporting checkpoints, and building the Recursive model family. It is an engineering tool for Persistent's own development work.
 
-Designed around local-first workflows and Apple silicon, Forge also connects to remote NVIDIA machines and OpenAI-compatible model servers when you need more compute or a different runtime.
+Designed around local-first workflows and Apple silicon, Forge also connects to remote compute and compatible model servers.
 
-**One workspace. The full model workflow. Your choice of compute.**
+**Persistent builds Recursive. Forge trains it. Continuum powers it.**
+
+
+
+## Persistent architecture
+
+- **Persistent** is the company.
+- **Forge** is Persistent's internal training and model-development engine.
+- **Recursive** is Persistent's model family.
+- **Continuum** is the always-on agent and continuity architecture powering Recursive.
+
+Continuum is model-independent. It can connect to models served through Ollama or
+an OpenAI-compatible API, while keeping its provider selection, clock, durable memory,
+registered tools, and always-on workflows consistent.
+
+See the [Recursive + Continuum model-independent runtime guide](docs/RECURSIVE_CONTINUUM_MODEL_AGNOSTIC_RUNTIME.md).
 
 ## ✨ What you can do
 
@@ -99,8 +114,8 @@ Forge can discover and run the public GDPval work-task subset from `openai/gdpva
 Clone the repository and start Forge:
 
 ```bash
-git clone https://github.com/besmart12349/Forge.git
-cd Forge
+git clone https://github.com/besmart12349/Forge-persistent.git
+cd Forge-persistent
 
 npm install
 npm run setup:python
@@ -204,6 +219,22 @@ Evaluation results include item-level predictions and task-specific metrics. Sup
 
 Code evaluation executes generated code. Forge's local code runners are not a hardened security boundary for hostile submissions; use an appropriately isolated environment when evaluating untrusted code.
 
+## Continuum integration export
+
+The Export workspace includes an optional **Enable Continuum integration** setting.
+Forge packages a versioned Continuum control protocol, model contract, opt-in
+runtime bridge, and verification manifest alongside standard model exports.
+MLX/Hugging Face exports include a `continuum/` directory; GGUF receives a
+separate `.gguf.continuum/` sidecar.
+
+This is deliberately non-invasive: standard inference engines can load the model
+normally and ignore the Continuum files. The bundle does not modify weights,
+tokenizer assets, chat templates, or inference configuration, and it does not
+auto-run code. Forge labels this **Continuum-compatible**. It does not claim
+Continuum-native training unless a separate training and evaluation process
+has verified that behavior. Forge-only Ternary exports are not eligible; use
+Ternary + MLX for a standard model plus Continuum bundle.
+
 ## 📦 Export and Forge Ternary
 
 Forge can export supported models and adapters to formats used by compatible inference tools:
@@ -272,7 +303,7 @@ npm run check
 
 Forge is evolving. Bug reports, reproducible issues, thoughtful feature proposals, and pull requests help improve the project.
 
-- **Found a bug?** [Open an issue](https://github.com/besmart12349/Forge/issues/new).
+- **Found a bug?** [Open an issue](https://github.com/besmart12349/Forge-persistent/issues/new).
 - **Have an idea?** Start a discussion in an issue before building a large change.
 - **Want to contribute?** Fork the repository, make a focused change, run the relevant checks, and open a pull request with a clear explanation.
 
@@ -282,10 +313,49 @@ When reporting a problem, include your macOS version, hardware, Python version, 
 
 If Forge is useful to you, consider giving the repository a star. It helps other developers discover the project and gives the work behind it visibility.
 
-**[Star Forge on GitHub](https://github.com/besmart12349/Forge/stargazers)** · **[Explore the source](https://github.com/besmart12349/Forge)** · **[Report an issue](https://github.com/besmart12349/Forge/issues)**
+**[Star Forge on GitHub](https://github.com/besmart12349/Forge-persistent/stargazers)** · **[Explore the source](https://github.com/besmart12349/Forge-persistent)** · **[Report an issue](https://github.com/besmart12349/Forge-persistent/issues)**
 
 ---
 
 <p align="center">
-  <sub>Forge by Foundation · Build, run, and understand your models.</sub>
+  <sub>Forge · Persistent's internal model-training and development engine.</sub>
 </p>
+
+## Continuum runtime for Recursive
+
+The Continuum runtime in this repository is model-independent. It connects to local
+Ollama models or any compatible OpenAI-style chat endpoint, with shared provider
+selection, clock context, durable memory, registered actions, and an always-on
+reminder scheduler.
+
+Start the runtime after installing Forge's Python environment:
+
+~~~~bash
+npm run persistent:serve
+~~~~
+
+Install the default Gemma 4 E2B example model in Ollama:
+
+~~~~bash
+npm run persistent:install-model
+~~~~
+
+For provider configuration, model discovery, tool-call modes, and the model-agnostic
+architecture, see the [Recursive + Continuum runtime guide](docs/RECURSIVE_CONTINUUM_MODEL_AGNOSTIC_RUNTIME.md).
+
+
+## Continuum activation contract
+
+Continuum ships as an opt-in sidecar with supported standard model exports. It
+does not activate merely because the model is downloaded. Ordinary inference
+works without Continuum-aware software. An application that implements the
+Continuum host contract can opt in per request using a top-level
+`perseverance` object with mode `balanced` or `unlimited`; omitting that
+field requests ordinary inference. The host consumes this field and forwards
+only the normal messages payload to the underlying model API.
+
+Each bundle includes a versioned protocol, request JSON Schema, parser bridge,
+model contract, and SHA-256 integrity manifest. The bridge parses control
+requests only; the host remains responsible for validating and executing them.
+This is Continuum-compatible packaging, not proof that Continuum behavior was
+trained into the model weights.

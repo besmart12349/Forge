@@ -32,7 +32,7 @@ DATA = Path(os.environ["FORGE_DATA_DIR"]).expanduser() if os.environ.get("FORGE_
 DATASETS, RUNS, MODELS, EVALUATIONS, EXPORTS = DATA / "datasets", DATA / "runs", DATA / "models", DATA / "evaluations", DATA / "exports"
 for folder in (DATASETS, RUNS, MODELS, EVALUATIONS, EXPORTS): folder.mkdir(parents=True, exist_ok=True)
 FORGE_VERSION = "0.3.0"
-app = FastAPI(title="Forge by Foundation", version=FORGE_VERSION, telemetry={"logs": False})
+app = FastAPI(title="Forge — Persistent internal engine", version=FORGE_VERSION, telemetry={"logs": False})
 SERVER_INSTANCE_ID = uuid.uuid4().hex
 LOCK = threading.RLock()
 JOBS: dict[str, dict[str, Any]] = {}
@@ -1304,12 +1304,38 @@ def start_job(job_id: str, command: list[str], env: dict[str, str] | None = None
                             output_format=export_format,
                             source_type=completed_job.get("source_type") or "base_model",
                         )
+                        if completed_job.get("continuum_enabled"):
+                            with LOCK:
+                                JOBS[job_id]["progress"] = 96
+                                JOBS[job_id]["current_stage"] = "Building and verifying Continuum integration"
+                                JOBS[job_id]["logs"].append({
+                                    "time": now(),
+                                    "text": "Packaging the opt-in Continuum protocol and verifying bundle integrity.",
+                                })
+                            from continuum_export import create_continuum_bundle
+                            continuum_result = create_continuum_bundle(
+                                metadata_target,
+                                output_format=export_format,
+                                source_model=str(completed_job.get("model") or "unknown"),
+                                model_name=str((completed_job.get("model_metadata") or {}).get("name") or "Continuum model"),
+                            )
+                            with LOCK:
+                                JOBS[job_id]["continuum_verification"] = continuum_result
+                                JOBS[job_id]["progress"] = 97
+                                JOBS[job_id]["current_stage"] = "Continuum integration verified"
+                                JOBS[job_id]["logs"].append({
+                                    "time": now(),
+                                    "text": "Continuum bundle verified: engine-neutral, opt-in, model files unchanged.",
+                                })
                         with LOCK:
                             JOBS[job_id]["metadata_result"] = metadata_result
+                            if not completed_job.get("continuum_enabled"):
+                                JOBS[job_id]["progress"] = 97
+                                JOBS[job_id]["current_stage"] = "Model metadata finalized"
                             JOBS[job_id]["logs"].append({"time": now(), "text": "Model metadata finalized: " + metadata_result["metadata_path"]})
                         if export_format == "huggingface":
                             with LOCK:
-                                JOBS[job_id]["progress"] = 97
+                                JOBS[job_id]["progress"] = 98
                                 JOBS[job_id]["current_stage"] = "Publishing finalized model to Hugging Face"
                                 JOBS[job_id]["logs"].append({"time": now(), "text": "Uploading the finalized model folder and custom model card to Hugging Face."})
                             hub_url = publish_to_hub(
@@ -1350,7 +1376,7 @@ def start_job(job_id: str, command: list[str], env: dict[str, str] | None = None
                     record_path = (RUNS / job_id / "run.json") if job.get("kind") == "training" else (EVALUATIONS / job_id / "evaluation.json") if job.get("kind") == "evaluation" else (EXPORTS / job_id / "export.json")
                     if record_path.exists():
                         record = json.loads(record_path.read_text(encoding="utf-8"))
-                        for key in ("status", "progress", "step", "loss", "val_loss", "current_stage", "ended_at", "error", "ternary_verification", "metadata_result", "published_url", *_PARAMETER_COUNT_KEYS, *_TRAINED_TOKEN_KEYS, "memory_guard", "memory_profile", "memory_reserve_gb", "memory_limit_gb", "memory_pressure", "memory_guard_enabled", "memory_cap_strategy"):
+                        for key in ("status", "progress", "step", "loss", "val_loss", "current_stage", "ended_at", "error", "ternary_verification", "metadata_result", "continuum_verification", "published_url", *_PARAMETER_COUNT_KEYS, *_TRAINED_TOKEN_KEYS, "memory_guard", "memory_profile", "memory_reserve_gb", "memory_limit_gb", "memory_pressure", "memory_guard_enabled", "memory_cap_strategy"):
                             if key in job:
                                 record[key] = job[key]
                         record_path.write_text(json.dumps(record, indent=2), encoding="utf-8")
@@ -1366,7 +1392,7 @@ def start_job(job_id: str, command: list[str], env: dict[str, str] | None = None
                 if record_path and record_path.exists():
                     record = json.loads(record_path.read_text(encoding="utf-8"))
                     record.update(status="failed", error=str(exc), ended_at=JOBS[job_id]["ended_at"])
-                    record.update({key: JOBS[job_id][key] for key in ("progress", "current_stage", "metadata_result", "published_url", *_TRAINED_TOKEN_KEYS, "memory_guard", "memory_profile", "memory_reserve_gb", "memory_limit_gb", "memory_pressure", "memory_guard_enabled", "memory_cap_strategy") if key in JOBS[job_id]})
+                    record.update({key: JOBS[job_id][key] for key in ("progress", "current_stage", "continuum_verification", "metadata_result", "published_url", *_TRAINED_TOKEN_KEYS, "memory_guard", "memory_profile", "memory_reserve_gb", "memory_limit_gb", "memory_pressure", "memory_guard_enabled", "memory_cap_strategy") if key in JOBS[job_id]})
                     record_path.write_text(json.dumps(record, indent=2), encoding="utf-8")
     threading.Thread(target=work, name="forge-" + job_id, daemon=True).start()
 
@@ -1761,6 +1787,7 @@ class ExportRequest(BaseModel):
     repo_id: str | None = None
     hf_token: str | None = None
     mlx_quantize: bool = False
+    continuum_enabled: bool = False
     ternary_group_size: int = Field(default=128, ge=64, le=256)
     ternary_threshold: float = Field(default=0.7, ge=0.25, le=1.5)
     ternary_threshold_mode: str = "auto"
@@ -2001,6 +2028,7 @@ def apply_update() -> dict[str, Any]:
     finally:
         _UPDATE_LOCK.release()
 
+
 @app.post("/api/vision/projects")
 def create_vision_project(body: VisionProjectRequest):
     """Persist a VLM conversion plan; this endpoint does not train or alter model weights."""
@@ -2041,7 +2069,7 @@ def create_vision_project(body: VisionProjectRequest):
 @app.get("/api/status")
 def status() -> dict[str, Any]:
     metal, message = cached_metal_status()
-    return {"app": "Forge by Foundation", "version": app.version, "instanceId": SERVER_INSTANCE_ID, "platform": platform.system() + " · " + platform.machine(), "mlxInstalled": importlib.util.find_spec("mlx_lm") is not None, "metalAvailable": metal, "message": message, "dataPath": str(DATA), "modelCount": len(cached_models())}
+    return {"app": "Forge — Persistent", "version": app.version, "instanceId": SERVER_INSTANCE_ID, "platform": platform.system() + " · " + platform.machine(), "mlxInstalled": importlib.util.find_spec("mlx_lm") is not None, "metalAvailable": metal, "message": message, "dataPath": str(DATA), "modelCount": len(cached_models())}
 
 @app.get("/api/models")
 def models() -> dict[str, Any]:
@@ -3727,6 +3755,8 @@ def export_model(body: ExportRequest) -> dict[str, Any]:
         raise HTTPException(503, message)
     if body.format not in {"mlx", "gguf", "huggingface", "ternary", "ternary_mlx"}:
         raise HTTPException(400, "Choose MLX, GGUF, Hugging Face, Forge Ternary, or Ternary + MLX export.")
+    if body.continuum_enabled and body.format == "ternary":
+        raise HTTPException(400, "Continuum requires a standard inference model. Choose MLX, GGUF, Hugging Face, or Ternary + MLX.")
     if body.format == "huggingface" and not re.fullmatch(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+", body.repo_id or ""):
         raise HTTPException(400, "Enter a Hugging Face repository as account/model.")
     if body.format == "huggingface" and body.destination_path:
@@ -3879,6 +3909,7 @@ def export_model(body: ExportRequest) -> dict[str, Any]:
         "repo_id": repo_destination,
         "working_output": str(working_output) if working_output is not None else None,
         "model_metadata": model_metadata,
+        "continuum_enabled": body.continuum_enabled,
         "ternary_group_size": body.ternary_group_size if body.format in {"ternary", "ternary_mlx"} else None,
         "ternary_threshold": body.ternary_threshold if body.format in {"ternary", "ternary_mlx"} else None,
         "ternary_threshold_mode": body.ternary_threshold_mode if body.format in {"ternary", "ternary_mlx"} else None,

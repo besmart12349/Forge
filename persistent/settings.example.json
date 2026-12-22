@@ -1,0 +1,9 @@
+{
+  "model": "",
+  "provider_id": "ollama-local",
+  "timezone": "America/New_York",
+  "memory_enabled": true,
+  "notifications_enabled": true,
+  "max_tool_rounds": 4,
+  "request_timeout": 180
+}

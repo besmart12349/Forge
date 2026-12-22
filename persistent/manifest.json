@@ -1,0 +1,107 @@
+{
+  "schema_version": 2,
+  "company": "Persistent",
+  "model_family": {
+    "name": "Recursive",
+    "owner": "Persistent",
+    "description": "Persistent's family of models."
+  },
+  "agent_architecture": {
+    "name": "Continuum",
+    "owner": "Persistent",
+    "role": "Always-on agent and continuity architecture powering Recursive."
+  },
+  "training_engine": {
+    "name": "Forge",
+    "owner": "Persistent",
+    "role": "Internal model-training and development engine."
+  },
+  "runtime": {
+    "entrypoint": "python -m persistent serve",
+    "health_url": "http://127.0.0.1:8766/health",
+    "default_bind": "127.0.0.1",
+    "default_port": 8766,
+    "requires": [
+      "Python 3.11+",
+      "A compatible model provider"
+    ],
+    "provider_adapters": [
+      "ollama",
+      "openai_compatible"
+    ],
+    "tool_calling": [
+      "native",
+      "prompted-structured-actions"
+    ]
+  },
+  "provider_profiles": {
+    "path": "~/.persistent/providers.json",
+    "supports_multiple": true,
+    "secrets": "Environment variable references only; raw API keys are never stored in provider profiles."
+  },
+  "initial_model_example": {
+    "provider": "ollama-local",
+    "base_model": "gemma4:e2b",
+    "recursive_tag": "recursive-gemma4-e2b",
+    "modelfile": "persistent/Modelfile"
+  },
+  "capabilities": [
+    "model-provider-abstraction",
+    "provider-model-discovery",
+    "timezone-aware-clock",
+    "explicit-consent-memory",
+    "sqlite-durable-memory",
+    "scheduled-reminders",
+    "registered-tool-calling",
+    "structured-action-fallback",
+    "local-only-runtime-api",
+    "multimodal-text-image-audio-video-frame-input",
+    "durable-multimodal-task-attachments",
+    "provider-aware-modality-routing"
+  ],
+  "security": {
+    "runtime_bind": "127.0.0.1",
+    "remote_provider_endpoints_require_https": true,
+    "api_keys_stored_as_environment_references": true,
+    "tool_execution": "explicit-allowlist",
+    "arbitrary_code_execution": false,
+    "memory_write_requires_explicit_user_intent": true,
+    "reminder_creation_requires_explicit_user_intent": true,
+    "conversation_history_persisted_by_default": false
+  },
+  "data_directory": "~/.persistent",
+  "notes": [
+    "Model weights are separate from Continuum's executable runtime.",
+    "Any model accessible through Ollama or an OpenAI-compatible chat-completions endpoint can be configured; tool support depends on the model and server.",
+    "MLX and Transformers deployments can connect through an OpenAI-compatible local serving endpoint.",
+    "Continuum accepts multimodal text, image, audio, and timestamped video-frame inputs; durable tasks retain attachment references across model instances.",
+    "Audio requires an audio-capable model variant (Gemma 4 E2B, E4B, or 12B Unified) and a serving backend that accepts audio content blocks."
+  ],
+  "multimodal": {
+    "input_modalities": [
+      "text",
+      "image",
+      "audio",
+      "video_frames"
+    ],
+    "image_transport": "OpenAI-compatible image_url blocks with base64 data URLs; Ollama messages.images conversion",
+    "audio_transport": "OpenAI-compatible input_audio blocks; the selected Gemma 4 serving backend must support audio input",
+    "video_transport": {
+      "input_block": "video_frame",
+      "representation": "ordered timestamped image frames",
+      "max_duration_seconds": 60,
+      "max_frames": 60,
+      "target_sampling_rate": "approximately 1 frame per second"
+    },
+    "gemma4_audio_variants": [
+      "E2B",
+      "E4B",
+      "12B Unified"
+    ],
+    "durable_perseverance_attachments": "Media is stored under ~/.persistent/media and reloaded for every model instance.",
+    "provider_constraints": {
+      "ollama": "text, images, and timestamped image-frame sequences; audio input is not exposed by the Ollama Gemma 4 adapter",
+      "openai_compatible": "text, images, audio, and timestamped image-frame sequences are forwarded as content blocks; backend support must be verified"
+    }
+  }
+}

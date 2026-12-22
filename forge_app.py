@@ -1,8 +1,7 @@
-"""Forge application entry point.
+"""Forge entry point: the existing app plus the first-run setup menu.
 
-Run with: uvicorn forge_app:app. server.py provides the core application; this module registers
-optional setup, installer, profile-picture, dependency, and Forge Lab APIs. The first-run setup
-menu is intentionally not injected so Forge opens directly into the workspace.
+Run with: uvicorn forge_app:app. server.py is unchanged; this module adds the setup, installer, and
+profile-picture APIs, serves setup.js, and injects it into the page so the menu appears until setup is completed.
 """
 from __future__ import annotations
 
@@ -20,7 +19,7 @@ from forge_lab import router as forge_lab_router
 
 ROOT = Path(__file__).resolve().parent
 # Scripts injected into the page, in order. Each is served from the project folder with no-store caching.
-_SCRIPTS = ("startup_announcement.js", "deps_notice.js", "training_ui.js", "workspace_ui.js", "activity_center.js", "workspace_basics.js", "forge_lab.js", "forge_advanced.js")
+_SCRIPTS = ("setup.js", "deps_notice.js", "training_ui.js", "workspace_ui.js", "activity_center.js", "workspace_basics.js", "forge_lab.js", "forge_advanced.js")
 _TAGS = "".join('<script src="/%s" defer></script>' % name for name in _SCRIPTS)
 
 

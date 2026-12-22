@@ -1,0 +1,80 @@
+name: Forge macOS app
+
+# Builds Forge.app on a Mac runner and publishes it as a downloadable zip on
+# a GitHub release. Runs on version tags (v*) or manually from the Actions tab.
+# The app is unsigned: first launch needs Control-click → Open (see packaging/macos/README.md).
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Release tag to create or update, e.g. v1.2.3"
+        required: false
+        default: ""
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: macos-latest
+    timeout-minutes: 20
+    steps:
+      - name: Check out source
+        uses: actions/checkout@v4
+
+      - name: Validate bundle metadata
+        run: plutil -lint packaging/macos/Info.plist
+
+      - name: Build Forge.app
+        run: sh packaging/macos/build-app.sh
+
+      - name: Verify bundle layout
+        run: |
+          test -x Forge.app/Contents/MacOS/Forge
+          test -f Forge.app/Contents/Info.plist
+          test -f Forge.app/Contents/Resources/AppIcon.icns
+          test -f Forge.app/Contents/Resources/forge/server.py
+          plutil -lint Forge.app/Contents/Info.plist
+
+      - name: Zip app bundle
+        run: ditto -c -k --sequesterRsrc --keepParent Forge.app Forge-macOS.zip
+
+      - name: Compute checksum
+        run: shasum -a 256 Forge-macOS.zip | tee Forge-macOS.zip.sha256
+
+      - name: Upload workflow artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: Forge-macOS
+          path: |
+            Forge-macOS.zip
+            Forge-macOS.zip.sha256
+
+  release:
+    needs: build
+    runs-on: ubuntu-latest
+    if: startsWith(github.ref, 'refs/tags/v') || inputs.tag != ''
+    timeout-minutes: 10
+    steps:
+      - name: Download build
+        uses: actions/download-artifact@v4
+        with:
+          name: Forge-macOS
+
+      - name: Publish release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+          MANUAL_TAG: ${{ inputs.tag }}
+        run: |
+          TAG="${MANUAL_TAG:-$TAG}"
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" Forge-macOS.zip Forge-macOS.zip.sha256 --clobber
+          else
+            gh release create "$TAG" Forge-macOS.zip Forge-macOS.zip.sha256 \
+              --title "Forge $TAG" \
+              --notes "Unsigned macOS app (universal). Download Forge-macOS.zip, unzip, then Control-click Forge.app → Open the first time."
+          fi

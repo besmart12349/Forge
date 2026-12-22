@@ -549,6 +549,12 @@
     .run-row { padding: 10px 12px; border-color: var(--line); }
     .run-name { font-size: 12px; color: var(--ink); }
     .run-meta, .run-id { font-size: 11px; color: var(--muted); }
+    .continuum-panel {
+      background: #ffffff !important;
+      border-color: var(--line) !important;
+    }
+    .continuum-kicker { color: var(--muted) !important; font-size: 10px; }
+    .continuum-toggle input:checked + .continuum-switch { background: var(--ink) !important; }
     .chat-side { padding: 14px 12px; background: #fafaf9; }
     .chat-top { height: 46px; }
     .chat-body { padding-top: 20px; }

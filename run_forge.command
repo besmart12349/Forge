@@ -13,15 +13,15 @@ fail() {
 
 PY="${PYTHON:-python3}"
 
-# Reuse the port only when its status endpoint identifies this exact Forge app.
+# Reuse the port only when its status endpoint identifies this exact Persistent app.
 if curl -fsS -o /dev/null --max-time 2 "$URL/" 2>/dev/null; then
   status_response="$(curl -fsS --max-time 2 "$URL/api/status" 2>/dev/null)" \
-    || fail "Port 8765 is occupied by a service that does not identify itself as Forge. Stop that service and retry."
-  if printf '%s' "$status_response" | "$PY" -c 'import json,sys; data=json.load(sys.stdin); sys.exit(0 if data.get("app") == sys.argv[1] else 1)' "Forge by Foundation"; then
+    || fail "Port 8765 is occupied by a service that does not identify itself as Forge Persistent. Stop that service and retry."
+  if printf '%s' "$status_response" | "$PY" -c 'import json,sys; data=json.load(sys.stdin); sys.exit(0 if data.get("app") == sys.argv[1] else 1)' "Forge — Persistent"; then
     open "$URL"
     exit 0
   fi
-  fail "Port 8765 is occupied by a different application, not Forge by Foundation. Stop that service and retry."
+  fail "Port 8765 is occupied by a different application, not Forge Persistent. Stop that service and retry."
 fi
 "$PY" -c 'import sys; sys.exit(0 if sys.version_info >= (3, 11) else 1)' \
   || fail "Python 3.11 or later is required. Install it with: brew install python@3.11"

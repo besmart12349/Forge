@@ -1,3 +1,16 @@
+## Continuum runtime hardening (unreleased)
+
+- **Memory writes require a request.** `remember_fact` is authorized only by an imperative save/remember request. Questions such as "Do you remember that film?" and mentions of the word no longer authorize a write.
+- **Explicit work windows only.** Deadlines are inferred only from anchored phrases ("for 2 hours", "spend 3 days"). Descriptive quantities such as "a 90-minute lecture" no longer create deadline-governed tasks, and the OpenAI-compatible perseverance path never infers a deadline from conversation text.
+- **Tool-mode contract honored.** A `native` provider profile no longer falls back to the prompted action envelope; only `auto` profiles may.
+- **Running state is owned by a worker.** `POST /api/tasks/{id}/transition` no longer accepts `running`; use `/start` or `/run`, which acquire a lease.
+- **No-progress guard fixed.** Runtime timestamps no longer make a repeated checkpoint look like progress, so a model that only repeats itself fails closed instead of spending its budget.
+- **Failure classification.** Connection resets, truncated responses, and other transport errors become retryable provider errors instead of permanent task failures. Missing API-key configuration fails immediately rather than being retried. Upstream provider failures on `/v1/chat/completions` return 502, not 400.
+- **Robustness.** Model-supplied counters cannot raise inside the executor; malformed timezone names are reported as settings errors instead of crashing every request; Dream reflects with the task's own model.
+- **Spend ceiling and settings safety.** Each task is limited to 500 model calls. A damaged settings file returns 503, keeps `/health` readable, and leaves reminders pending.
+- **Lifecycle and streaming.** Background workers survive a superseded lease, the scheduler survives database errors, and disconnected streams no longer leave a blocked thread.
+- Added regression tests in `tests/test_continuum_hardening.py`.
+
 ## Expanded training-data ingestion (unreleased)
 
 - Added ShareGPT and Alpaca/Dolly normalization plus common question/answer and input/output aliases across JSONL, JSON, CSV/TSV, Parquet, and Arrow/Feather.

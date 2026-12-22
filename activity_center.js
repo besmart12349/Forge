@@ -1,4 +1,4 @@
-/* Forge activity center: live task cards, richer progress, and notification controls. */
+/* Forge activity center: live task cards, clean progress, and notification controls. */
 (function () {
   "use strict";
   if (window.__forgeActivityCenter) return;
@@ -9,31 +9,39 @@
   var style = document.createElement("style");
   style.id = "forge-activity-center-css";
   style.textContent = [
-    ".notifications-panel{width:min(490px,calc(100vw - 28px))}",
-    ".forge-activity{padding:12px 0 10px;border-bottom:1px solid #edf0eb}",
-    ".forge-activity-head{display:flex;justify-content:space-between;align-items:center;gap:8px;margin-bottom:9px}",
-    ".forge-activity-head strong{font-size:10px;color:#364038}",
-    ".forge-activity-count{font-size:9px;color:#8a948b}",
-    ".forge-activity-empty{padding:13px 10px;text-align:center;border:1px dashed #e4e9e2;border-radius:8px;color:#929b92;font-size:10px}",
-    ".forge-task{padding:10px;border:1px solid #e8ece6;border-radius:9px;background:#fcfdfb;margin-top:7px}",
+    ".notifications-panel{width:min(440px,calc(100vw - 24px));background:#fff;border:1px solid #e5e5e2;border-radius:10px;box-shadow:0 12px 32px rgba(0,0,0,.09)}",
+    ".forge-activity{padding:12px 0 10px;border-bottom:1px solid #e5e5e2}",
+    ".forge-activity-head{display:flex;justify-content:space-between;align-items:center;gap:8px;margin-bottom:10px}",
+    ".forge-activity-head strong{font-size:11px;font-weight:600;letter-spacing:.05em;color:#737373}",
+    ".forge-activity-count{font-size:11px;color:#737373;font-variant-numeric:tabular-nums}",
+    ".forge-activity-empty{padding:20px 14px;text-align:center;border:1px dashed #e5e5e2;border-radius:8px;background:#fafaf9;color:#737373;font-size:12px;line-height:1.5}",
+    ".forge-task{padding:12px;border:1px solid #e5e5e2;border-radius:8px;background:#ffffff;margin-top:8px}",
     ".forge-task-top{display:flex;align-items:flex-start;justify-content:space-between;gap:10px}",
-    ".forge-task-name{min-width:0;font-size:10px;font-weight:650;color:#303a32;overflow-wrap:anywhere}",
-    ".forge-task-meta{margin-top:3px;color:#8c968d;font-size:9px;line-height:1.45}",
-    ".forge-task-state{flex:none;border-radius:5px;padding:3px 6px;background:#f0f2ee;color:#68736a;font-size:8px;text-transform:capitalize}",
-    ".forge-task-state.running{background:#edf3fb;color:#38669d}.forge-task-state.completed{background:#eaf3ed;color:#42785e}.forge-task-state.failed{background:#fbedeb;color:#b04739}.forge-task-state.paused{background:#fff3df;color:#8a6529}",
-    ".forge-task-progress{height:5px;background:#e9ede7;border-radius:20px;overflow:hidden;margin-top:9px}",
-    ".forge-download-task .forge-task-progress{height:10px}",
-    ".forge-task-progress i{display:block;height:100%;width:0;background:#5d8a67;border-radius:20px;transition:width .25s ease}",
-    ".forge-task-progress.indeterminate i{width:34%;animation:forge-progress-sweep 1.4s ease-in-out infinite}",
-    "@keyframes forge-progress-sweep{from{transform:translateX(-110%)}to{transform:translateX(320%)}}",
-    ".forge-task-foot{display:flex;align-items:center;justify-content:space-between;gap:8px;margin-top:7px;color:#8c968d;font-size:9px}",
-    ".forge-task-actions{display:flex;gap:5px}.forge-task-actions button{border:1px solid #e2e8e0;background:#fff;color:#69756b;border-radius:5px;padding:4px 7px;font-size:8px;cursor:pointer}",
-    ".forge-task-actions button:hover{background:#f0f4ef}.forge-task-actions button:disabled{opacity:.45;cursor:default}",
-    ".forge-task-error{margin-top:7px;color:#ae493d;font-size:9px;line-height:1.4;overflow-wrap:anywhere}",
-    ".forge-notif-tabs{display:flex;gap:5px;padding-top:11px}.forge-notif-tabs button{border:1px solid transparent;background:transparent;color:#8b958c;padding:5px 9px;border-radius:6px;font-size:9px;cursor:pointer}",
-    ".forge-notif-tabs button[aria-selected=true]{background:#eef3ed;border-color:#e2e9df;color:#405c45;font-weight:650}",
+    ".forge-task-name{min-width:0;font-size:12px;font-weight:600;color:#171717;overflow-wrap:anywhere}",
+    ".forge-task-meta{margin-top:3px;color:#737373;font-size:11px;line-height:1.45}",
+    ".forge-task-state{flex:none;display:inline-flex;align-items:center;gap:5px;border-radius:999px;padding:2px 8px;background:#f3f3f1;color:#525252;font-size:11px;font-weight:500;text-transform:capitalize}",
+    ".forge-task-state::before{content:'';width:6px;height:6px;border-radius:50%;background:currentColor}",
+    ".forge-task-state.running,.forge-task-state.downloading{background:#eff6ff;color:#1d4ed8}",
+    ".forge-task-state.completed{background:#f0fdf4;color:#15803d}",
+    ".forge-task-state.failed{background:#fef2f2;color:#b91c1c}",
+    ".forge-task-state.paused{background:#fefce8;color:#a16207}",
+    ".forge-task-progress{height:4px;background:#f3f3f1;border-radius:999px;overflow:hidden;margin-top:10px}",
+    ".forge-download-task .forge-task-progress{height:5px}",
+    ".forge-task-progress i{display:block;height:100%;width:0;background:#171717;border-radius:999px;transition:width .25s ease}",
+    ".forge-task-progress.indeterminate i{width:32%;background:#525252;animation:forge-progress-sweep 1.5s ease-in-out infinite}",
+    "@keyframes forge-progress-sweep{from{transform:translateX(-110%)}to{transform:translateX(330%)}}",
+    ".forge-task-foot{display:flex;align-items:center;justify-content:space-between;gap:8px;margin-top:9px;color:#737373;font-size:11px;font-variant-numeric:tabular-nums}",
+    ".forge-task-actions{display:flex;gap:6px}",
+    ".forge-task-actions button{border:1px solid #e5e5e2;background:#fff;color:#171717;border-radius:6px;padding:4px 9px;font-size:11px;font-weight:500;cursor:pointer;transition:background .12s ease,border-color .12s ease}",
+    ".forge-task-actions button:hover{background:#f3f3f1;border-color:#d4d4cf}",
+    ".forge-task-actions button:disabled{opacity:.45;cursor:default}",
+    ".forge-task-error{margin-top:8px;color:#b91c1c;font-size:11px;line-height:1.45;overflow-wrap:anywhere}",
+    ".forge-notif-tabs{display:inline-flex;gap:2px;padding:3px;margin-top:10px;background:#f3f3f1;border-radius:8px;border:1px solid #e5e5e2}",
+    ".forge-notif-tabs button{border:0;background:transparent;color:#737373;padding:5px 11px;border-radius:6px;font-size:12px;font-weight:500;cursor:pointer;transition:background .12s ease,color .12s ease}",
+    ".forge-notif-tabs button:hover{color:#171717}",
+    ".forge-notif-tabs button[aria-selected=true]{background:#ffffff;color:#171717;font-weight:600;box-shadow:0 1px 2px rgba(0,0,0,.05)}",
     ".forge-activity[hidden],.notification-list[hidden]{display:none!important}",
-    ".notification-actions .update-btn:focus-visible,.forge-task-actions button:focus-visible,.forge-notif-tabs button:focus-visible{outline:2px solid #467b55;outline-offset:2px}",
+    ".notification-actions .update-btn:focus-visible,.forge-task-actions button:focus-visible,.forge-notif-tabs button:focus-visible{outline:2px solid #171717;outline-offset:2px}",
     "@media(prefers-reduced-motion:reduce){.forge-task-progress i{transition:none;animation:none!important}}"
   ].join("");
   document.head.appendChild(style);
