@@ -19,7 +19,7 @@ from forge_lab import router as forge_lab_router
 
 ROOT = Path(__file__).resolve().parent
 # Scripts injected into the page, in order. Each is served from the project folder with no-store caching.
-_SCRIPTS = ("setup.js", "deps_notice.js", "training_ui.js", "workspace_ui.js", "activity_center.js", "workspace_basics.js", "forge_lab.js", "forge_advanced.js", "update_announcement.js")
+_SCRIPTS = ("setup.js", "deps_notice.js", "training_ui.js", "workspace_ui.js", "activity_center.js", "workspace_basics.js", "forge_lab.js", "forge_advanced.js", "update_announcement.js", "local_model_discovery.js")
 _TAGS = "".join('<script src="/%s" defer></script>' % name for name in _SCRIPTS)
 
 

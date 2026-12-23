@@ -43,7 +43,9 @@ def get_avatar() -> Response:
     try:
         data = AVATAR_PATH.read_bytes()
     except OSError:
-        raise HTTPException(404, "No profile picture.")
+        # No picture is a normal state, not an error: 204 keeps the browser console clean,
+        # and the UI falls back to initials when the image does not load.
+        return Response(status_code=204, headers={"Cache-Control": "no-cache"})
     return Response(data, media_type=detect_type(data) or "application/octet-stream",
                     headers={"Cache-Control": "no-cache", "X-Content-Type-Options": "nosniff"})
 

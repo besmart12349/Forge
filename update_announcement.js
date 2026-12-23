@@ -42,7 +42,7 @@
     head.style.cssText = "display:flex;align-items:center;gap:12px;margin-bottom:10px";
 
     var logo = document.createElement("img");
-    logo.src = "/assets/foundation-mark.png";
+    logo.src = "/assets/forge-logo.png";
     logo.alt = "Forge";
     logo.style.cssText = "width:40px;height:40px;object-fit:contain;flex:none";
 

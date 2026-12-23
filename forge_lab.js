@@ -119,13 +119,25 @@
     if (sidebar) sidebar.classList.remove("open");
     if (backdrop) backdrop.classList.remove("visible");
   }
+  var NAV_ICON_PATHS = {
+    "models": '<path d="M12 3 3 8l9 5 9-5-9-5z"/><path d="m3 13 9 5 9-5"/>',
+    "data-lab": '<ellipse cx="12" cy="5" rx="8" ry="3"/><path d="M4 5v14c0 1.7 3.6 3 8 3s8-1.3 8-3V5"/><path d="M4 12c0 1.7 3.6 3 8 3s8-1.3 8-3"/>',
+    "experiments": '<path d="M9 3h6M10 3v6l-5 9a2 2 0 0 0 1.8 3h10.4a2 2 0 0 0 1.8-3l-5-9V3"/><path d="M7.5 15h9"/>',
+    "moe-builder": '<circle cx="6" cy="6" r="2"/><circle cx="6" cy="18" r="2"/><circle cx="18" cy="12" r="2"/><path d="M6 8v8M8 6.5c5 0 8 2.5 8 4.5"/>',
+    "playground": '<path d="M12 3l1.8 4.2L18 9l-4.2 1.8L12 15l-1.8-4.2L6 9l4.2-1.8z"/><path d="M19 15l.8 1.9L22 18l-2.2 1.1L19 21l-.8-1.9L16 18l2.2-1.1z"/>',
+    "system": '<rect x="6" y="6" width="12" height="12" rx="2"/><rect x="9.5" y="9.5" width="5" height="5"/><path d="M9 2v3M15 2v3M9 19v3M15 19v3M2 9h3M2 15h3M19 9h3M19 15h3"/>'
+  };
+  function navIconSvg(name) {
+    var inner = NAV_ICON_PATHS[name] || '<circle cx="12" cy="12" r="8"/>';
+    return '<svg viewBox="0 0 24 24" aria-hidden="true">' + inner + '</svg>';
+  }
   function addPage(name, label, eyebrow, description) {
     var main = $("main"), nav = $(".sidebar .nav");
     if (!main || !nav) return null;
     if ($("#page-" + name)) return $("#page-" + name);
     var item = document.createElement("button");
     item.type = "button"; item.dataset.page = name; item.className = "";
-    item.innerHTML = '<span class="nav-number">' + String(nav.querySelectorAll("[data-page]").length + 1).padStart(2, "0") + '</span><span>' + label + '</span>';
+    item.innerHTML = navIconSvg(name) + '<span>' + label + '</span>';
     item.addEventListener("click", function () { navigate(name); });
     nav.appendChild(item);
     var page = el("section", "page"); page.id = "page-" + name;
