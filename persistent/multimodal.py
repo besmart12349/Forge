@@ -35,6 +35,10 @@ MIME_EXTENSIONS = {
     "audio/mp4": ".m4a", "audio/flac": ".flac", "audio/ogg": ".ogg",
     "audio/webm": ".webm",
 }
+AUDIO_MIME_FORMATS = {
+    "audio/wav": "wav", "audio/mpeg": "mp3", "audio/mp4": "m4a",
+    "audio/flac": "flac", "audio/ogg": "ogg", "audio/webm": "webm",
+}
 MEDIA_ID_RE = re.compile(r"^[0-9a-f]{32}$")
 DATA_URI_RE = re.compile(r"^data:([a-zA-Z0-9.+-]+/[a-zA-Z0-9.+-]+);base64,([A-Za-z0-9+/=]+)$", re.DOTALL)
 
@@ -55,10 +59,17 @@ class MediaStore:
             pass
 
     def save(self, kind: str, mime_type: str, payload: bytes, audio_format: str | None = None) -> dict[str, Any]:
-        if kind == "image" and mime_type not in IMAGE_MIME_TYPES:
-            raise MultimodalInputError("Unsupported image media type: " + mime_type)
-        if kind == "audio" and audio_format not in AUDIO_FORMATS:
-            raise MultimodalInputError("Unsupported audio format: " + str(audio_format))
+        if kind not in {"image", "audio"}:
+            raise MultimodalInputError("Media kind must be image or audio.")
+        if kind == "image":
+            if mime_type not in IMAGE_MIME_TYPES:
+                raise MultimodalInputError("Unsupported image media type: " + str(mime_type))
+            if audio_format is not None:
+                raise MultimodalInputError("Image attachments cannot declare an audio format.")
+        else:
+            expected_format = AUDIO_MIME_FORMATS.get(mime_type)
+            if expected_format is None or audio_format != expected_format:
+                raise MultimodalInputError("Audio MIME type and format must describe the same encoding.")
         limit = MAX_IMAGE_BYTES if kind == "image" else MAX_AUDIO_BYTES
         if not payload or len(payload) > limit:
             raise MultimodalInputError("Media attachment is empty or exceeds its size limit.")
@@ -95,6 +106,10 @@ class MediaStore:
         }
         if mime_type not in allowed_mimes:
             raise MultimodalInputError("Invalid Continuum media MIME type.")
+        if kind == "audio" and reference.get("format") != AUDIO_MIME_FORMATS[mime_type]:
+            raise MultimodalInputError("Invalid Continuum audio format for its MIME type.")
+        if kind == "image" and reference.get("format") is not None:
+            raise MultimodalInputError("Image media references cannot declare an audio format.")
         matches = list(self.root.glob(media_id + ".*"))
         if len(matches) != 1:
             raise MultimodalInputError("Continuum media attachment is missing or ambiguous.")
@@ -334,7 +349,7 @@ def materialize_content_references(content: Any, store: MediaStore | None = None
             }})
         else:
             result.append({"type": "input_audio", "input_audio": {
-                "data": encoded, "format": block.get("format", "wav"),
+                "data": encoded, "format": block["format"],
             }})
     return result
 
