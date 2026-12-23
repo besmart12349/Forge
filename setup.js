@@ -433,14 +433,13 @@
     let cached = null;
     try { cached = JSON.parse(localStorage.getItem('forge.setup') || 'null'); } catch (_) { /* ignore */ }
     applySidebar(cached);
-    document.body.append(h('button', { id: 'fs-open', class: 'fs-btn alt', type: 'button', 'aria-label': 'Open profile and setup settings', onclick: open }, 'Profile & setup'));
     try {
       const s = await api('GET');
       window.forgeProfile = s.profile;
       if (s.profile) localStorage.setItem('forge.setup', JSON.stringify(s.profile)); else localStorage.removeItem('forge.setup');
       applySidebar(s.profile);
       if (s.profile) window.dispatchEvent(new CustomEvent('forge:setup', { detail: s.profile }));
-      // Startup no longer opens this menu; it opens from the "Profile & setup" button.
+      // Startup does not open this menu. It opens from the sidebar profile footer.
     } catch (_) { /* server unreachable; leave the UI alone */ }
   }
   document.readyState === 'loading' ? document.addEventListener('DOMContentLoaded', init) : init();
