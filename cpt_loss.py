@@ -78,6 +78,16 @@ def _chunk_loss_fn(targets, mask):
     return chunk_loss_sum
 
 
+def _raise_if_no_target_tokens(ntoks) -> None:
+    """Raise for an all-masked batch when its count can be read; skip inside MLX transforms."""
+    try:
+        count = ntoks.item()
+    except (ValueError, RuntimeError):
+        return  # traced by an MLX transform: values are not available here
+    if count <= 0:
+        raise ValueError("Forge CPT batch contains no target tokens after the sequence mask.")
+
+
 def chunked_cpt_loss(model, batch, lengths, chunk_tokens=None):
     """Drop-in replacement for mlx_lm.tuner.trainer.default_loss.
 
@@ -109,11 +119,11 @@ def chunked_cpt_loss(model, batch, lengths, chunk_tokens=None):
     steps = mx.arange(1, seq_len + 1)
     mask = mx.logical_and(steps >= lengths[:, 0:1], steps <= lengths[:, 1:])
     ntoks = mask.sum()
-    # An all-masked batch would otherwise silently produce NaN loss and poison
-    # the optimizer state. This single scalar check is cheap relative to a step.
-    mx.eval(ntoks)
-    if int(ntoks.item()) <= 0:
-        raise ValueError("Forge CPT batch contains no target tokens after the sequence mask.")
+    # An all-masked batch would otherwise produce NaN loss and poison the optimizer state.
+    # The denominator is clamped below, so NaN is impossible either way. The explicit
+    # error is raised whenever values are concrete (eager calls); inside an MLX
+    # transform (grad, compile) values cannot be read, so the check is skipped there.
+    _raise_if_no_target_tokens(ntoks)
 
     rows = batch_size * seq_len
     flat_hidden = hidden.reshape(rows, width)
@@ -125,7 +135,11 @@ def chunked_cpt_loss(model, batch, lengths, chunk_tokens=None):
         end = min(start + chunk, rows)
         chunk_loss = _chunk_loss_fn(flat_targets[start:end], flat_mask[start:end])
         total = total + chunk_loss(weight, flat_hidden[start:end])
-    return total / ntoks, ntoks
+    return total / mx.maximum(ntoks, 1), ntoks
+
+
+# Set by cpt_train.py for --fine-tune-type full: unfreeze every tensor before training.
+UNFREEZE_ALL = False
 
 
 def install() -> bool:
@@ -150,6 +164,11 @@ def install() -> bool:
 
     def train_with_chunked_loss(*args, **kwargs):
         kwargs.setdefault("loss", chunked_cpt_loss)
+        model = args[0] if args else kwargs.get("model")
+        if UNFREEZE_ALL and model is not None:
+            # mlx-lm's full mode unfreezes only the transformer layers, leaving the embeddings,
+            # final norm, and LM head frozen. A full run must update every weight.
+            model.unfreeze()
         return original_train(*args, **kwargs)
 
     trainer_module.train = train_with_chunked_loss

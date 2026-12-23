@@ -34,7 +34,13 @@ def fit_rows_to_context(argv: list[str]) -> None:
         raise RuntimeError("Forge CPT could not find train.jsonl in the prepared run data.")
     try:
         from mlx_lm.utils import load_tokenizer
-        tokenizer = load_tokenizer(args.model)
+        # mlx-lm 0.25 needs a Path; newer releases resolve Hugging Face IDs in get_model_path.
+        try:
+            from mlx_lm.utils import get_model_path
+            model_path = get_model_path(args.model)
+        except ImportError:
+            model_path = pathlib.Path(args.model)
+        tokenizer = load_tokenizer(model_path)
     except Exception as exc:
         raise RuntimeError(
             f"Forge CPT cannot verify the selected model tokenizer; refusing to train "
@@ -66,5 +72,9 @@ if __name__ == "__main__":
             "Forge CPT's memory-efficient loss could not be installed for this mlx-lm version; "
             "training was stopped rather than unexpectedly allocating full vocabulary logits."
         )
+    import cpt_loss
+    flags = sys.argv[1:]
+    if "--fine-tune-type" in flags and flags.index("--fine-tune-type") + 1 < len(flags):
+        cpt_loss.UNFREEZE_ALL = flags[flags.index("--fine-tune-type") + 1] == "full"
     from mlx_lm import lora
     lora.main()

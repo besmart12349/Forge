@@ -389,6 +389,22 @@ def _build_fmt_scratch_model(kernel: str, scratch_dir: Path, seed: int) -> None:
         raise RuntimeError(lines[-1] if lines else "initialiser exited with code " + str(result.returncode))
 
 
+def _safetensors_keys(path: Path) -> set[str] | None:
+    """Tensor names from a safetensors header, read without loading any weights."""
+    try:
+        total = path.stat().st_size
+        with path.open("rb") as handle:
+            size = int.from_bytes(handle.read(8), "little")
+            if size <= 0 or size > total - 8 or size > 100_000_000:
+                return None  # not a safetensors file
+            header = json.loads(handle.read(size))
+    except (OSError, ValueError):
+        return None
+    if not isinstance(header, dict):
+        return None
+    return {name for name in header if name != "__metadata__"}
+
+
 def _finalize_fmt_model(job: dict[str, Any], adapter_dir: Path) -> None:
     """Publish a finished FMT run as a standalone model folder.
 
@@ -402,6 +418,13 @@ def _finalize_fmt_model(job: dict[str, Any], adapter_dir: Path) -> None:
     try:
         if not weights.is_file() or not (scratch / "config.json").is_file():
             raise OSError("the trained weights or the scratch model folder are missing")
+        # Full fine-tuning saves trainable_parameters(). A partial file would publish a model
+        # that silently loads with missing tensors, so every tensor must be present.
+        expected = _safetensors_keys(scratch / "model.safetensors")
+        produced = _safetensors_keys(weights)
+        if expected is None or produced is None or produced != expected:
+            raise OSError("the trained weights do not match the model (%s of %s tensors)"
+                          % (len(produced or ()), len(expected or ())))
         target.mkdir(parents=True, exist_ok=True)
         for name in MODEL_SUPPORT_FILES:
             if (scratch / name).is_file():

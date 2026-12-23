@@ -21,6 +21,13 @@ import fmt_init  # stdlib-only at import time
 import server  # noqa: E402
 
 
+def write_safetensors(path, names):
+    """Write a valid safetensors file (header only, zero-size tensors) for the given tensor names."""
+    header = {name: {"dtype": "F32", "shape": [0], "data_offsets": [0, 0]} for name in names}
+    raw = json.dumps(header).encode("utf-8")
+    path.write_bytes(len(raw).to_bytes(8, "little") + raw)
+
+
 def mlx_available() -> bool:
     return importlib.util.find_spec("mlx") is not None
 
@@ -57,7 +64,8 @@ class PublishFmtModelTests(unittest.TestCase):
         self.run_dir = self.tmp / "run"
         self.adapters = self.run_dir / "adapters"
         self.adapters.mkdir(parents=True)
-        (self.adapters / "adapters.safetensors").write_bytes(b"weights")
+        write_safetensors(self.adapters / "adapters.safetensors", ["model.embed_tokens.weight", "model.norm.weight"])
+        write_safetensors(self.scratch / "model.safetensors", ["model.embed_tokens.weight", "model.norm.weight"])
 
     def tearDown(self):
         import shutil
@@ -67,11 +75,19 @@ class PublishFmtModelTests(unittest.TestCase):
         job = {"scratch_model_path": str(self.scratch), "logs": []}
         server._finalize_fmt_model(job, self.adapters)
         model = self.run_dir / "model"
-        self.assertEqual((model / "model.safetensors").read_bytes(), b"weights")
+        self.assertTrue((model / "model.safetensors").is_file())
         self.assertTrue((model / "config.json").is_file())
         self.assertTrue((model / "tokenizer.json").is_file())
         self.assertFalse((model / "unrelated.bin").exists())
         self.assertEqual(job["fmt_model_path"], str(model))
+
+    def test_partial_weights_are_not_published(self):
+        write_safetensors(self.adapters / "adapters.safetensors", ["model.embed_tokens.weight"])
+        job = {"scratch_model_path": str(self.scratch), "logs": []}
+        server._finalize_fmt_model(job, self.adapters)
+        self.assertNotIn("fmt_model_path", job)
+        self.assertIn("do not match", job["logs"][-1]["text"])
+        self.assertFalse((self.run_dir / "model" / "model.safetensors").exists())
 
     def test_missing_weights_are_logged_not_raised(self):
         (self.adapters / "adapters.safetensors").unlink()
