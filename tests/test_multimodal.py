@@ -146,6 +146,14 @@ class MultimodalInputTests(unittest.TestCase):
             with self.assertRaisesRegex(MultimodalInputError, "same encoding"):
                 store.save("audio", "audio/wav", b"audio", "mp3")
 
+    def test_media_store_rejects_non_string_reference_metadata(self):
+        with tempfile.TemporaryDirectory() as temp:
+            store = MediaStore(temp)
+            with self.assertRaisesRegex(MultimodalInputError, "Invalid Continuum media type"):
+                store.read({"media_id": "a" * 32, "kind": [], "mime_type": "image/png"})
+            with self.assertRaisesRegex(MultimodalInputError, "Invalid Continuum media MIME type"):
+                store.read({"media_id": "a" * 32, "kind": "image", "mime_type": []})
+
     def test_media_store_rejects_corrupted_audio_reference_format(self):
         with tempfile.TemporaryDirectory() as temp:
             store = MediaStore(temp)
