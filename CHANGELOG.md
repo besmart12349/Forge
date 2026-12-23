@@ -5,6 +5,7 @@
 - FMT is local MLX only. It requires the CPT objective and full fine-tuning, accepts a learning rate of at most 0.01 (random weights need far more than the 0.00005 cap used for pretrained models), and cannot resume from a checkpoint or train vision models.
 - **Claude MCP server.** `forge_mcp.py` lets Claude (desktop app or Claude Code) drive the local Forge app through its HTTP API. Every write needs `confirm=true`. See `docs/FORGE_MCP.md`.
 - Version is now 0.8.1 in the server, `package.json`, and the macOS packaging files.
+- **Startup.** The profile and setup menu no longer opens automatically; use the "Profile & setup" button. A small update announcement with the Forge logo appears once per version instead.
 
 ## Continuum runtime hardening (v0.8.1)
 

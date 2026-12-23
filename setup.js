@@ -440,7 +440,7 @@
       if (s.profile) localStorage.setItem('forge.setup', JSON.stringify(s.profile)); else localStorage.removeItem('forge.setup');
       applySidebar(s.profile);
       if (s.profile) window.dispatchEvent(new CustomEvent('forge:setup', { detail: s.profile }));
-      if (!s.completed) open();
+      // Startup no longer opens this menu; it opens from the "Profile & setup" button.
     } catch (_) { /* server unreachable; leave the UI alone */ }
   }
   document.readyState === 'loading' ? document.addEventListener('DOMContentLoaded', init) : init();
