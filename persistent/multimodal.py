@@ -59,15 +59,15 @@ class MediaStore:
             pass
 
     def save(self, kind: str, mime_type: str, payload: bytes, audio_format: str | None = None) -> dict[str, Any]:
-        if kind not in {"image", "audio"}:
+        if not isinstance(kind, str) or kind not in ("image", "audio"):
             raise MultimodalInputError("Media kind must be image or audio.")
         if kind == "image":
-            if mime_type not in IMAGE_MIME_TYPES:
+            if not isinstance(mime_type, str) or mime_type not in IMAGE_MIME_TYPES:
                 raise MultimodalInputError("Unsupported image media type: " + str(mime_type))
             if audio_format is not None:
                 raise MultimodalInputError("Image attachments cannot declare an audio format.")
         else:
-            expected_format = AUDIO_MIME_FORMATS.get(mime_type)
+            expected_format = AUDIO_MIME_FORMATS.get(mime_type) if isinstance(mime_type, str) else None
             if expected_format is None or audio_format != expected_format:
                 raise MultimodalInputError("Audio MIME type and format must describe the same encoding.")
         limit = MAX_IMAGE_BYTES if kind == "image" else MAX_AUDIO_BYTES
@@ -99,12 +99,12 @@ class MediaStore:
         mime_type = reference.get("mime_type")
         if not isinstance(media_id, str) or not MEDIA_ID_RE.fullmatch(media_id):
             raise MultimodalInputError("Invalid Continuum media reference.")
-        if kind not in {"image", "audio"}:
+        if not isinstance(kind, str) or kind not in ("image", "audio"):
             raise MultimodalInputError("Invalid Continuum media type.")
         allowed_mimes = IMAGE_MIME_TYPES if kind == "image" else {
             "audio/wav", "audio/mpeg", "audio/mp4", "audio/flac", "audio/ogg", "audio/webm"
         }
-        if mime_type not in allowed_mimes:
+        if not isinstance(mime_type, str) or mime_type not in allowed_mimes:
             raise MultimodalInputError("Invalid Continuum media MIME type.")
         if kind == "audio" and reference.get("format") != AUDIO_MIME_FORMATS[mime_type]:
             raise MultimodalInputError("Invalid Continuum audio format for its MIME type.")
