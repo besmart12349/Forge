@@ -136,6 +136,32 @@ class MultimodalInputTests(unittest.TestCase):
             hydrated = materialize_messages(decoded, store)
             self.assertEqual(hydrated[0]["content"][1]["image_url"]["url"], original)
 
+    def test_media_store_rejects_unknown_kinds_and_mismatched_audio_metadata(self):
+        with tempfile.TemporaryDirectory() as temp:
+            store = MediaStore(temp)
+            with self.assertRaisesRegex(MultimodalInputError, "kind must be image or audio"):
+                store.save("video", "video/mp4", b"video")
+            with self.assertRaisesRegex(MultimodalInputError, "same encoding"):
+                store.save("audio", "audio/mpeg", b"audio", "wav")
+            with self.assertRaisesRegex(MultimodalInputError, "same encoding"):
+                store.save("audio", "audio/wav", b"audio", "mp3")
+
+    def test_media_store_rejects_corrupted_audio_reference_format(self):
+        with tempfile.TemporaryDirectory() as temp:
+            store = MediaStore(temp)
+            reference = store.save("audio", "audio/wav", b"audio-payload", "wav")
+            reference["format"] = "mp3"
+            with self.assertRaisesRegex(MultimodalInputError, "Invalid Continuum audio format"):
+                materialize_messages([{"role": "user", "content": [reference]}], store)
+
+    def test_media_store_rejects_image_reference_with_audio_format(self):
+        with tempfile.TemporaryDirectory() as temp:
+            store = MediaStore(temp)
+            reference = store.save("image", "image/png", b"image-payload")
+            reference["format"] = "wav"
+            with self.assertRaisesRegex(MultimodalInputError, "cannot declare an audio format"):
+                materialize_messages([{"role": "user", "content": [reference]}], store)
+
     def test_text_only_input_remains_backward_compatible(self):
         self.assertEqual(normalize_content("Hello."), "Hello.")
         self.assertEqual(content_text("Hello."), "Hello.")
