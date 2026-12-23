@@ -16,7 +16,8 @@
     { id: "lora", label: "LoRA", color: "#2f6fdb", ft: "lora", text: "Small adapter layers on a full-precision base. Fast, small files, a good default." },
     { id: "qlora", label: "QLoRA", color: "#1f9d62", ft: "lora", text: "LoRA on a 4-bit quantized base model. Lowest memory use." },
     { id: "full", label: "Full fine-tune", color: "#d6a100", ft: "full", text: "Updates every weight. Most memory. Forge caps the learning rate." },
-    { id: "dora", label: "DoRA", color: "#7a4fd1", ft: "dora", text: "Weight-decomposed LoRA. Compare it experimentally against LoRA." }
+    { id: "dora", label: "DoRA", color: "#7a4fd1", ft: "dora", text: "Weight-decomposed LoRA. Compare it experimentally against LoRA." },
+    { id: "fmt", label: "FMT · from scratch", color: "#b5482b", ft: "full", text: "Full Model Training. Builds a literal model from the kernel architecture with random weights, then trains it with CPT on all weights. The kernel weights are discarded." }
   ];
   var METHOD_BY_ID = {};
   METHODS.forEach(function (m) { METHOD_BY_ID[m.id] = m; });
@@ -113,6 +114,13 @@
     chosen = id;
     var ft = $("fineTuneType");
     if (ft.value !== m.ft) { ft.value = m.ft; ft.dispatchEvent(new Event("change")); }
+    if (m.id === "fmt") {
+      var objective = $("trainingMode");
+      if (objective.value !== "cpt") { objective.value = "cpt"; objective.dispatchEvent(new Event("change")); }
+      var fmtLr = $("learningRate");
+      fmtLr.value = "0.0003";
+      fmtLr.dispatchEvent(new Event("input"));
+    }
     if (m.id === "full") {
       var lr = $("learningRate");
       if (Number(lr.value) > 0.00005) { lr.value = "0.00002"; lr.dispatchEvent(new Event("input")); }
@@ -210,6 +218,7 @@
     var model = $("trainModel").value || "";
     if (id === "qlora" && !/4bit/i.test(model)) notes.push("Your base model name has no 4bit, so pick a 4-bit model ID to get the memory savings.");
     if (id === "full") notes.push("Learning rate is capped at 0.00005 for full fine-tuning.");
+    if (id === "fmt") notes.push("Needs a kernel model for its architecture and tokenizer; its weights are not used. Trains raw text with CPT, so expect a long run.");
     picker.hint.textContent = notes.join(" ");
   }
 
@@ -671,6 +680,7 @@
       learning_rate: Number($("learningRate").value),
       fine_tune_type: $("fineTuneType").value,
       training_mode: $("trainingMode").value,
+      from_scratch: currentMethodId() === "fmt",
       vision_training_enabled: $("enableVisionTraining").checked,
       max_seq_length: (window.forgeIsMlxVlmSelection && window.forgeIsMlxVlmSelection()) ? null : ($("maxSeqLength").value ? Number($("maxSeqLength").value) : null),
       save_every: $("saveEvery").value ? Number($("saveEvery").value) : null,

@@ -1,4 +1,12 @@
-## Continuum runtime hardening (unreleased)
+## v0.8.1: FMT and the Claude MCP server
+
+- **FMT (Full Model Training).** New option in the training method picker. FMT takes a kernel model (a local folder or Hugging Face model ID), keeps its architecture and tokenizer, discards its weights, and initialises a literal model with random weights (normal, standard deviation 0.02, for every 2-D weight). That model is trained with continued pretraining (CPT) on raw text using full-weight updates.
+- A finished FMT run publishes a standalone `model/` folder in the run directory: `config.json`, tokenizer files, `model.safetensors`, and `fmt_manifest.json`.
+- FMT is local MLX only. It requires the CPT objective and full fine-tuning, accepts a learning rate of at most 0.01 (random weights need far more than the 0.00005 cap used for pretrained models), and cannot resume from a checkpoint or train vision models.
+- **Claude MCP server.** `forge_mcp.py` lets Claude (desktop app or Claude Code) drive the local Forge app through its HTTP API. Every write needs `confirm=true`. See `docs/FORGE_MCP.md`.
+- Version is now 0.8.1 in the server, `package.json`, and the macOS packaging files.
+
+## Continuum runtime hardening (v0.8.1)
 
 - **Memory writes require a request.** `remember_fact` is authorized only by an imperative save/remember request. Questions such as "Do you remember that film?" and mentions of the word no longer authorize a write.
 - **Explicit work windows only.** Deadlines are inferred only from anchored phrases ("for 2 hours", "spend 3 days"). Descriptive quantities such as "a 90-minute lecture" no longer create deadline-governed tasks, and the OpenAI-compatible perseverance path never infers a deadline from conversation text.
@@ -11,7 +19,7 @@
 - **Lifecycle and streaming.** Background workers survive a superseded lease, the scheduler survives database errors, and disconnected streams no longer leave a blocked thread.
 - Added regression tests in `tests/test_continuum_hardening.py`.
 
-## Expanded training-data ingestion (unreleased)
+## Expanded training-data ingestion (v0.8.1)
 
 - Added ShareGPT and Alpaca/Dolly normalization plus common question/answer and input/output aliases across JSONL, JSON, CSV/TSV, Parquet, and Arrow/Feather.
 - Added Arrow IPC and Feather readers, gzip-compressed JSONL/NDJSON/JSON/CSV/TSV/text, and JSON wrappers such as `train`, `data`, `examples`, `records`, and `rows`.
@@ -19,7 +27,7 @@
 - Preference records with `chosen`/`rejected` pairs receive an explicit unsupported-DPO error instead of being misread as SFT.
 - Added regression tests for schema normalization, compressed files, document extraction, and slide ordering.
 
-## Reasoning preservation and effort controls (unreleased)
+## Reasoning preservation and effort controls (v0.8.1)
 
 - Added dataset recognition for inline think spans, assistant reasoning fields, and analysis/reasoning channels.
 - Added reasoning-aware SFT validation and bounded Preserve/Low/Medium/High/Ultra training-data emphasis. Rebalancing is deterministic, train-split-only, capped per source example, and recorded in run metadata. Analysis-only examples are not oversampled; reasoning examples must also contain a final assistant answer.
@@ -27,7 +35,7 @@
 - Added Auto/Low/Medium/High/Ultra inference effort. Model chat templates receive only declared `reasoning_effort` or `enable_thinking` controls; unsupported templates retain defaults. OpenAI-compatible endpoints receive the optional effort field; generic Ollama runs retain model defaults.
 - Added regression tests for reasoning detection, train-only emphasis, structured-row normalization, and template-aware effort fallbacks.
 
-## Experimental Forge Ternary export (unreleased)
+## Experimental Forge Ternary export (v0.8.1)
 
 - Added a Forge Ternary export option after local adapter fusion. It stores eligible matrix weights as four packed 2-bit ternary codes per byte plus FP16 per-group scales.
 - Added group-size, threshold, and embedding/output-head plus vision/image preservation controls. Normalization weights, biases, and non-matrix tensors remain unmodified.
@@ -36,30 +44,30 @@
 - Added focused tests for code packing, decoding, quantization shape, threshold validation, and protected tensor selection.
 - Hardened export integrity: MLX packed weights are now matched with their scales and biases across all safetensors shards (previously a split weight was silently kept unquantized). Verification scans every ternary tensor for reserved code 3, non-zero padding codes, and non-finite or negative FP16 scales.
 
-## Lower memory for local continued pretraining (unreleased)
+## Lower memory for local continued pretraining (v0.8.1)
 
 - **Chunked CPT loss.** mlx-lm's default loss builds the full `[batch, seq, vocab]` logits tensor. For a 0.8B model with a large vocabulary that tensor, its softmax and its gradient dominate peak memory, and gradient checkpointing does not reduce it. Local CPT now runs through `cpt_train.py`, which uses `cpt_loss.py`: cross-entropy over token chunks, with each chunk recomputed in the backward pass. The maths is unchanged; the unit tests check loss and gradients against mlx-lm's default loss for tied and untied heads, and verify that unsupported LM-head layouts are rejected before training rather than falling back to the higher-memory default loss.
 - **Measured on CPU MLX, not on a Mac yet.** With a 50k vocabulary and 1,024 tokens, peak memory fell from about 1.76 GiB to about 1.0 GiB in a synthetic test. Validate peak memory on Apple silicon before relying on it.
 - **Scope.** Applies to local MLX CPT only; SFT, vision, and remote CUDA runs are unchanged. The Unsloth kernels that inspired this are Triton/CUDA and do not run on Metal, so this is a rewrite of the algorithm in MLX.
 
-## Smaller training context windows (unreleased)
+## Smaller training context windows (v0.8.1)
 
 - **2K, 4K, 8K, and 16K options added, and the default lowered to 2K.** The first version of the context-window setting offered 32K as its smallest size; a Qwen3.5-0.8B run on a 24 GB Mac then failed twice with a Metal out-of-memory error, and the 32K floor was the prime suspect (it could not be ruled out from the run record available). The six larger options are unchanged. The memory note now recommends gradient checkpointing from 32K up.
 
-## Full notification system (unreleased)
+## Full notification system (v0.8.1)
 
 - **One lifecycle, end to end.** Starting training posts a persistent "Training started" notification that stays pinned in the panel (and as a system notification that waits for interaction) until the run finishes, fails, or is dismissed; the panel entry updates in place with step, progress, and a remaining-time estimate. A "Training halfway" notification fires once at 50% with the same estimate. Completion, failure, and cancellation replace the persistent entry with a final notification (training completions still include the exact parameter count).
 - **Model downloads with real progress.** The Compute page can download a Hugging Face model (`POST /api/models/download`, `GET /api/downloads`): a progress entry updates in place as "Model downloading X%", then becomes "Model download complete" (or a failure notification with the error). Downloads that arrive outside Forge are still detected by the 15-second cache refresh, without double-notifying a download Forge itself started.
 - **Remaining-time estimates.** `/api/jobs` and `/api/jobs/{id}` now include `elapsed_seconds` and `eta_seconds` for active jobs, computed server-side from the start time and current progress rate (no estimate when progress is 0 or the job looks stale). The Train monitors and the notification panel show the estimate as "about N min left".
 - **Smarter system-alert triggering.** Browser alerts fire when the tab is hidden *or* the Forge window is not focused, are replaced in place by tag (one live notification per job/download, closed when it finishes), and progress alerts only re-fire at 25% milestones instead of on every update. Enabling browser alerts now shows a confirmation system notification so the permission result is visible immediately. Download progress state is in-memory only; a server restart clears in-flight entries and the cache listing remains the source of truth.
 
-## Configurable training context window (unreleased)
+## Configurable training context window (v0.8.1)
 
 - **The Train page now has a Context window setting** with 32K, 64K, 128K, 200K, 500K, and 1M tokens (later extended with 2K–16K options and a 2K default; see "Smaller training context windows" above), replacing the free-form max-sequence-length number field. The choice is sent as `max_seq_length` on every training run and applies to both SFT and CPT on local MLX, and to the remote CUDA worker, which receives the same `--max-seq-length` value.
 - **Only the six offered values are accepted.** Requests carrying any other `max_seq_length` are rejected with a validation error. When no value is supplied (older API callers), the previous behaviour is unchanged: CPT defaults to 2048 and SFT passes no `--max-seq-length`.
 - **Larger windows need much more memory.** The form notes that gradient checkpointing should be turned on for 128K and above, and that the base model's own context limit may be smaller than the largest options. CPT document chunking is unchanged.
 
-## Exact parameter count after training (unreleased)
+## Exact parameter count after training (v0.8.1)
 
 - **Completed runs now list the exact number of model parameters**, down to the single parameter with thousands separators (e.g. `1,544,320,000`), in the Run output, the training monitors, the Fine-tuned models list, and the completion notification. The run record stores `total_parameters` plus `base_parameters` and `adapter_parameters`, so the count survives a server restart.
 - **Counting is exact, never estimated.** Base weights are counted from safetensors headers without loading or downloading weights. Quantized MLX models are unpacked to their logical shape from the config's quantization bits/group size (scales/biases are quantization metadata, not parameters); tied weights stored once are counted once; rotary buffers are excluded. LoRA/DoRA totals are base + adapter; full fine-tuning totals are the base count, since the adapter file holds the full weights.
@@ -97,7 +105,7 @@
 
 ### Not verified on hardware
 - A real MLX training run with the live monitors, AutoTrain end to end, and the Docker Desktop install path on macOS. The monitors were checked in a headless browser with synthetic job data.
-## Model cache fixes and cache controls (unreleased)
+## Model cache fixes and cache controls (v0.8.1)
 
 - **Cached models no longer drop randomly.** `cached_models()` hardcoded `~/.cache/huggingface/hub`, ignoring `HF_HUB_CACHE`/`HF_HOME`, so models downloaded to another cache never appeared. It now resolves the cache the same way huggingface_hub does.
 - **Model ids no longer corrupt or vanish.** The old code replaced every `--` with `/`, turning `org/model--v2` into the undownloadable `org/model/v2`, and its `models--*--*` glob dropped single-segment ids like `gpt2`. Ids are now decoded by splitting on the first `--` only, and single-segment ids are kept.
@@ -105,7 +113,7 @@
 - **Exported models are now listed.** Complete model folders in `forge-data/models` (MLX fusions) are included in the picker, not just Hugging Face cache entries.
 - **Cache controls (Compute page + API).** `GET /api/cache` lists every cached model with source, path, size, completeness, and pin state. Pin a model to protect it, delete a single cached model (pinned models refuse deletion until unpinned), and `POST /api/cache/cleanup` removes only incomplete downloads — never a complete or pinned model. Pins live in `forge-data/cache-pins.json`.
 
-## CPT now accepts Q+A datasets (unreleased)
+## CPT now accepts Q+A datasets (v0.8.1)
 
 - **CPT no longer requires text-only rows.** Chat (`messages`), prompt/completion, and Q+A (`user` + `assistant`) datasets are converted to plain text before training: chat rows become `User: …` / `Assistant: …` blocks in order, prompt/completion rows become prompt followed by completion, and Q+A rows become `User: …` / `Assistant: …`. Converted chunks carry only a `text` field, so mlx-lm still trains CPT with loss on the full sequence. Mixed-format datasets can train together as CPT; SFT still requires one format. Vision rows are still rejected for CPT, and CPT is still local MLX only.
 

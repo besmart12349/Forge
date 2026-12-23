@@ -13,6 +13,7 @@ from pydantic import BaseModel, Field, field_validator
 
 from bench_scoring import compare_predictions
 from cpt_data import write_cpt_jsonl_stream
+from fmt_init import FMT_MAX_LEARNING_RATE, MODEL_SUPPORT_FILES
 from dataset_ingest import (
     DOCUMENT_EXTENSIONS, SUPPORTED_UPLOAD_SUFFIXES, arrow_dicts,
     csv_dicts as ingest_csv_dicts, dataset_suffix, document_text,
@@ -31,7 +32,7 @@ ROOT = Path(__file__).resolve().parent
 DATA = Path(os.environ["FORGE_DATA_DIR"]).expanduser() if os.environ.get("FORGE_DATA_DIR") else ROOT / "forge-data"  # tests point this at a temp folder
 DATASETS, RUNS, MODELS, EVALUATIONS, EXPORTS = DATA / "datasets", DATA / "runs", DATA / "models", DATA / "evaluations", DATA / "exports"
 for folder in (DATASETS, RUNS, MODELS, EVALUATIONS, EXPORTS): folder.mkdir(parents=True, exist_ok=True)
-FORGE_VERSION = "0.3.0"
+FORGE_VERSION = "0.8.1"
 app = FastAPI(title="Forge — Persistent internal engine", version=FORGE_VERSION, telemetry={"logs": False})
 SERVER_INSTANCE_ID = uuid.uuid4().hex
 LOCK = threading.RLock()
@@ -333,7 +334,7 @@ def validate_rows(rows: list[dict[str, Any]]) -> tuple[str, list[str]]:
 
 def validate_training_mode(training_mode: str, dataset_format: str | None,
                              compute_target: str, fine_tune_type: str,
-                             learning_rate: float) -> str | None:
+                             learning_rate: float, from_scratch: bool = False) -> str | None:
     """Validate a Forge training mode. Returns an error string, or None if ok.
 
     CPT (continued pretraining) is loss on raw text, not instruction tuning:
@@ -357,10 +358,65 @@ def validate_training_mode(training_mode: str, dataset_format: str | None,
                 "It converts chat, prompt/completion, and Q+A rows to plain text first.")
     if compute_target != "local":
         return "CPT is local MLX only in Forge. Remote CUDA training is SFT LoRA only."
+    if from_scratch:
+        # FMT starts from random weights, so the cap that protects a pretrained
+        # model from forgetting does not apply; a higher ceiling does.
+        if learning_rate > FMT_MAX_LEARNING_RATE:
+            return "FMT trains from random weights and needs a learning rate of at most 0.01."
+        return None
     if fine_tune_type == "full" and learning_rate > 0.00005:
         return ("CPT full fine-tuning needs a low learning rate (at most 0.00005) "
                 "to avoid catastrophic forgetting. Use a lower rate, or LoRA/DoRA.")
     return None
+
+
+def _build_fmt_scratch_model(kernel: str, scratch_dir: Path, seed: int) -> None:
+    """Create a randomly initialised model folder from a kernel's architecture (FMT).
+
+    Runs in a child process so the model's memory is released when initialisation ends.
+    Raises RuntimeError with a one-line reason on any failure.
+    """
+    script = Path(__file__).resolve().parent / "fmt_init.py"
+    command = [sys.executable, str(script), kernel, str(scratch_dir), "--seed", str(seed)]
+    try:
+        result = subprocess.run(command, capture_output=True, text=True, timeout=1800)
+    except subprocess.TimeoutExpired as exc:
+        raise RuntimeError("model initialisation timed out") from exc
+    except OSError as exc:
+        raise RuntimeError("could not start the initialiser: " + str(exc)) from exc
+    if result.returncode != 0:
+        lines = (result.stderr or result.stdout or "").strip().splitlines()
+        raise RuntimeError(lines[-1] if lines else "initialiser exited with code " + str(result.returncode))
+
+
+def _finalize_fmt_model(job: dict[str, Any], adapter_dir: Path) -> None:
+    """Publish a finished FMT run as a standalone model folder.
+
+    Full fine-tuning saves every weight to adapters.safetensors, so that file becomes
+    model.safetensors beside the scratch config and tokenizer. A failure is logged and never
+    raised: the trained weights stay in the run folder either way.
+    """
+    scratch = Path(str(job.get("scratch_model_path") or ""))
+    weights = adapter_dir / "adapters.safetensors"
+    target = adapter_dir.parent / "model"
+    try:
+        if not weights.is_file() or not (scratch / "config.json").is_file():
+            raise OSError("the trained weights or the scratch model folder are missing")
+        target.mkdir(parents=True, exist_ok=True)
+        for name in MODEL_SUPPORT_FILES:
+            if (scratch / name).is_file():
+                shutil.copy2(scratch / name, target / name)
+        destination = target / "model.safetensors"
+        destination.unlink(missing_ok=True)
+        try:
+            os.link(weights, destination)
+        except OSError:
+            shutil.copy2(weights, destination)
+    except OSError as exc:
+        job["logs"].append({"time": now(), "text": "Could not publish the FMT model folder: " + str(exc)})
+        return
+    job["fmt_model_path"] = str(target)
+    job["logs"].append({"time": now(), "text": "FMT model folder saved: " + str(target)})
 
 
 def _stream_jsonl_rows(train_file: Path):
@@ -1370,6 +1426,8 @@ def start_job(job_id: str, command: list[str], env: dict[str, str] | None = None
                 job["logs"].append({"time": now(), "text": "Process finished with exit code " + str(code)})
                 if job.get("kind") == "training" and job["status"] == "completed":
                     adapter_dir = Path(job["adapter_path"]) if job.get("adapter_path") else RUNS / job_id / "adapters"
+                    if job.get("from_scratch"):
+                        _finalize_fmt_model(job, adapter_dir)
                     _finalize_training_parameter_count(job, adapter_dir)
                     job["logs"] = job["logs"][-500:]
                 if job.get("kind") in {"training", "evaluation", "export"}:
@@ -1696,6 +1754,7 @@ class TrainRequest(BaseModel):
     vision_training_enabled: bool = False
     max_seq_length: int | None = Field(default=None)
     save_every: int | None = Field(default=None, ge=1, le=100000)
+    from_scratch: bool = False
 
     @field_validator("reasoning_emphasis")
     @classmethod
@@ -2608,9 +2667,17 @@ def train(body: TrainRequest) -> dict[str, Any]:
     if body.fine_tune_type not in {"lora", "dora", "full"}:
         raise HTTPException(400, "Choose LoRA, DoRA, or full fine-tuning.")
     cpt_error = validate_training_mode(body.training_mode, combined_format,
-                                        body.compute_target, body.fine_tune_type, body.learning_rate)
+                                        body.compute_target, body.fine_tune_type, body.learning_rate,
+                                        body.from_scratch)
     if cpt_error:
         raise HTTPException(400, cpt_error)
+    if body.from_scratch:
+        if body.training_mode != "cpt" or body.fine_tune_type != "full":
+            raise HTTPException(400, "FMT builds a model from scratch and trains it with CPT on all weights. Choose the CPT objective and full fine-tuning.")
+        if body.compute_target != "local":
+            raise HTTPException(400, "FMT is local MLX only in Forge.")
+        if body.resume_run_id:
+            raise HTTPException(400, "FMT starts from random weights, so it cannot continue from a checkpoint.")
     controls_error = validate_training_controls(body.num_layers, body.validation_fraction, body.compute_target)
     if controls_error:
         raise HTTPException(400, controls_error)
@@ -2645,6 +2712,8 @@ def train(body: TrainRequest) -> dict[str, Any]:
     is_mlx_vlm = is_vision or is_ministral3
     if is_mlx_vlm and not body.vision_training_enabled:
         raise HTTPException(400, "Vision training is disabled. Enable Vision training (MLX-VLM) in the training settings to use image datasets or vision models.")
+    if body.from_scratch and is_mlx_vlm:
+        raise HTTPException(400, "FMT builds text models only. Choose a text-only kernel.")
     if is_mlx_vlm and body.training_mode == "cpt":
         raise HTTPException(400, "This model/data combination requires MLX-VLM SFT. CPT is not supported by the MLX-VLM training path.")
     if is_mlx_vlm and body.compute_target == "local" and body.fine_tune_type != "lora":
@@ -2741,6 +2810,17 @@ def train(body: TrainRequest) -> dict[str, Any]:
     needs_run_data = is_vision or body.training_mode == "cpt" or multi or body.validation_fraction > 0 or body.reasoning_emphasis != "preserve" or plan.get("force_materialize", False)
     data_dir = dataset_dir
     run_dir.mkdir(parents=True)
+    scratch_dir = None
+    if body.from_scratch:
+        # FMT: a literal model is initialised from the kernel's architecture before
+        # training. The kernel's weights are never loaded.
+        scratch_dir = run_dir / "scratch_model"
+        try:
+            _build_fmt_scratch_model(model_argument, scratch_dir, body.seed or 0)
+        except RuntimeError as exc:
+            shutil.rmtree(run_dir, ignore_errors=True)
+            raise HTTPException(422, "FMT could not build the model from the kernel: " + str(exc)) from exc
+        model_argument = str(scratch_dir)
     try:
         if needs_run_data:
             # Run-specific data folder: the shared dataset folder is never rewritten.
@@ -2834,7 +2914,7 @@ def train(body: TrainRequest) -> dict[str, Any]:
             command += ["--resume-adapter-file", str(resume_file)]
     effective_num_layers = body.num_layers if body.num_layers is not None else (-1 if body.fine_tune_type == "full" else None)
     effective_grad_checkpoint = body.grad_checkpoint or body.training_mode == "cpt"
-    meta = {"id": run_id, "model": body.model, "model_path": model_argument if model_argument != body.model else None, "training_backend": ("mlx_vlm" if is_mlx_vlm and body.compute_target == "local" else "mlx_lm" if body.compute_target == "local" else "transformers_peft"), "dataset_id": dataset_id, "dataset_ids": dataset_ids, "dataset_formats": known_formats, "cpt_converted_to_text": body.training_mode == "cpt", "iterations": body.iterations, "learning_rate": body.learning_rate, "batch_size": CPT_BATCH_SIZE if body.training_mode == "cpt" else body.batch_size, "fine_tune_type": body.fine_tune_type, "training_mode": body.training_mode, "reasoning_training": body.reasoning_training, "reasoning_emphasis": body.reasoning_emphasis, "think_rows": think["think_rows"], "think_blocks": think["think_blocks"], "reasoning_rows": think["reasoning_rows"], "reasoning_blocks": think["reasoning_blocks"], "reasoning_answer_rows": think["reasoning_answer_rows"], "reasoning_added_rows": plan.get("reasoning_added_rows", 0), "reasoning_train_percent": plan.get("reasoning_train_percent", 0.0), "vision_rows": vstats["vision_rows"], "image_refs": vstats["image_refs"], "max_seq_length": body.max_seq_length or (CPT_CONTEXT_WINDOW_DEFAULT if body.training_mode == "cpt" else None), "save_every": body.save_every or (10 if body.training_mode == "cpt" else None), "steps_per_report": body.steps_per_report, "seed": body.seed, "num_layers": effective_num_layers, "grad_checkpoint": effective_grad_checkpoint, "validation_fraction": body.validation_fraction, "steps_per_eval": body.steps_per_eval, "train_examples": train_examples, "valid_examples": valid_examples, "adapter_path": str(adapter_dir), "compute_target": body.compute_target, "memory_guard_enabled": body.compute_target == "local", "memory_reserve_gb": 4.0 if body.compute_target == "local" else None, "memory_cap_strategy": "dynamic MLX allocation ceiling with a 4 GB host reserve" if body.compute_target == "local" else None, "status": "queued", "base_parameters": None, "adapter_parameters": None, "total_parameters": None, "parameter_count_source": None, "parameter_count_error": None, "trained_tokens": None, "trained_tokens_approximate": False, "trained_tokens_offset": resume_token_offset, "trained_tokens_offset_approximate": resume_token_offset_approximate, "created_at": now()}
+    meta = {"id": run_id, "model": body.model, "model_path": model_argument if model_argument != body.model else None, "training_backend": ("mlx_vlm" if is_mlx_vlm and body.compute_target == "local" else "mlx_lm" if body.compute_target == "local" else "transformers_peft"), "dataset_id": dataset_id, "dataset_ids": dataset_ids, "dataset_formats": known_formats, "cpt_converted_to_text": body.training_mode == "cpt", "iterations": body.iterations, "learning_rate": body.learning_rate, "batch_size": CPT_BATCH_SIZE if body.training_mode == "cpt" else body.batch_size, "fine_tune_type": body.fine_tune_type, "training_mode": body.training_mode, "from_scratch": body.from_scratch, "scratch_model_path": str(scratch_dir) if scratch_dir else None, "reasoning_training": body.reasoning_training, "reasoning_emphasis": body.reasoning_emphasis, "think_rows": think["think_rows"], "think_blocks": think["think_blocks"], "reasoning_rows": think["reasoning_rows"], "reasoning_blocks": think["reasoning_blocks"], "reasoning_answer_rows": think["reasoning_answer_rows"], "reasoning_added_rows": plan.get("reasoning_added_rows", 0), "reasoning_train_percent": plan.get("reasoning_train_percent", 0.0), "vision_rows": vstats["vision_rows"], "image_refs": vstats["image_refs"], "max_seq_length": body.max_seq_length or (CPT_CONTEXT_WINDOW_DEFAULT if body.training_mode == "cpt" else None), "save_every": body.save_every or (10 if body.training_mode == "cpt" else None), "steps_per_report": body.steps_per_report, "seed": body.seed, "num_layers": effective_num_layers, "grad_checkpoint": effective_grad_checkpoint, "validation_fraction": body.validation_fraction, "steps_per_eval": body.steps_per_eval, "train_examples": train_examples, "valid_examples": valid_examples, "adapter_path": str(adapter_dir), "compute_target": body.compute_target, "memory_guard_enabled": body.compute_target == "local", "memory_reserve_gb": 4.0 if body.compute_target == "local" else None, "memory_cap_strategy": "dynamic MLX allocation ceiling with a 4 GB host reserve" if body.compute_target == "local" else None, "status": "queued", "base_parameters": None, "adapter_parameters": None, "total_parameters": None, "parameter_count_source": None, "parameter_count_error": None, "trained_tokens": None, "trained_tokens_approximate": False, "trained_tokens_offset": resume_token_offset, "trained_tokens_offset_approximate": resume_token_offset_approximate, "created_at": now()}
     (run_dir / "run.json").write_text(json.dumps(meta, indent=2), encoding="utf-8")
     with LOCK:
         JOBS[run_id] = {**meta, "kind": "training", "status": "queued", "progress": 0, "step": 0, "loss": None, "logs": []}

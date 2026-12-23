@@ -64,4 +64,4 @@ sh packaging/macos/sign-and-notarize.sh
 That signs the app with the hardened runtime + the entitlements in
 `entitlements.plist`, notarizes it, staples it, builds a signed DMG,
 notarizes and staples the DMG too. The resulting
-`Forge-0.3.0.dmg` opens on any Mac with no Gatekeeper bypass.
+`Forge-0.8.1.dmg` opens on any Mac with no Gatekeeper bypass.

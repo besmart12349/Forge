@@ -19,7 +19,7 @@
 #      NOTARY_PROFILE="ForgeNotary" \
 #      sh packaging/macos/sign-and-notarize.sh
 #
-# Output: ./Forge-0.3.0.dmg — signed, notarized, and stapled. Anyone can
+# Output: ./Forge-0.8.1.dmg — signed, notarized, and stapled. Anyone can
 # double-click the app inside it; Gatekeeper will allow it.
 set -e
 cd "$(dirname "$0")/../.."
@@ -39,10 +39,10 @@ xcrun notarytool submit Forge.app --keychain-profile "$NOTARY_PROFILE" --wait
 xcrun stapler staple Forge.app
 
 echo "Building signed DMG..."
-rm -f Forge-0.3.0.dmg
-hdiutil create -volname Forge -srcfolder Forge.app -ov -format UDZO Forge-0.3.0.dmg
-codesign --force --sign "$DEVELOPER_ID" Forge-0.3.0.dmg
+rm -f Forge-0.8.1.dmg
+hdiutil create -volname Forge -srcfolder Forge.app -ov -format UDZO Forge-0.8.1.dmg
+codesign --force --sign "$DEVELOPER_ID" Forge-0.8.1.dmg
 echo "Notarizing DMG..."
-xcrun notarytool submit Forge-0.3.0.dmg --keychain-profile "$NOTARY_PROFILE" --wait
-xcrun stapler staple Forge-0.3.0.dmg
-echo "Done: ./Forge-0.3.0.dmg is signed, notarized, and stapled."
+xcrun notarytool submit Forge-0.8.1.dmg --keychain-profile "$NOTARY_PROFILE" --wait
+xcrun stapler staple Forge-0.8.1.dmg
+echo "Done: ./Forge-0.8.1.dmg is signed, notarized, and stapled."
