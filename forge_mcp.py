@@ -272,7 +272,9 @@ def _downscale(path: Path, max_width: int) -> None:
 
 
 def _safe_segment(value: str) -> str:
-    if not re.fullmatch(r"[A-Za-z0-9._-]{1,200}", value or ""):
+    # IDs become one URL path segment. Bare dot segments are normalized by
+    # HTTP clients/servers and can change the route instead of naming a job.
+    if value in {".", ".."} or not re.fullmatch(r"[A-Za-z0-9._-]{1,200}", value or ""):
         raise ValueError("Invalid id.")
     return value
 
