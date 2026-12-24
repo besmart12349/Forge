@@ -123,8 +123,10 @@ class ForgeMcpTests(unittest.TestCase):
     def test_control_rejects_unknown_action_and_bad_ids(self) -> None:
         with self.assertRaises(ValueError):
             forge_mcp.forge_control_job("job-1", "explode", confirm=True)
-        with self.assertRaises(ValueError):
-            forge_mcp.forge_get_job("../../etc")
+        for bad_id in ("../../etc", ".", ".."):
+            with self.subTest(job_id=bad_id), self.assertRaises(ValueError):
+                forge_mcp.forge_get_job(bad_id)
+        self.assertEqual(self.fake.requests, [])
 
     def test_unreachable_forge_gives_a_clear_message(self) -> None:
         def refuse(request: httpx.Request) -> httpx.Response:
