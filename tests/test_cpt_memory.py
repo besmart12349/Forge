@@ -28,6 +28,21 @@ class LowMemoryProfileTests(unittest.TestCase):
         self.assertIn("--max-seq-length=2048", args)
         self.assertIn("--grad-checkpoint", args)
 
+    def test_repairs_missing_batch_value_without_swallowing_next_option(self):
+        args = low_memory_profile(["--batch-size", "--model", "example/model"])
+        self.assertEqual(args[:3], ["--batch-size", "1", "--model"])
+        self.assertEqual(args.count("--batch-size"), 1)
+
+    def test_forces_checkpoint_flag_once_even_when_disabled_or_repeated(self):
+        args = low_memory_profile([
+            "--grad-checkpoint=false",
+            "--grad-checkpoint",
+            "--no-grad-checkpoint",
+        ])
+        self.assertEqual(args.count("--grad-checkpoint"), 1)
+        self.assertNotIn("--grad-checkpoint=false", args)
+        self.assertNotIn("--no-grad-checkpoint", args)
+
 
 if __name__ == "__main__":
     unittest.main()
