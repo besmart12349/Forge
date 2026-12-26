@@ -1,4 +1,4 @@
-"Token-exact CPT preparation. Never let mlx-lm silently truncate a document."
+"""Token-exact CPT preparation. Never let mlx-lm silently truncate a document."""
 import json
 import os
 import pathlib
@@ -20,14 +20,17 @@ def _fsync_parent_dir(path: pathlib.Path) -> None:
             # Some filesystems do not support syncing directory descriptors.
             pass
     finally:
-        os.close(directory_fd)
+        try:
+            os.close(directory_fd)
+        except OSError:
+            pass
 
 
 def split_point(text: str) -> int:
     """Choose a whitespace boundary near the midpoint, or a hard midpoint."""
     middle = len(text) // 2
-    before = max(text.rfind(" ", 0, middle), text.rfind("\\n", 0, middle), text.rfind("\\t", 0, middle))
-    after_candidates = [p for p in (text.find(" ", middle), text.find("\\n", middle), text.find("\\t", middle)) if p >= 0]
+    before = max(text.rfind(" ", 0, middle), text.rfind("\n", 0, middle), text.rfind("\t", 0, middle))
+    after_candidates = [p for p in (text.find(" ", middle), text.find("\n", middle), text.find("\t", middle)) if p >= 0]
     after = min(after_candidates, key=lambda p: p - middle) if after_candidates else -1
     if before > 0 and (after < 0 or middle - before <= after - middle):
         return before
@@ -80,8 +83,8 @@ def iter_character_chunks(text: str, max_chars: int) -> Iterator[str]:
     while len(remaining) > limit:
         cut = max(
             remaining.rfind(" ", 0, limit + 1),
-            remaining.rfind("\\n", 0, limit + 1),
-            remaining.rfind("\\t", 0, limit + 1),
+            remaining.rfind("\n", 0, limit + 1),
+            remaining.rfind("\t", 0, limit + 1),
         )
         if cut < limit // 2:
             cut = limit
@@ -135,7 +138,7 @@ def write_cpt_jsonl_stream(
                         if not isinstance(text, str) or not text.strip():
                             raise ValueError(f"{source.name}:{line_number}: CPT text is empty.")
                         for piece in iter_character_chunks(text, max_chars):
-                            sink.write(json.dumps({"text": piece}, ensure_ascii=False) + "\\n")
+                            sink.write(json.dumps({"text": piece}, ensure_ascii=False) + "\n")
                             output_chunks += 1
             if source_rows == 0 or output_chunks == 0:
                 raise ValueError("CPT dataset contains no non-empty text.")
@@ -174,7 +177,7 @@ def refit_jsonl(path: pathlib.Path, count_tokens, budget: int) -> tuple[int, int
                     raise ValueError(f"{path.name}:{line_number}: CPT rows must contain a string 'text' field.")
                 pieces = 0
                 for piece in iter_split_to_budget(row["text"], count_tokens, budget):
-                    sink.write(json.dumps({"text": piece}, ensure_ascii=False) + "\\n")
+                    sink.write(json.dumps({"text": piece}, ensure_ascii=False) + "\n")
                     rows_after += 1
                     pieces += 1
                 if pieces == 0:
