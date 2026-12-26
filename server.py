@@ -2868,7 +2868,7 @@ def train(body: TrainRequest) -> dict[str, Any]:
                     "training_method": "MIC",
                     "execution_engine": "Zeither Kernel",
                     "objective": "CPT_next_token_prediction",
-                }, indent=2) + "\\n", encoding="utf-8")
+                }, indent=2) + "\n", encoding="utf-8")
         except RuntimeError as exc:
             shutil.rmtree(run_dir, ignore_errors=True)
             label = "MIC" if is_mic else "FMT"
