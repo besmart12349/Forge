@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 import re
 import sqlite3
 import tempfile
@@ -69,6 +70,7 @@ def prepare_mic_corpus(
     document_counts = {name: 0 for name in CLUSTER_NAMES}
     source_rows = unique_documents = duplicate_documents = chunks = 0
     max_chars = max(256, min(int(max_seq_length) * 2, 32768))
+    temp_output = None
 
     try:
         with tempfile.TemporaryDirectory(prefix="mic-dedupe-", dir=output_path.parent) as temp_dir:
@@ -129,7 +131,11 @@ def prepare_mic_corpus(
         active = [name for name in CLUSTER_NAMES if chunk_counts[name]]
         readers = {name: shard_paths[name].open("r", encoding="utf-8") for name in active}
         try:
-            with output_path.open("w", encoding="utf-8") as output:
+            with tempfile.NamedTemporaryFile(
+                mode="w", encoding="utf-8", dir=output_path.parent,
+                prefix=output_path.name + ".", suffix=".tmp", delete=False
+            ) as output:
+                temp_output = Path(output.name)
                 remaining = set(active)
                 while remaining:
                     for name in active:
@@ -140,9 +146,13 @@ def prepare_mic_corpus(
                             output.write(line)
                         else:
                             remaining.remove(name)
+                output.flush()
+                os.fsync(output.fileno())
         finally:
             for reader in readers.values():
                 reader.close()
+        os.replace(temp_output, output_path)
+        temp_output = None
 
         manifest = {
             "format": "forge-mic-v2",
@@ -172,3 +182,5 @@ def prepare_mic_corpus(
                 handle.close()
             except Exception:
                 pass
+        if temp_output is not None:
+            temp_output.unlink(missing_ok=True)
