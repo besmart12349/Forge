@@ -9,11 +9,11 @@ The selected **Zeither Kernel** is an architecture and tokenizer blueprint. Forg
 ## Training contract
 
 1. Select one or more uploaded datasets.
-2. Forge streams normalized source rows into deterministic topical buckets.
+2. Forge normalizes whitespace and streams source rows into deterministic topical buckets. Exact duplicate documents are removed across all selected files using disk-backed SHA-256 deduplication.
 3. Each text document is converted to raw training text and split into context-safe chunks.
 4. MIC interleaves the topical buckets round-robin into one CPT corpus. This reduces the chance that a large single-domain source dominates the beginning of training.
 5. The Zeither Kernel supplies the architecture/tokenizer blueprint; the FMT initializer creates random weights, and MLX-LM runs full-weight CPT (next-token prediction).
-6. Forge records a MIC manifest with source counts, cluster counts, kernel role, and training objective.
+6. Forge records a MIC v2 manifest with source rows, unique-document and duplicate counts, per-cluster document/chunk counts, kernel role, and training objective.
 7. On successful completion, the trained weights are published as a standalone model folder.
 
 ## Current implementation boundary
@@ -22,7 +22,7 @@ The selected **Zeither Kernel** is an architecture and tokenizer blueprint. Forg
 - **FMT** supplies random initialization from the kernel architecture.
 - **CPT** supplies the next-token training objective and loss.
 - **Zeither Kernel** is the architecture/tokenizer blueprint, not a pretrained checkpoint or separate training runtime. MLX-LM is the actual execution backend.
-- The first clustering implementation is deterministic lexical topic bucketing, not embedding-based semantic clustering. Documents that do not match the topic vocabulary enter the general cluster.
+- Exact deduplication is performed after whitespace normalization; case, punctuation, and wording remain significant, so this is not fuzzy or semantic deduplication. The deduplication index is disk-backed to avoid holding corpus-wide hashes in memory.\n- The first clustering implementation is deterministic lexical topic bucketing, not embedding-based semantic clustering. Documents that do not match the topic vocabulary enter the general cluster.
 - The first trainer uses one unified model and one interleaved corpus. Clusters are not separate neural networks and are not independently optimized.
 - MIC is local Apple MLX only, text-only, and requires full-weight training. A kernel's pretrained weights are never used.
 - The selected tokenizer must be compatible with the kernel architecture and supported by the installed MLX-LM version.
