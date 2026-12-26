@@ -66,6 +66,7 @@ See the [Recursive + Continuum model-independent runtime guide](docs/RECURSIVE_C
 
 - **Fine-tuning:** Run LoRA, DoRA, or full fine-tuning with MLX-LM on Apple silicon.
 - **Continued pretraining:** Adapt a base model to domain-specific raw text with local MLX.
+- **MIC (Mass Information Cluster Training):** Create a new model from random weights using a Zeither Kernel architecture/tokenizer blueprint, stream a large uploaded corpus into topical clusters, interleave the clusters, and train all weights from scratch with CPT on Apple MLX. Kernel weights are never loaded. See [MIC documentation](docs/MIC.md).
 - **Reasoning-aware training:** Preserve supported reasoning traces and structured reasoning fields in training data.
 - **Vision workflows:** Work with image-bearing datasets and compatible vision-language model runtimes.
 - **Remote training:** Launch LoRA jobs on NVIDIA CUDA machines over SSH; monitor logs and retrieve completed adapters.
