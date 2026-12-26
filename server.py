@@ -430,6 +430,8 @@ def _finalize_fmt_model(job: dict[str, Any], adapter_dir: Path) -> None:
         for name in MODEL_SUPPORT_FILES:
             if (scratch / name).is_file():
                 shutil.copy2(scratch / name, target / name)
+        if (scratch / "zeither_kernel.json").is_file():
+            shutil.copy2(scratch / "zeither_kernel.json", target / "zeither_kernel.json")
         destination = target / "model.safetensors"
         destination.unlink(missing_ok=True)
         try:
@@ -440,7 +442,8 @@ def _finalize_fmt_model(job: dict[str, Any], adapter_dir: Path) -> None:
         job["logs"].append({"time": now(), "text": "Could not publish the FMT model folder: " + str(exc)})
         return
     job["fmt_model_path"] = str(target)
-    job["logs"].append({"time": now(), "text": "FMT model folder saved: " + str(target)})
+    label = "MIC" if job.get("training_method") == "mic" else "FMT"
+    job["logs"].append({"time": now(), "text": label + " model folder saved: " + str(target)})
 
 
 def _stream_jsonl_rows(train_file: Path):
@@ -2856,9 +2859,20 @@ def train(body: TrainRequest) -> dict[str, Any]:
         scratch_dir = run_dir / "scratch_model"
         try:
             _build_fmt_scratch_model(model_argument, scratch_dir, body.seed or 0)
+            if is_mic:
+                (scratch_dir / "zeither_kernel.json").write_text(json.dumps({
+                    "name": "Zeither Kernel",
+                    "role": "architecture_and_tokenizer_blueprint_only",
+                    "pretrained_weights_loaded": False,
+                    "initialization": "random",
+                    "training_method": "MIC",
+                    "execution_engine": "Zeither Kernel",
+                    "objective": "CPT_next_token_prediction",
+                }, indent=2) + "\\n", encoding="utf-8")
         except RuntimeError as exc:
             shutil.rmtree(run_dir, ignore_errors=True)
-            raise HTTPException(422, "FMT could not build the model from the kernel: " + str(exc)) from exc
+            label = "MIC" if is_mic else "FMT"
+            raise HTTPException(422, label + " could not build the model from the kernel: " + str(exc)) from exc
         model_argument = str(scratch_dir)
     try:
         if needs_run_data:
