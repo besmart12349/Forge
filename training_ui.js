@@ -17,6 +17,7 @@
     { id: "qlora", label: "QLoRA", color: "#1f9d62", ft: "lora", text: "LoRA on a 4-bit quantized base model. Lowest memory use." },
     { id: "full", label: "Full fine-tune", color: "#d6a100", ft: "full", text: "Updates every weight. Most memory. Forge caps the learning rate." },
     { id: "dora", label: "DoRA", color: "#7a4fd1", ft: "dora", text: "Weight-decomposed LoRA. Compare it experimentally against LoRA." },
+    { id: "mic", label: "MIC · from scratch", color: "#236f78", ft: "full", text: "Mass Information Cluster Training. Uses the Zeither Kernel as an architecture/tokenizer blueprint only, randomly initializes every weight, clusters a large uploaded corpus, and trains all weights with CPT." },
     { id: "fmt", label: "FMT · from scratch", color: "#b5482b", ft: "full", text: "Full Model Training. Builds a literal model from the kernel architecture with random weights, then trains it with CPT on all weights. The kernel weights are discarded." }
   ];
   var METHOD_BY_ID = {};
@@ -114,7 +115,7 @@
     chosen = id;
     var ft = $("fineTuneType");
     if (ft.value !== m.ft) { ft.value = m.ft; ft.dispatchEvent(new Event("change")); }
-    if (m.id === "fmt") {
+    if (m.id === "fmt" || m.id === "mic") {
       var objective = $("trainingMode");
       if (objective.value !== "cpt") { objective.value = "cpt"; objective.dispatchEvent(new Event("change")); }
       var fmtLr = $("learningRate");
@@ -219,6 +220,9 @@
     if (id === "qlora" && !/4bit/i.test(model)) notes.push("Your base model name has no 4bit, so pick a 4-bit model ID to get the memory savings.");
     if (id === "full") notes.push("Learning rate is capped at 0.00005 for full fine-tuning.");
     if (id === "fmt") notes.push("Needs a kernel model for its architecture and tokenizer; its weights are not used. Trains raw text with CPT, so expect a long run.");
+    if (id === "mic") notes.push("Zeither Kernel = architecture/tokenizer blueprint only. MIC initializes all weights randomly, streams uploaded datasets into topical clusters, interleaves the clusters, and trains from scratch with full-weight CPT. Local MLX only.");
+    var modelLabel = $("trainModel").closest(".field").querySelector("label");
+    if (modelLabel) modelLabel.textContent = (id === "mic" || id === "fmt") ? "Zeither Kernel · architecture + tokenizer only" : "Starting model";
     picker.hint.textContent = notes.join(" ");
   }
 
@@ -680,7 +684,8 @@
       learning_rate: Number($("learningRate").value),
       fine_tune_type: $("fineTuneType").value,
       training_mode: $("trainingMode").value,
-      from_scratch: currentMethodId() === "fmt",
+      from_scratch: currentMethodId() === "fmt" || currentMethodId() === "mic",
+      training_method: currentMethodId() === "mic" ? "mic" : "standard",
       vision_training_enabled: $("enableVisionTraining").checked,
       max_seq_length: (window.forgeIsMlxVlmSelection && window.forgeIsMlxVlmSelection()) ? null : ($("maxSeqLength").value ? Number($("maxSeqLength").value) : null),
       save_every: $("saveEvery").value ? Number($("saveEvery").value) : null,
