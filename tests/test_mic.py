@@ -13,7 +13,7 @@ class MicTests(unittest.TestCase):
         self.assertEqual(classify_text("A completely unrelated sentence."), "general")
 
     def test_normalizes_whitespace_without_changing_words(self):
-        self.assertEqual(normalize_document("  aircraft\\n  runway\\t pilot  "), "aircraft runway pilot")
+        self.assertEqual(normalize_document("  aircraft\n  runway\\t pilot  "), "aircraft runway pilot")
 
     def test_streams_deduplicates_and_interleaves_clusters_without_kernel_weights(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -21,13 +21,13 @@ class MicTests(unittest.TestCase):
             source_a = root / "source-a.jsonl"
             source_b = root / "source-b.jsonl"
             source_a.write_text(
-                json.dumps({"text": "Aircraft runway pilot aviation aerodynamics"}) + "\\n" +
-                json.dumps({"text": "Python function algorithm compiler code"}) + "\\n",
+                json.dumps({"text": "Aircraft runway pilot aviation aerodynamics"}) + "\n" +
+                json.dumps({"text": "Python function algorithm compiler code"}) + "\n",
                 encoding="utf-8",
             )
             source_b.write_text(
-                json.dumps({"text": "  Aircraft   runway pilot aviation aerodynamics  "}) + "\\n" +
-                json.dumps({"text": "A completely unrelated sentence."}) + "\\n",
+                json.dumps({"text": "  Aircraft   runway pilot aviation aerodynamics  "}) + "\n" +
+                json.dumps({"text": "A completely unrelated sentence."}) + "\n",
                 encoding="utf-8",
             )
             out = root / "run" / "train.jsonl"
@@ -46,7 +46,7 @@ class MicTests(unittest.TestCase):
             self.assertEqual(manifest["clusters"]["aviation"], 1)
             self.assertEqual(manifest["clusters"]["programming"], 1)
             self.assertEqual(manifest["clusters"]["general"], 1)
-            self.assertFalse((out.parent / "mic-dedupe").exists())
+            self.assertEqual(list(out.parent.glob("mic-dedupe-*")), [])
 
 
 if __name__ == "__main__":
