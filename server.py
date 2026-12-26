@@ -14,6 +14,7 @@ from pydantic import BaseModel, Field, field_validator
 from bench_scoring import compare_predictions
 from cpt_data import write_cpt_jsonl_stream
 from fmt_init import FMT_MAX_LEARNING_RATE, MODEL_SUPPORT_FILES
+from mic import prepare_mic_corpus
 from dataset_ingest import (
     DOCUMENT_EXTENSIONS, SUPPORTED_UPLOAD_SUFFIXES, arrow_dicts,
     csv_dicts as ingest_csv_dicts, dataset_suffix, document_text,
@@ -1778,6 +1779,7 @@ class TrainRequest(BaseModel):
     max_seq_length: int | None = Field(default=None)
     save_every: int | None = Field(default=None, ge=1, le=100000)
     from_scratch: bool = False
+    training_method: str = "standard"
 
     @field_validator("reasoning_emphasis")
     @classmethod
@@ -2664,6 +2666,18 @@ def delete_dataset(dataset_id: str) -> dict[str, str]:
 
 @app.post("/api/train")
 def train(body: TrainRequest) -> dict[str, Any]:
+    # MIC always creates a fresh model from the Zeither Kernel architecture blueprint.
+    # The kernel weights are never loaded; CPT supplies the next-token objective.
+    if body.training_method not in {"standard", "mic"}:
+        raise HTTPException(400, "Unknown training method.")
+    is_mic = body.training_method == "mic"
+    if is_mic:
+        body.from_scratch = True
+        body.training_mode = "cpt"
+        body.fine_tune_type = "full"
+        body.compute_target = "local"
+        if body.learning_rate > FMT_MAX_LEARNING_RATE:
+            raise HTTPException(400, "MIC learning rate exceeds the from-scratch training ceiling.")
     # Multi-dataset runs: dataset_ids wins when given, otherwise the single
     # dataset_id (the old UI and API shape). Rows are combined in the order
     # given, and every dataset must share one format — mlx-lm and the CUDA
@@ -2830,7 +2844,7 @@ def train(body: TrainRequest) -> dict[str, Any]:
         plan = plan_training_data(body, dataset_dirs, is_vision)
     except ValueError as exc:
         raise HTTPException(400, str(exc)) from exc
-    needs_run_data = is_vision or body.training_mode == "cpt" or multi or body.validation_fraction > 0 or body.reasoning_emphasis != "preserve" or plan.get("force_materialize", False)
+    needs_run_data = is_mic or is_vision or body.training_mode == "cpt" or multi or body.validation_fraction > 0 or body.reasoning_emphasis != "preserve" or plan.get("force_materialize", False)
     data_dir = dataset_dir
     run_dir.mkdir(parents=True)
     scratch_dir = None
@@ -2855,6 +2869,14 @@ def train(body: TrainRequest) -> dict[str, Any]:
                 valid_examples = None
                 if plan["valid"] is not None:
                     valid_examples, _ = prepare_vision_data_pairs(plan["valid"], data_dir, "valid.jsonl", state)
+            elif is_mic:
+                source_paths = [folder / "train.jsonl" for folder in dataset_dirs]
+                mic_manifest = prepare_mic_corpus(
+                    source_paths, data_dir / "train.jsonl", row_to_cpt_text,
+                    plan["cpt_context_limit"],
+                )
+                train_examples = mic_manifest["training_chunks"]
+                valid_examples = None
             elif body.training_mode == "cpt" and plan.get("stream_cpt"):
                 source_paths = [folder / "train.jsonl" for folder in dataset_dirs]
                 _, train_examples = write_cpt_jsonl_stream(
@@ -2937,7 +2959,7 @@ def train(body: TrainRequest) -> dict[str, Any]:
             command += ["--resume-adapter-file", str(resume_file)]
     effective_num_layers = body.num_layers if body.num_layers is not None else (-1 if body.fine_tune_type == "full" else None)
     effective_grad_checkpoint = body.grad_checkpoint or body.training_mode == "cpt"
-    meta = {"id": run_id, "model": body.model, "model_path": model_argument if model_argument != body.model else None, "training_backend": ("mlx_vlm" if is_mlx_vlm and body.compute_target == "local" else "mlx_lm" if body.compute_target == "local" else "transformers_peft"), "dataset_id": dataset_id, "dataset_ids": dataset_ids, "dataset_formats": known_formats, "cpt_converted_to_text": body.training_mode == "cpt", "iterations": body.iterations, "learning_rate": body.learning_rate, "batch_size": CPT_BATCH_SIZE if body.training_mode == "cpt" else body.batch_size, "fine_tune_type": body.fine_tune_type, "training_mode": body.training_mode, "from_scratch": body.from_scratch, "scratch_model_path": str(scratch_dir) if scratch_dir else None, "reasoning_training": body.reasoning_training, "reasoning_emphasis": body.reasoning_emphasis, "think_rows": think["think_rows"], "think_blocks": think["think_blocks"], "reasoning_rows": think["reasoning_rows"], "reasoning_blocks": think["reasoning_blocks"], "reasoning_answer_rows": think["reasoning_answer_rows"], "reasoning_added_rows": plan.get("reasoning_added_rows", 0), "reasoning_train_percent": plan.get("reasoning_train_percent", 0.0), "vision_rows": vstats["vision_rows"], "image_refs": vstats["image_refs"], "max_seq_length": body.max_seq_length or (CPT_CONTEXT_WINDOW_DEFAULT if body.training_mode == "cpt" else None), "save_every": body.save_every or (10 if body.training_mode == "cpt" else None), "steps_per_report": body.steps_per_report, "seed": body.seed, "num_layers": effective_num_layers, "grad_checkpoint": effective_grad_checkpoint, "validation_fraction": body.validation_fraction, "steps_per_eval": body.steps_per_eval, "train_examples": train_examples, "valid_examples": valid_examples, "adapter_path": str(adapter_dir), "compute_target": body.compute_target, "memory_guard_enabled": body.compute_target == "local", "memory_reserve_gb": 4.0 if body.compute_target == "local" else None, "memory_cap_strategy": "dynamic MLX allocation ceiling with a 4 GB host reserve" if body.compute_target == "local" else None, "status": "queued", "base_parameters": None, "adapter_parameters": None, "total_parameters": None, "parameter_count_source": None, "parameter_count_error": None, "trained_tokens": None, "trained_tokens_approximate": False, "trained_tokens_offset": resume_token_offset, "trained_tokens_offset_approximate": resume_token_offset_approximate, "created_at": now()}
+    meta = {"id": run_id, "model": body.model, "model_path": model_argument if model_argument != body.model else None, "training_backend": ("mlx_vlm" if is_mlx_vlm and body.compute_target == "local" else "mlx_lm" if body.compute_target == "local" else "transformers_peft"), "dataset_id": dataset_id, "dataset_ids": dataset_ids, "dataset_formats": known_formats, "cpt_converted_to_text": body.training_mode == "cpt", "iterations": body.iterations, "learning_rate": body.learning_rate, "batch_size": CPT_BATCH_SIZE if body.training_mode == "cpt" else body.batch_size, "fine_tune_type": body.fine_tune_type, "training_mode": body.training_mode, "training_method": body.training_method, "execution_engine": "Zeither Kernel" if is_mic else None, "mic_manifest": mic_manifest if is_mic else None, "from_scratch": body.from_scratch, "scratch_model_path": str(scratch_dir) if scratch_dir else None, "reasoning_training": body.reasoning_training, "reasoning_emphasis": body.reasoning_emphasis, "think_rows": think["think_rows"], "think_blocks": think["think_blocks"], "reasoning_rows": think["reasoning_rows"], "reasoning_blocks": think["reasoning_blocks"], "reasoning_answer_rows": think["reasoning_answer_rows"], "reasoning_added_rows": plan.get("reasoning_added_rows", 0), "reasoning_train_percent": plan.get("reasoning_train_percent", 0.0), "vision_rows": vstats["vision_rows"], "image_refs": vstats["image_refs"], "max_seq_length": body.max_seq_length or (CPT_CONTEXT_WINDOW_DEFAULT if body.training_mode == "cpt" else None), "save_every": body.save_every or (10 if body.training_mode == "cpt" else None), "steps_per_report": body.steps_per_report, "seed": body.seed, "num_layers": effective_num_layers, "grad_checkpoint": effective_grad_checkpoint, "validation_fraction": body.validation_fraction, "steps_per_eval": body.steps_per_eval, "train_examples": train_examples, "valid_examples": valid_examples, "adapter_path": str(adapter_dir), "compute_target": body.compute_target, "memory_guard_enabled": body.compute_target == "local", "memory_reserve_gb": 4.0 if body.compute_target == "local" else None, "memory_cap_strategy": "dynamic MLX allocation ceiling with a 4 GB host reserve" if body.compute_target == "local" else None, "status": "queued", "base_parameters": None, "adapter_parameters": None, "total_parameters": None, "parameter_count_source": None, "parameter_count_error": None, "trained_tokens": None, "trained_tokens_approximate": False, "trained_tokens_offset": resume_token_offset, "trained_tokens_offset_approximate": resume_token_offset_approximate, "created_at": now()}
     (run_dir / "run.json").write_text(json.dumps(meta, indent=2), encoding="utf-8")
     with LOCK:
         JOBS[run_id] = {**meta, "kind": "training", "status": "queued", "progress": 0, "step": 0, "loss": None, "logs": []}
