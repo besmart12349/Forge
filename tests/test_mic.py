@@ -13,7 +13,7 @@ class MicTests(unittest.TestCase):
         self.assertEqual(classify_text("A completely unrelated sentence."), "general")
 
     def test_normalizes_whitespace_without_changing_words(self):
-        self.assertEqual(normalize_document("  aircraft\n  runway\\t pilot  "), "aircraft runway pilot")
+        self.assertEqual(normalize_document("  aircraft\n  runway\t pilot  "), "aircraft runway pilot")
 
     def test_streams_deduplicates_and_interleaves_clusters_without_kernel_weights(self):
         with tempfile.TemporaryDirectory() as tmp:
