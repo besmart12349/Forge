@@ -34,7 +34,7 @@ CLUSTER_NAMES = tuple(CLUSTER_TERMS) + ("general",)
 
 def normalize_document(text: str) -> str:
     """Normalize whitespace without changing case, punctuation, or wording."""
-    return re.sub(r"\\s+", " ", text).strip()
+    return re.sub(r"\s+", " ", text).strip()
 
 
 def classify_text(text: str) -> str:
@@ -111,7 +111,7 @@ def prepare_mic_corpus(
                                 piece = piece.strip()
                                 if not piece:
                                     continue
-                                handles[cluster].write(json.dumps({"text": piece}, ensure_ascii=False) + "\\n")
+                                handles[cluster].write(json.dumps({"text": piece}, ensure_ascii=False) + "\n")
                                 chunk_counts[cluster] += 1
                                 chunks += 1
                 db.commit()
@@ -163,7 +163,7 @@ def prepare_mic_corpus(
             "clusters": {name: count for name, count in chunk_counts.items() if count},
         }
         (output_path.parent / "mic_manifest.json").write_text(
-            json.dumps(manifest, indent=2) + "\\n", encoding="utf-8"
+            json.dumps(manifest, indent=2) + "\n", encoding="utf-8"
         )
         return manifest
     finally:
