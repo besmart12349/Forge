@@ -2676,6 +2676,8 @@ def train(body: TrainRequest) -> dict[str, Any]:
         body.training_mode = "cpt"
         body.fine_tune_type = "full"
         body.compute_target = "local"
+        if body.validation_fraction > 0:
+            raise HTTPException(400, "MIC currently uses a single interleaved training corpus. Disable the validation split and evaluate the completed model separately.")
         if body.learning_rate > FMT_MAX_LEARNING_RATE:
             raise HTTPException(400, "MIC learning rate exceeds the from-scratch training ceiling.")
     # Multi-dataset runs: dataset_ids wins when given, otherwise the single
