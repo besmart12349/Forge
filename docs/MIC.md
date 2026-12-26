@@ -12,7 +12,7 @@ The selected **Zeither Kernel** is an architecture and tokenizer blueprint. Forg
 2. Forge streams normalized source rows into deterministic topical buckets.
 3. Each text document is converted to raw training text and split into context-safe chunks.
 4. MIC interleaves the topical buckets round-robin into one CPT corpus. This reduces the chance that a large single-domain source dominates the beginning of training.
-5. The Zeither Kernel execution path initializes the model from scratch and runs full-weight CPT (next-token prediction) through MLX-LM.
+5. The Zeither Kernel supplies the architecture/tokenizer blueprint; the FMT initializer creates random weights, and MLX-LM runs full-weight CPT (next-token prediction).
 6. Forge records a MIC manifest with source counts, cluster counts, kernel role, and training objective.
 7. On successful completion, the trained weights are published as a standalone model folder.
 
@@ -21,7 +21,7 @@ The selected **Zeither Kernel** is an architecture and tokenizer blueprint. Forg
 - **MIC** is the data organization and from-scratch training workflow.
 - **FMT** supplies random initialization from the kernel architecture.
 - **CPT** supplies the next-token training objective and loss.
-- **Zeither Kernel** is the execution/orchestration label for the workflow; the architecture blueprint itself is not a learned neural kernel.
+- **Zeither Kernel** is the architecture/tokenizer blueprint, not a pretrained checkpoint or separate training runtime. MLX-LM is the actual execution backend.
 - The first clustering implementation is deterministic lexical topic bucketing, not embedding-based semantic clustering. Documents that do not match the topic vocabulary enter the general cluster.
 - The first trainer uses one unified model and one interleaved corpus. Clusters are not separate neural networks and are not independently optimized.
 - MIC is local Apple MLX only, text-only, and requires full-weight training. A kernel's pretrained weights are never used.
