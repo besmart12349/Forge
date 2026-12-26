@@ -112,7 +112,7 @@ def prepare_mic_corpus(
             "kernel_weights_loaded": False,
             "initialization": "random",
             "objective": "CPT_next_token_prediction",
-            "execution": "Zeither Kernel",
+            "execution": "MLX-LM full-weight CPT",
             "cluster_strategy": "deterministic_lexical_topic_buckets",
             "interleave_strategy": "round_robin",
             "source_rows": source_rows,
