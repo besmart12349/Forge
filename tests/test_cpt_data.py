@@ -136,11 +136,11 @@ class StreamingPreparationTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             target = root / "train.jsonl"
-            target.write_text('{"text":"previous"}\\n', encoding="utf-8")
+            target.write_text('{"text":"previous"}\n', encoding="utf-8")
             missing = root / "missing-source.jsonl"
             with self.assertRaisesRegex(ValueError, "CPT source dataset is missing: missing-source.jsonl"):
                 write_cpt_jsonl_stream([missing], target, lambda row, _: row["text"], 128)
-            self.assertEqual(target.read_text(encoding="utf-8"), '{"text":"previous"}\\n')
+            self.assertEqual(target.read_text(encoding="utf-8"), '{"text":"previous"}\n')
             self.assertEqual(list(root.glob("train.jsonl.*.tmp")), [])
 
     def test_streaming_preparation_is_atomic_on_malformed_source(self):
