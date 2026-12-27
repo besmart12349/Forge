@@ -123,6 +123,8 @@ def write_cpt_jsonl_stream(
             tmp_path = pathlib.Path(sink.name)
             for source in source_paths:
                 source = pathlib.Path(source)
+                if not source.is_file():
+                    raise ValueError("CPT source dataset is missing: " + source.name)
                 with source.open(encoding="utf-8") as handle:
                     for line_number, line in enumerate(handle, 1):
                         if not line.strip():
