@@ -4,7 +4,8 @@
 - **Report reliability fixes.** Added the missing ReportLab alignment constants and explicitly sourced confidence-interval values from the evaluation result, preventing PDF generation and lint failures.
 - **Release announcement.** The Gemini-artwork popup now identifies v0.8.5 and lists official benchmark report exports.
 - **Popup UI fixes.** Replaced the floating footer button with a proper flex layout, added a viewport-height limit and internal scrolling for small screens, improved keyboard dismissal/focus handling, and hid unavailable artwork instead of showing a broken-image icon.
-- **Version consistency.** Updated the server API version, npm package, and macOS app bundle metadata to 0.8.5.
+- **Version consistency.** Updated the server API version, npm package, README, and macOS app bundle metadata to 0.8.5.
+- **macOS signing fix.** Corrected the versioned app-bundle metadata and signed DMG output naming for v0.8.5. Signing and notarization still require the configured Apple Developer ID and notary credentials.
 - **CI coverage.** Added popup/version consistency checks and installed the PDF reader used by report regression tests.
 
 ## v0.8.1: FMT and the Claude MCP server
