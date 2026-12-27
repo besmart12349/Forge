@@ -66,7 +66,7 @@ def build_official_report(
     from reportlab.lib.styles import getSampleStyleSheet, ParagraphStyle
     from reportlab.lib.units import mm
     from reportlab.platypus import (
-        Image, KeepTogether, Paragraph, SimpleDocTemplate, Spacer, Table, TableStyle,
+        Image, Paragraph, SimpleDocTemplate, Spacer, Table, TableStyle,
     )
 
     generated_at = datetime.now(timezone.utc).isoformat(timespec="seconds")
