@@ -63,6 +63,7 @@ def build_official_report(
     """Render a Forge-branded PDF and return report ID, digest and timestamp."""
     from reportlab.lib import colors
     from reportlab.lib.pagesizes import A4
+    from reportlab.lib.enums import TA_CENTER, TA_LEFT
     from reportlab.lib.styles import getSampleStyleSheet, ParagraphStyle
     from reportlab.lib.units import mm
     from reportlab.platypus import (
@@ -200,6 +201,7 @@ def build_official_report(
     ]))
     story.extend([Paragraph("OFFICIAL SCORE REPORT", styles["Section"]), scores_table])
 
+    ci_low, ci_high = result.get("ci95_low"), result.get("ci95_high")
     if benchmarks is None:
         summary_lines = [
             f"Dataset: {_safe(result.get('dataset'))}",
