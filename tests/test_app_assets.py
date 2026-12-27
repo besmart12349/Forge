@@ -42,6 +42,10 @@ class AppAssetTests(unittest.TestCase):
         self.assertEqual(package["version"], "0.8.5")
         self.assertIn("<string>0.8.5</string>", plist)
         self.assertIn("Official benchmark reports", announcement)
+        self.assertIn("Bug fixes and minor improvements", announcement)
+        self.assertIn("macOS signing fix", announcement)
+        self.assertIn("Last major update · v0.8.1", announcement)
+        self.assertIn("Claude desktop MCP server: Claude can drive the local Forge app.", announcement)
 
     def test_logo_asset_is_served_and_small(self):
         logo = ROOT / "assets" / "forge-logo.png"
