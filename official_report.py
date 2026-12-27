@@ -31,11 +31,16 @@ def ensure_install_tag(data_dir: Path) -> str:
     return tag
 
 
-def report_digest(record: dict[str, Any], user_tag: str, forge_version: str) -> str:
+def report_digest(
+    record: dict[str, Any], user_tag: str, forge_version: str,
+    report_id: str = "", generated_at: str = "",
+) -> str:
     payload = {
         "schema": "forge-benchmark-report-v1",
         "forge_version": forge_version,
         "user_tag": user_tag,
+        "report_id": report_id,
+        "generated_at": generated_at,
         "record": record,
     }
     canonical = json.dumps(payload, sort_keys=True, separators=(",", ":"), ensure_ascii=False, default=str)
@@ -66,7 +71,7 @@ def build_official_report(
 
     generated_at = datetime.now(timezone.utc).isoformat(timespec="seconds")
     report_id = "FGR-" + uuid.uuid4().hex[:12].upper()
-    digest = report_digest(record, user_tag, forge_version)
+    digest = report_digest(record, user_tag, forge_version, report_id, generated_at)
     output_path.parent.mkdir(parents=True, exist_ok=True)
 
     styles = getSampleStyleSheet()
@@ -196,7 +201,6 @@ def build_official_report(
     story.extend([Paragraph("OFFICIAL SCORE REPORT", styles["Section"]), scores_table])
 
     if benchmarks is None:
-        ci_low, ci_high = result.get("ci95_low"), result.get("ci95_high")
         summary_lines = [
             f"Dataset: {_safe(result.get('dataset'))}",
             f"Split: {_safe(result.get('split'))} · Metric: {_safe(result.get('metric'))}",
