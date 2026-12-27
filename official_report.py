@@ -57,7 +57,6 @@ def build_official_report(
 ) -> dict[str, str]:
     """Render a Forge-branded PDF and return report ID, digest and timestamp."""
     from reportlab.lib import colors
-    from reportlab.lib.enums import TA_CENTER, TA_LEFT
     from reportlab.lib.pagesizes import A4
     from reportlab.lib.styles import getSampleStyleSheet, ParagraphStyle
     from reportlab.lib.units import mm
