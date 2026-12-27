@@ -30,6 +30,19 @@ class AppAssetTests(unittest.TestCase):
         for name in re.findall(r'<script src="/([^"]+\.js)"', html):
             self.assertTrue((ROOT / name).is_file(), name)
 
+    def test_release_version_is_consistent(self):
+        import json
+
+        announcement = (ROOT / "update_announcement.js").read_text(encoding="utf-8")
+        server = (ROOT / "server.py").read_text(encoding="utf-8")
+        package = json.loads((ROOT / "package.json").read_text(encoding="utf-8"))
+        plist = (ROOT / "packaging" / "macos" / "Info.plist").read_text(encoding="utf-8")
+        self.assertIn('VERSION = "0.8.5"', announcement)
+        self.assertIn('FORGE_VERSION = "0.8.5"', server)
+        self.assertEqual(package["version"], "0.8.5")
+        self.assertIn("<string>0.8.5</string>", plist)
+        self.assertIn("Official benchmark reports", announcement)
+
     def test_logo_asset_is_served_and_small(self):
         logo = ROOT / "assets" / "forge-logo.png"
         self.assertTrue(logo.is_file())
