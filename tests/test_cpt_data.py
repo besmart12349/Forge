@@ -132,6 +132,17 @@ class StreamingPreparationTests(unittest.TestCase):
                 " ".join(row["text"] for row in rows_a + rows_b).split(),
             )
 
+    def test_streaming_preparation_reports_missing_source_without_overwriting_target(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            target = root / "train.jsonl"
+            target.write_text('{"text":"previous"}\\n', encoding="utf-8")
+            missing = root / "missing-source.jsonl"
+            with self.assertRaisesRegex(ValueError, "CPT source dataset is missing: missing-source.jsonl"):
+                write_cpt_jsonl_stream([missing], target, lambda row, _: row["text"], 128)
+            self.assertEqual(target.read_text(encoding="utf-8"), '{"text":"previous"}\\n')
+            self.assertEqual(list(root.glob("train.jsonl.*.tmp")), [])
+
     def test_streaming_preparation_is_atomic_on_malformed_source(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
