@@ -149,7 +149,8 @@
     list.setAttribute("role", "listbox");
     list.setAttribute("aria-labelledby", "methodLabel");
     list.hidden = true;
-    METHODS.forEach(function (m) {
+    // MIC remains registered in METHOD_BY_ID for backend compatibility, but is hidden from the user-facing selector while data is collected.
+    METHODS.filter(function (m) { return m.id !== "mic"; }).forEach(function (m) {
       var item = el("li", "method-opt");
       item.setAttribute("role", "option");
       item.setAttribute("aria-selected", "false");
