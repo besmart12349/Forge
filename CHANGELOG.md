@@ -1,3 +1,12 @@
+## v0.8.5: Official benchmark reports and interface polish
+
+- **Official Forge benchmark reports.** Completed evaluations can be exported as branded PDF score reports with the Forge logo, version, anonymous installation tag, report/run IDs, UTC timestamps, benchmark metrics, coverage, confidence intervals where available, methodology notes, and a SHA-256 integrity stamp.
+- **Report reliability fixes.** Added the missing ReportLab alignment constants and explicitly sourced confidence-interval values from the evaluation result, preventing PDF generation and lint failures.
+- **Release announcement.** The Gemini-artwork popup now identifies v0.8.5 and lists official benchmark report exports.
+- **Popup UI fixes.** Replaced the floating footer button with a proper flex layout, added a viewport-height limit and internal scrolling for small screens, improved keyboard dismissal/focus handling, and hid unavailable artwork instead of showing a broken-image icon.
+- **Version consistency.** Updated the server API version, npm package, and macOS app bundle metadata to 0.8.5.
+- **CI coverage.** Added popup/version consistency checks and installed the PDF reader used by report regression tests.
+
 ## v0.8.1: FMT and the Claude MCP server
 
 - **FMT (Full Model Training).** New option in the training method picker. FMT takes a kernel model (a local folder or Hugging Face model ID), keeps its architecture and tokenizer, discards its weights, and initialises a literal model with random weights (normal, standard deviation 0.02, for every 2-D weight). That model is trained with continued pretraining (CPT) on raw text using full-weight updates.
