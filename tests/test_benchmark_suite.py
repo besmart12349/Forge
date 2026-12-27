@@ -152,6 +152,12 @@ class ExpandedScoringTests(unittest.TestCase):
             self.assertEqual([row["score"] for row in result["benchmarks"]], [100.0, 100.0])
             self.assertTrue((Path(temp) / "predictions" / "boolq.jsonl").exists())
             self.assertTrue((Path(temp) / "predictions" / "bbh_logical_deduction.jsonl").exists())
+            self.assertEqual(result["requested_samples_per_benchmark"], 10)
+            self.assertIn("sample_seed", result)
+            self.assertEqual([item["benchmark"] for item in result["benchmark_manifest"]],
+                             ["boolq", "bbh_logical_deduction"])
+            self.assertTrue(result["started_at"] <= result["finished_at"])
+            self.assertIn("not converted to zero", result["score_policy"])
 
     def test_mlx_vlm_architecture_detection(self):
         with tempfile.TemporaryDirectory() as temp:
