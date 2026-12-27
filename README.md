@@ -1,5 +1,7 @@
 # Forge
 
+**Current version: v0.8.5**
+
 <p align="center">
   <img src="assets/Gemini_Generated_Image.jpeg" alt="Forge — model development and training" width="100%" />
 </p>
@@ -62,7 +64,7 @@ If Forge is already running, stop it before restarting.
 | **Training** | MLX-LM LoRA, DoRA, full fine-tuning, supported vision workflows, and remote CUDA LoRA |
 | **MIC** | Mass Information Cluster Training for training a model from randomly initialized weights using clustered corpus data |
 | **Inference** | MLX, Transformers, Ollama, and OpenAI-compatible endpoints |
-| **Evaluation** | Knowledge, reasoning, math, vision, and code benchmarks |
+| **Evaluation** | Knowledge, reasoning, math, vision, and code benchmarks; Forge-issued PDF score reports with SHA-256 integrity stamps |
 | **Export** | MLX, GGUF, Hugging Face, and experimental Forge Ternary |
 | **Continuum** | Optional Continuum-compatible sidecar packaging for supported standard model exports |
 
