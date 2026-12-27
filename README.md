@@ -2,6 +2,19 @@
 
 **Current version: v0.8.5**
 
+## Current version update
+
+- Official benchmark reports.
+- Bug fixes and minor improvements.
+- macOS signing fix.
+
+## Last major update · v0.8.1
+
+- Claude desktop MCP server: Claude can drive the local Forge app.
+- FMT (Full Model Training): build a literal model from a kernel and train it from scratch.
+- Ternary 2.0: ternary model exports.
+- Bug fixes and stability improvements.
+
 <p align="center">
   <img src="assets/Gemini_Generated_Image.jpeg" alt="Forge — model development and training" width="100%" />
 </p>
