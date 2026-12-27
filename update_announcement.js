@@ -8,7 +8,7 @@
   window.__forgeAnnouncement = true;
 
   var VERSION = "0.8.1";
-  var STORAGE_KEY = "forge.announcedVersion";
+  var STORAGE_KEY = "forge.announcedVersion.artwork";
   var SHOW_DELAY_MS = 900; // lets the startup splash finish before the card appears
   var ITEMS = [
     "Claude desktop MCP server: Claude can drive the local Forge app.",
