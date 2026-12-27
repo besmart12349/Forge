@@ -47,6 +47,7 @@ class OfficialReportTests(unittest.TestCase):
             self.assertIn("FGU-123456789ABC", text)
             self.assertIn("75.00%", text)
             self.assertIn(stamp["sha256"], text)
+            self.assertIn("30.1 to 95.4", text)
 
 
 if __name__ == "__main__":
