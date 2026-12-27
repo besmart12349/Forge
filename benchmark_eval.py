@@ -1327,6 +1327,7 @@ def run_suite(request: dict, folder: Path, generate=None) -> dict:
         raise ValueError("GDPval work-product evaluation requires a dedicated GDPval run.")
 
     started = time.monotonic()
+    started_at = time.strftime("%Y-%m-%d %H:%M:%S", time.gmtime())
     results = []
     generate = generate or build_generator(request)
     predictions_dir = folder / "predictions"
@@ -1340,6 +1341,7 @@ def run_suite(request: dict, folder: Path, generate=None) -> dict:
         child.update({
             "benchmark": benchmark,
             "max_samples": min(limit, int(BENCHMARKS[benchmark].get("max_samples", limit))),
+            "requested_samples": limit,
             "predictions_file": "predictions/" + benchmark + ".jsonl",
         })
         try:
@@ -1372,8 +1374,17 @@ def run_suite(request: dict, folder: Path, generate=None) -> dict:
         "model": request["model"], "runtime": request["runtime"], "reasoning_effort": request.get("reasoning_effort", "auto"),
         "benchmarks": results, "completed": completed, "failed": failed,
         "duration_seconds": round(time.monotonic() - started, 1),
-        "started_at": time.strftime("%Y-%m-%d %H:%M:%S"),
-        "finished_at": time.strftime("%Y-%m-%d %H:%M:%S"),
+        "requested_samples_per_benchmark": limit,
+        "sample_seed": SHUFFLE_SEED,
+        "started_at": started_at,
+        "finished_at": time.strftime("%Y-%m-%d %H:%M:%S", time.gmtime()),
+        "benchmark_manifest": [
+            {"benchmark": key, "name": BENCHMARKS[key]["name"], "dataset": BENCHMARKS[key].get("dataset"),
+             "split": BENCHMARKS[key].get("split"), "metric": BENCHMARKS[key].get("metric"),
+             "sample_cap": BENCHMARKS[key].get("max_samples")}
+            for key in selected
+        ],
+        "score_policy": "Scores remain separate by benchmark. Failed runs and unscored samples are reported, not converted to zero or pooled across incompatible metrics.",
     }
 
 
