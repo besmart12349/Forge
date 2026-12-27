@@ -1,4 +1,4 @@
-/* Forge update announcement: a small card with the Forge logo that appears at startup.
+/* Forge update announcement: a card with the Gemini-generated Forge artwork.
  * It is shown once per version. Dismissing it stores the version in localStorage, so it returns
  * only with the next version. All text is inserted with textContent.
  */
@@ -37,6 +37,11 @@
       "box-shadow:0 12px 36px rgba(25,30,25,.18)", "padding:16px 18px",
       "font:14px/1.45 system-ui,-apple-system,sans-serif"
     ].join(";");
+
+    var artwork = document.createElement("img");
+    artwork.src = "/assets/Gemini_Generated_Image.jpeg";
+    artwork.alt = "Gemini-generated Forge artwork";
+    artwork.style.cssText = "display:block;width:100%;height:132px;object-fit:cover;border-radius:9px;margin:0 0 13px";
 
     var head = document.createElement("div");
     head.style.cssText = "display:flex;align-items:center;gap:12px;margin-bottom:10px";
@@ -81,7 +86,7 @@
     button.addEventListener("click", dismiss);
     document.addEventListener("keydown", onKey);
 
-    card.append(head, list, button);
+    card.append(artwork, head, list, button);
     return card;
   }
 
