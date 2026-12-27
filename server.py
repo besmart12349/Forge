@@ -3401,6 +3401,24 @@ def _evaluation_predictions(eval_id: str) -> list[dict[str, Any]]:
     return rows
 
 
+@app.get("/api/evaluations/{eval_id}/report.pdf")
+def export_official_evaluation_report(eval_id: str) -> FileResponse:
+    """Export a completed evaluation as a Forge-issued, hash-stamped PDF report."""
+    eval_id = safe_id(eval_id)
+    record = _evaluation_record(eval_id)
+    if record.get("status") != "completed":
+        raise HTTPException(409, "The official report is available only after the evaluation completes.")
+    from official_report import build_official_report, ensure_install_tag
+    user_tag = ensure_install_tag(DATA)
+    output = EVALUATIONS / eval_id / ("forge-official-report-" + eval_id + ".pdf")
+    try:
+        stamp = build_official_report(record, output, ROOT / "assets" / "forge-logo.png", user_tag, FORGE_VERSION)
+    except ImportError as exc:
+        raise HTTPException(503, "PDF report support is unavailable. Install the Forge requirements and retry.") from exc
+    return FileResponse(output, media_type="application/pdf", filename=output.name,
+        headers={"X-Forge-Report-ID": stamp["report_id"], "X-Forge-SHA256": stamp["sha256"]})
+
+
 @app.get("/api/evaluations/compare")
 def compare_evaluations(a: str, b: str) -> dict[str, Any]:
     """Paired item-by-item comparison of two saved evaluations of the same benchmark.
