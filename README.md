@@ -1,5 +1,12 @@
 # Forge
 
+<p align="center">
+  <a href="https://github.com/besmart12349/Forge/raw/refs/heads/main/Forge-0.8.5.dmg">
+    <img src="https://img.shields.io/badge/Download-Forge%20for%20macOS-111111?style=for-the-badge&logo=apple&logoColor=white" alt="Download Forge for macOS" />
+  </a><br />
+  <sub>macOS 13+ · Apple silicon and Intel · Python 3.11+ and internet required on first launch. This build is not signed or notarized, so macOS may warn before opening.</sub>
+</p>
+
 **Current version: v0.8.5**
 
 ## Current version update

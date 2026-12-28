@@ -1,14 +1,15 @@
 # Forge.app packaging (macOS, universal)
 
-Forge is a Python web app, so Forge.app is a real macOS app bundle whose
-executable is a Python launcher — no Terminal window opens when you run it.
+Forge is a Python web app. Forge.app uses a universal native macOS launcher
+to start and supervise the Python backend, then opens the local Forge UI in
+your browser. No Terminal window opens.
 
 - Double-click **Forge.app**: it copies itself to
   `~/Library/Application Support/Forge/app`, creates its venv, installs
   dependencies, starts the server on http://127.0.0.1:8765, and opens your
   browser.
-- Quit Forge from the Dock to stop the server. Closing the browser tab
-  alone does not stop it.
+- Closing the browser tab alone does not stop the server. To stop Forge,
+  quit its `python3.11` launcher process in Activity Monitor.
 - Your datasets, runs, models and exports live in
   `~/Library/Application Support/Forge/app/forge-data` and survive updates.
 
@@ -26,15 +27,22 @@ The app icon is the Foundation logo (`AppIcon.icns`, built from
 `assets/foundation-mark.png`; stored here as base64 text so it can live
 in Git alongside the launcher).
 
-## Build it
+## Build the app and DMG
 
 ```sh
 sh packaging/macos/build-app.sh
+sh packaging/macos/build-dmg.sh
 ```
 
-That produces `./Forge.app`. Drag it to Applications and double-click it.
-It is not signed/notarized yet, so the first launch may need
-right-click → Open, or System Settings → Privacy & Security → Open Anyway.
+The first command produces `./Forge.app`; the second produces
+`./Forge-0.8.5.dmg` with a drag-to-Applications layout and the image in
+`dmg-background.jpg` as the Finder background. The launcher supports Apple
+silicon and Intel Macs. Forge stores its runtime source, virtual environment,
+and user data under `~/Library/Application Support/Forge/`.
+
+The app and DMG are not signed or notarized, so macOS may block the first
+launch. A Developer ID signature and Apple notarization are needed for a
+Gatekeeper-approved public download.
 
 Requires Python 3.11+ on the Mac. If it is missing, Forge shows a dialog
 pointing at python.org's installer.

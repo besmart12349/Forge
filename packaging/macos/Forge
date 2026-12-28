@@ -12,9 +12,8 @@ macOS runs it without opening Terminal. It:
      (Ollama / remote engines) — MLX training is Apple-Silicon-only.
   3. Starts uvicorn on http://127.0.0.1:8765 in the background and opens
      your browser to it.
-  4. Stays alive as the Dock app. Quitting Forge from the Dock (or Cmd-Q)
-     stops the server. Closing the browser tab alone does NOT stop it —
-     quit the app to stop it.
+  4. Stays alive while the server runs. Closing the browser tab alone does
+     NOT stop it — quit the Python Forge launcher from Activity Monitor.
 
 Errors are shown with a macOS dialog (osascript), never a Terminal window.
 Requires Python 3.11+ on the Mac. If it is missing, the dialog points at
@@ -36,7 +35,7 @@ BUNDLED = APP / "Resources" / "forge"
 SUPPORT = Path.home() / "Library" / "Application Support" / "Forge"
 TARGET = SUPPORT / "app"
 VERSION_FILE = SUPPORT / "app-version.txt"
-BUNDLED_VERSION = "4eac9df"  # Forge main at packaging time
+BUNDLED_VERSION = "4a42b31cefcec6dd84bb386aae0669135977f8ce"  # Forge main packaged in this build
 URL = "http://127.0.0.1:8765"
 PORT = 8765
 
@@ -92,6 +91,7 @@ def main() -> int:
             ignore=shutil.ignore_patterns("__pycache__", ".git", "forge-data", ".venv"),
         )
         VERSION_FILE.write_text(BUNDLED_VERSION)
+        (TARGET / ".forge-version").write_text(BUNDLED_VERSION + "\n")
 
     venv_python = TARGET / ".venv" / "bin" / "python"
     if not venv_python.exists():
