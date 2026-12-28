@@ -111,7 +111,13 @@ def write_cpt_jsonl_stream(
     The destination is replaced atomically only after every source row succeeds.
     Returns (source_rows, output_chunks).
     """
-    max_chars = max(256, min(int(max_seq_length) * 2, 32768))
+    try:
+        sequence_length = int(max_seq_length)
+    except (TypeError, ValueError, OverflowError) as exc:
+        raise ValueError("CPT max sequence length must be a positive integer.") from exc
+    if isinstance(max_seq_length, bool) or sequence_length < 1:
+        raise ValueError("CPT max sequence length must be a positive integer.")
+    max_chars = max(256, min(sequence_length * 2, 32768))
     output_path.parent.mkdir(parents=True, exist_ok=True)
     tmp_path = None
     source_rows = output_chunks = 0
