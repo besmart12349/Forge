@@ -53,12 +53,6 @@ chmod +x run_forge.command
 ./run_forge.command
 ```
 
-## Forge
-
-<p align="center">
-  <img src="assets/forge-logo.png" alt="Forge logo" width="180" />
-</p>
-
 ## Made by Persistent
 
 Forge is designed and developed by **Persistent**, an independent AI research and development company.
