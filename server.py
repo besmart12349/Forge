@@ -2,7 +2,9 @@
 """Forge local web harness. Model files and jobs stay on this machine."""
 from __future__ import annotations
 import importlib.util, json, os, platform, re, select, shlex, shutil, signal, subprocess, sys, tarfile, tempfile, threading, time, uuid, urllib.error, urllib.parse, urllib.request, io, zipfile
+import inspect
 from collections import deque
+from functools import wraps
 from pathlib import Path
 from typing import Any
 import psutil
@@ -40,6 +42,8 @@ LOCK = threading.RLock()
 JOBS: dict[str, dict[str, Any]] = {}
 PROCESSES: dict[str, subprocess.Popen[str]] = {}
 JOB_THREADS: dict[str, set[threading.Thread]] = {}
+RESETTING = False
+INFLIGHT_STARTS = 0
 PROCESS_SAMPLERS: dict[int, psutil.Process] = {}
 METRIC_HISTORY: deque[dict[str, Any]] = deque(maxlen=90)
 DEFAULT_MODEL = "mlx-community/Qwen2.5-1.5B-Instruct-4bit"
@@ -49,6 +53,42 @@ _STATUS = {"time": 0.0, "value": None}
 
 def now() -> str:
     return time.strftime("%Y-%m-%d %H:%M:%S")
+
+
+def _enter_start() -> None:
+    global INFLIGHT_STARTS
+    with LOCK:
+        if RESETTING:
+            raise HTTPException(503, "Forge is resetting. Reload the page and try again.")
+        INFLIGHT_STARTS += 1
+
+
+def _leave_start() -> None:
+    global INFLIGHT_STARTS
+    with LOCK:
+        INFLIGHT_STARTS = max(0, INFLIGHT_STARTS - 1)
+
+
+def fresh_start_guard(function):
+    """Keep a reload reset from racing a new job or dataset upload."""
+    if inspect.iscoroutinefunction(function):
+        @wraps(function)
+        async def async_wrapper(*args, **kwargs):
+            _enter_start()
+            try:
+                return await function(*args, **kwargs)
+            finally:
+                _leave_start()
+        return async_wrapper
+
+    @wraps(function)
+    def wrapper(*args, **kwargs):
+        _enter_start()
+        try:
+            return function(*args, **kwargs)
+        finally:
+            _leave_start()
+    return wrapper
 
 
 def _start_job_thread(job_id: str, target: Any, name: str, args: tuple[Any, ...] = ()) -> None:
@@ -66,12 +106,87 @@ def _start_job_thread(job_id: str, target: Any, name: str, args: tuple[Any, ...]
                     threads.discard(thread)
                     if not threads:
                         JOB_THREADS.pop(job_id, None)
+                if job_id.startswith("download:"):
+                    model_id = job_id[len("download:"):]
+                    download = DOWNLOADS.get(model_id)
+                    if download and download.get("status") == "canceled":
+                        DOWNLOADS.pop(model_id, None)
 
     thread = threading.Thread(target=run, name=name, daemon=True)
     holder["thread"] = thread
     with LOCK:
         JOB_THREADS.setdefault(job_id, set()).add(thread)
     thread.start()
+
+
+def _job_record_path(job: dict[str, Any]) -> Path | None:
+    job_id = str(job.get("id") or "")
+    kind = job.get("kind")
+    if not job_id:
+        return None
+    if kind == "training":
+        return RUNS / job_id / "run.json"
+    if kind == "evaluation":
+        return EVALUATIONS / job_id / "evaluation.json"
+    if kind == "export":
+        return EXPORTS / job_id / "export.json"
+    return None
+
+
+def _persist_job_runtime(job_id: str) -> None:
+    with LOCK:
+        job = JOBS.get(job_id)
+        if not job:
+            return
+        record_path = _job_record_path(job)
+        if record_path is None or not record_path.is_file():
+            return
+        try:
+            record = json.loads(record_path.read_text(encoding="utf-8"))
+            for key in ("pid", "pid_create_time", "remote_pid", "remote_host"):
+                if key in job:
+                    record[key] = job[key]
+            record_path.write_text(json.dumps(record, indent=2), encoding="utf-8")
+        except (OSError, json.JSONDecodeError):
+            pass
+
+
+def _verified_persisted_pid(job: dict[str, Any]) -> int | None:
+    pid = job.get("pid")
+    created = job.get("pid_create_time")
+    if not isinstance(pid, int) or not isinstance(created, (int, float)):
+        return None
+    try:
+        process = psutil.Process(pid)
+        if abs(process.create_time() - float(created)) > 1.0:
+            return None
+        return pid
+    except (psutil.NoSuchProcess, psutil.AccessDenied):
+        return None
+
+
+def _load_active_job_records() -> None:
+    sources = ((RUNS, "run.json", "training"),
+               (EVALUATIONS, "evaluation.json", "evaluation"),
+               (EXPORTS, "export.json", "export"))
+    with LOCK:
+        known = set(JOBS)
+    for folder, filename, kind in sources:
+        for record_path in folder.glob("*/" + filename):
+            try:
+                record = json.loads(record_path.read_text(encoding="utf-8"))
+            except (OSError, json.JSONDecodeError):
+                continue
+            job_id = record.get("id")
+            if (not isinstance(job_id, str) or job_id in known
+                    or record.get("status") not in {"queued", "running", "paused", "canceling"}):
+                continue
+            record.setdefault("kind", kind)
+            record.setdefault("logs", [])
+            with LOCK:
+                if job_id not in JOBS:
+                    JOBS[job_id] = record
+                    known.add(job_id)
 
 SSH_HOST_RE = r"[A-Za-z0-9_.@][A-Za-z0-9_.@-]{0,254}"
 
@@ -1352,8 +1467,13 @@ def start_job(job_id: str, command: list[str], env: dict[str, str] | None = None
             with LOCK:
                 PROCESSES[job_id] = process
                 JOBS[job_id]["pid"] = process.pid
+                try:
+                    JOBS[job_id]["pid_create_time"] = psutil.Process(process.pid).create_time()
+                except (psutil.NoSuchProcess, psutil.AccessDenied):
+                    JOBS[job_id].pop("pid_create_time", None)
                 if JOBS[job_id].get("cancel_requested"):
                     os.killpg(process.pid, signal.SIGTERM)
+            _persist_job_runtime(job_id)
             assert process.stdout is not None
             if process.stdin is not None:
                 try:
@@ -1519,8 +1639,13 @@ def start_remote_job(job_id: str, body: Any, data_dir: Path, run_dir: Path, adap
         with LOCK:
             PROCESSES[job_id] = process
             JOBS[job_id]["pid"] = process.pid
+            try:
+                JOBS[job_id]["pid_create_time"] = psutil.Process(process.pid).create_time()
+            except (psutil.NoSuchProcess, psutil.AccessDenied):
+                JOBS[job_id].pop("pid_create_time", None)
             if JOBS[job_id].get("cancel_requested"):
                 os.killpg(process.pid, signal.SIGTERM)
+        _persist_job_runtime(job_id)
         assert process.stdout is not None
         for raw in process.stdout:
             line = raw.rstrip()
@@ -1530,6 +1655,7 @@ def start_remote_job(job_id: str, body: Any, data_dir: Path, run_dir: Path, adap
                 if remote_pid:
                     with LOCK:
                         JOBS[job_id]["remote_pid"] = int(remote_pid.group(1))
+                    _persist_job_runtime(job_id)
                 with LOCK:
                     _apply_line(JOBS[job_id], line)
         code = process.wait()
@@ -2393,6 +2519,8 @@ def start_model_download(model_id: str) -> dict[str, Any]:
         existing = DOWNLOADS.get(model_id)
         if existing is not None and existing["status"] == "downloading":
             raise HTTPException(409, "That model is already downloading.")
+        if any(thread.is_alive() for thread in JOB_THREADS.get("download:" + model_id, set())):
+            raise HTTPException(409, "The previous download is still stopping. Try again shortly.")
         if model_id in cached_models():
             state = {
                 "model": model_id, "status": "complete", "downloaded_bytes": 0,
@@ -2417,6 +2545,7 @@ class DownloadRequest(BaseModel):
 
 
 @app.post("/api/models/download")
+@fresh_start_guard
 def download_model(body: DownloadRequest) -> dict[str, Any]:
     return start_model_download(body.model_id)
 
@@ -2550,6 +2679,7 @@ def parquet_dicts(path: Path) -> Any:
 
 
 @app.post("/api/datasets")
+@fresh_start_guard
 async def upload_dataset(file: UploadFile = File(...)) -> dict[str, Any]:
     filename = Path(file.filename or "dataset.jsonl").name
     suffix = dataset_suffix(filename)
@@ -2695,6 +2825,7 @@ def delete_dataset(dataset_id: str) -> dict[str, str]:
 
 
 @app.post("/api/train")
+@fresh_start_guard
 def train(body: TrainRequest) -> dict[str, Any]:
     # MIC always creates a fresh model from the Zeither Kernel architecture blueprint.
     # The kernel weights are never loaded; CPT supplies the next-token objective.
@@ -3021,6 +3152,7 @@ def train(body: TrainRequest) -> dict[str, Any]:
     if body.compute_target == "ssh_cuda":
         with LOCK:
             JOBS[run_id]["remote_host"] = body.ssh_host
+        _persist_job_runtime(run_id)
         start_remote_job(run_id, body, data_dir, run_dir, adapter_dir)
     else:
         start_job(run_id, command)
@@ -3135,6 +3267,7 @@ def _autotrain_watch(run_id: str) -> None:
 
 
 @app.post("/api/autotrain")
+@fresh_start_guard
 def autotrain(body: AutoTrainRequest) -> Any:
     benchmarks = list(dict.fromkeys(body.benchmarks))
     if not benchmarks:
@@ -3292,6 +3425,7 @@ def _resolve_evaluation_export(export_id: str | None) -> tuple[str | None, dict[
 
 
 @app.post("/api/evaluations")
+@fresh_start_guard
 def create_evaluation(body: EvaluationRequest) -> dict[str, Any]:
     if body.benchmark not in SUPPORTED_BENCHMARKS:
         raise HTTPException(400, "Choose a supported benchmark. See GET /api/benchmarks.")
@@ -3346,6 +3480,7 @@ def create_evaluation(body: EvaluationRequest) -> dict[str, Any]:
 
 
 @app.post("/api/evaluations/suite")
+@fresh_start_guard
 def create_evaluation_suite(body: EvaluationSuiteRequest) -> Any:
     """Queue a sequential multi-benchmark run, reusing one runtime/model adapter."""
     benchmarks = list(dict.fromkeys(body.benchmarks))
@@ -3558,12 +3693,24 @@ def control_job(job_id: str, body: JobControlRequest) -> dict[str, str]:
         next_status = job["status"]
         remote_pid = job.get("remote_pid") if job.get("compute_target") == "ssh_cuda" else None
         remote_host = job.get("remote_host")
-    if process and body.action in {"pause", "resume", "cancel"}:
+        local_pid = process.pid if process else _verified_persisted_pid(job)
+    can_signal = bool(process or (body.action == "cancel" and remote_pid and remote_host)
+                      or (body.action == "cancel" and isinstance(local_pid, int)))
+    if can_signal and body.action in {"pause", "resume", "cancel"}:
         sig = {"pause": signal.SIGSTOP, "resume": signal.SIGCONT, "cancel": signal.SIGTERM}[body.action] if platform.system() != "Windows" else None
         if remote_pid and remote_host and sig is not None:
             signal_name = {"pause": "STOP", "resume": "CONT", "cancel": "TERM"}[body.action]
             try:
-                remote_command = ("kill -CONT " + str(remote_pid) + "; " if body.action == "cancel" else "") + "kill -" + signal_name + " " + str(remote_pid)
+                if body.action == "cancel":
+                    remote_command = (
+                        "pid=" + str(remote_pid) + "; kill -CONT $pid 2>/dev/null || true; "
+                        "if kill -0 $pid 2>/dev/null; then kill -TERM $pid 2>/dev/null || true; "
+                        "for i in 1 2 3 4 5 6 7 8 9 10 11 12; do "
+                        "kill -0 $pid 2>/dev/null || exit 0; sleep 0.25; done; "
+                        "kill -KILL $pid 2>/dev/null || true; fi"
+                    )
+                else:
+                    remote_command = "kill -" + signal_name + " " + str(remote_pid)
                 remote_signal = subprocess.run(["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=5", remote_host, remote_command], capture_output=True, text=True, timeout=7)
                 if remote_signal.returncode:
                     raise RuntimeError(tail_error(remote_signal.stderr or remote_signal.stdout))
@@ -3576,8 +3723,8 @@ def control_job(job_id: str, body: JobControlRequest) -> dict[str, str]:
         elif sig is not None:
             try:
                 if body.action == "cancel":
-                    os.killpg(process.pid, signal.SIGCONT)  # wake a paused process so it can handle SIGTERM
-                os.killpg(process.pid, sig)
+                    os.killpg(local_pid, signal.SIGCONT)  # wake a paused process so it can handle SIGTERM
+                os.killpg(local_pid, sig)
             except ProcessLookupError:
                 pass
     if body.action == "cancel" and not process:
@@ -3595,87 +3742,156 @@ def control_job(job_id: str, body: JobControlRequest) -> dict[str, str]:
 @app.post("/api/reload-reset")
 def reload_reset() -> dict[str, Any]:
     """Clear uploaded datasets and stop/remove active work for a fresh page session."""
+    global RESETTING
     with LOCK:
-        active_ids = [
-            job_id for job_id, job in JOBS.items()
-            if job.get("status") in {"queued", "running", "paused", "canceling"}
-            or (job.get("status") == "canceled" and job.get("cancel_requested"))
-        ]
-        active_downloads = [
-            model_id for model_id, download in DOWNLOADS.items()
-            if download.get("status") == "downloading"
-        ]
-        for model_id in active_downloads:
-            DOWNLOADS[model_id]["status"] = "canceled"
-            DOWNLOADS[model_id]["updated_at"] = now()
-
-    failures: list[str] = []
-    for job_id in active_ids:
+        if RESETTING:
+            raise HTTPException(409, "Forge is already resetting.")
+        RESETTING = True
+    try:
+        start_deadline = time.monotonic() + 30
+        while time.monotonic() < start_deadline:
+            with LOCK:
+                inflight = INFLIGHT_STARTS
+            if inflight == 0:
+                break
+            time.sleep(0.05)
         with LOCK:
-            status = JOBS.get(job_id, {}).get("status")
-        if status == "canceled":
-            continue
-        try:
-            control_job(job_id, JobControlRequest(action="cancel"))
-        except HTTPException as exc:
+            if INFLIGHT_STARTS:
+                raise HTTPException(503, "Forge could not pause new work for the fresh reload reset.")
+
+        # A server process restart loses the in-memory job table. Rehydrate active
+        # run records so persisted PIDs can still be signaled before their folders go.
+        _load_active_job_records()
+        with LOCK:
+            active_ids = [
+                job_id for job_id, job in JOBS.items()
+                if job.get("status") in {"queued", "running", "paused", "canceling"}
+                or (job.get("status") == "canceled" and job.get("cancel_requested"))
+            ]
+            local_pids = {}
+            for job_id in active_ids:
+                job = JOBS.get(job_id, {})
+                process = PROCESSES.get(job_id)
+                pid = process.pid if process else _verified_persisted_pid(job)
+                if pid is not None:
+                    local_pids[job_id] = pid
+            active_downloads = [
+                model_id for model_id, download in DOWNLOADS.items()
+                if download.get("status") == "downloading"
+            ]
+            for model_id in active_downloads:
+                DOWNLOADS[model_id]["status"] = "canceled"
+                DOWNLOADS[model_id]["updated_at"] = now()
+
+        failures: list[str] = []
+        for job_id in list(active_ids):
             with LOCK:
                 status = JOBS.get(job_id, {}).get("status")
-            if exc.status_code == 409 and status in {"completed", "failed"}:
-                active_ids.remove(job_id)
-            else:
-                failures.append(job_id + ": " + str(exc.detail))
+            if status == "canceled":
+                continue
+            try:
+                control_job(job_id, JobControlRequest(action="cancel"))
+            except HTTPException as exc:
+                with LOCK:
+                    status = JOBS.get(job_id, {}).get("status")
+                if exc.status_code == 409 and status in {"completed", "failed"}:
+                    active_ids.remove(job_id)
+                    local_pids.pop(job_id, None)
+                else:
+                    failures.append(job_id + ": " + str(exc.detail))
 
-    deadline = time.monotonic() + 20
-    while time.monotonic() < deadline:
+        deadline = time.monotonic() + 20
+        while time.monotonic() < deadline:
+            with LOCK:
+                threads = [thread for job_id in active_ids for thread in JOB_THREADS.get(job_id, set())]
+            live_threads = any(thread.is_alive() for thread in threads)
+            live_pids = []
+            for job_id, pid in local_pids.items():
+                try:
+                    process = psutil.Process(pid)
+                    if process.is_running() and process.status() != psutil.STATUS_ZOMBIE:
+                        live_pids.append(pid)
+                except (psutil.NoSuchProcess, psutil.AccessDenied):
+                    pass
+            if not live_threads and not live_pids:
+                break
+            for thread in threads:
+                if thread.is_alive():
+                    thread.join(timeout=min(0.2, max(0, deadline - time.monotonic())))
+
+        live_pids = []
+        for pid in local_pids.values():
+            try:
+                process = psutil.Process(pid)
+                if process.is_running() and process.status() != psutil.STATUS_ZOMBIE:
+                    live_pids.append(pid)
+            except (psutil.NoSuchProcess, psutil.AccessDenied):
+                pass
+        if live_pids:
+            for pid in live_pids:
+                try:
+                    os.killpg(pid, signal.SIGKILL)
+                except (ProcessLookupError, PermissionError):
+                    pass
+            kill_deadline = time.monotonic() + 3
+            while time.monotonic() < kill_deadline:
+                live_pids = []
+                for pid in local_pids.values():
+                    try:
+                        process = psutil.Process(pid)
+                        if process.is_running() and process.status() != psutil.STATUS_ZOMBIE:
+                            live_pids.append(pid)
+                    except (psutil.NoSuchProcess, psutil.AccessDenied):
+                        pass
+                if not live_pids:
+                    break
+                time.sleep(0.05)
+
         with LOCK:
-            keys = active_ids + ["download:" + model_id for model_id in active_downloads]
-            threads = [thread for job_id in keys for thread in JOB_THREADS.get(job_id, set())]
-        if not any(thread.is_alive() for thread in threads):
-            break
-        for thread in threads:
-            if thread.is_alive():
-                thread.join(timeout=min(0.2, max(0, deadline - time.monotonic())))
+            still_running = [
+                job_id for job_id in active_ids
+                if any(thread.is_alive() for thread in JOB_THREADS.get(job_id, set()))
+            ]
+        if failures or still_running or live_pids:
+            details = failures
+            if still_running:
+                details.append("Workers did not stop in time: " + ", ".join(still_running))
+            if live_pids:
+                details.append("Processes did not stop: " + ", ".join(map(str, live_pids)))
+            raise HTTPException(503, "Forge could not finish the fresh reload reset. " + " ".join(details))
 
-    with LOCK:
-        still_running = [
-            job_id for job_id in active_ids
-            if any(thread.is_alive() for thread in JOB_THREADS.get(job_id, set()))
-        ]
-        still_running += [
-            "download:" + model_id for model_id in active_downloads
-            if any(thread.is_alive() for thread in JOB_THREADS.get("download:" + model_id, set()))
-        ]
-    if failures or still_running:
-        details = failures + (["Workers did not stop in time: " + ", ".join(still_running)] if still_running else [])
-        raise HTTPException(503, "Forge could not finish the fresh reload reset. " + " ".join(details))
+        removed: list[str] = []
+        with LOCK:
+            for job_id in active_ids:
+                job = JOBS.pop(job_id, {})
+                PROCESSES.pop(job_id, None)
+                JOB_THREADS.pop(job_id, None)
+                pid = job.get("pid")
+                if isinstance(pid, int):
+                    PROCESS_SAMPLERS.pop(pid, None)
+                kind = job.get("kind")
+                folder = RUNS if kind == "training" else EVALUATIONS if kind == "evaluation" else EXPORTS if kind == "export" else None
+                if folder is not None:
+                    shutil.rmtree(folder / job_id, ignore_errors=True)
+                removed.append(job_id)
+            for model_id in active_downloads:
+                threads = JOB_THREADS.get("download:" + model_id, set())
+                if not any(thread.is_alive() for thread in threads):
+                    DOWNLOADS.pop(model_id, None)
+                    JOB_THREADS.pop("download:" + model_id, None)
 
-    removed: list[str] = []
-    with LOCK:
-        for job_id in active_ids:
-            job = JOBS.pop(job_id, {})
-            PROCESSES.pop(job_id, None)
-            JOB_THREADS.pop(job_id, None)
-            pid = job.get("pid")
-            if isinstance(pid, int):
-                PROCESS_SAMPLERS.pop(pid, None)
-            kind = job.get("kind")
-            folder = RUNS if kind == "training" else EVALUATIONS if kind == "evaluation" else EXPORTS if kind == "export" else None
-            if folder is not None:
-                shutil.rmtree(folder / job_id, ignore_errors=True)
-            removed.append(job_id)
-        for model_id in active_downloads:
-            DOWNLOADS.pop(model_id, None)
-            JOB_THREADS.pop("download:" + model_id, None)
-
-    for item in DATASETS.iterdir():
-        try:
-            if item.is_dir() and not item.is_symlink():
-                shutil.rmtree(item)
-            else:
-                item.unlink(missing_ok=True)
-        except OSError as exc:
-            raise HTTPException(500, "Could not clear uploaded datasets: " + str(exc)) from exc
-    return {"reset": True, "removed_jobs": removed, "datasets_removed": True}
+        for item in DATASETS.iterdir():
+            try:
+                if item.is_dir() and not item.is_symlink():
+                    shutil.rmtree(item)
+                else:
+                    item.unlink(missing_ok=True)
+            except OSError as exc:
+                raise HTTPException(500, "Could not clear uploaded datasets: " + str(exc)) from exc
+        return {"reset": True, "removed_jobs": removed, "datasets_removed": True}
+    finally:
+        with LOCK:
+            RESETTING = False
 
 @app.post("/api/compute/ssh-test")
 def ssh_test(body: SSHTestRequest) -> dict[str, str]:
@@ -4028,6 +4244,7 @@ def _watch_export_download(job_id: str, model_id: str, command: list[str], env: 
 
 
 @app.post("/api/export")
+@fresh_start_guard
 def export_model(body: ExportRequest) -> dict[str, Any]:
     metal, message = cached_metal_status()
     if not metal:
