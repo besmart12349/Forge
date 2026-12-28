@@ -267,6 +267,260 @@ button:focus-visible,[role=button]:focus-visible{outline:2px solid #2f6fdb;outli
 .export-actions .btn{min-height:38px}
 @media(max-width:640px){.global-download-activity{padding:14px;margin-bottom:16px}.global-download-head strong{font-size:13px}.export-actions{display:grid;grid-template-columns:1fr}.export-actions .btn{width:100%}}
 @media(prefers-reduced-motion:reduce){.download-activity-bar.indeterminate i{animation:none}}
+
+/* Export Page Redesign */
+#page-export{max-width:1160px;margin:0 auto;padding-bottom:36px}
+#page-export .exp-header{margin-bottom:20px}
+#page-export .exp-header h1{margin:0;font-size:32px;font-weight:700;letter-spacing:-.04em;color:#141413;line-height:1.12}
+#page-export .exp-header p{margin:6px 0 0;font-size:14px;color:#6f716e;font-weight:400}
+#page-export .exp-tabs{display:inline-flex;align-items:center;gap:4px;margin:0 0 22px;padding:4px;background:#f3f3f1;border-radius:999px;border:1px solid #e9e9e6}
+#page-export .exp-tab{border:0;background:transparent;padding:7px 16px;border-radius:999px;font-size:13px;font-weight:500;color:#6d706c;cursor:pointer;transition:background .15s,color .15s,box-shadow .15s}
+#page-export .exp-tab.active{background:#fff;color:#141413;font-weight:600;box-shadow:0 1px 2px rgba(0,0,0,.06)}
+#page-export .exp-tab:disabled{cursor:default;opacity:.55}
+#page-export .exp-layout{display:grid;grid-template-columns:minmax(0,1.72fr) minmax(300px,.92fr);gap:22px;align-items:start}
+#page-export .exp-main{display:flex;flex-direction:column;gap:20px;min-width:0}
+#page-export .exp-card{background:#fff;border:1px solid #e8e8e5;border-radius:20px;padding:24px;box-shadow:0 1px 3px rgba(0,0,0,.025)}
+#page-export .exp-card-head{display:flex;align-items:center;justify-content:space-between;gap:16px;flex-wrap:wrap;margin-bottom:20px}
+#page-export .exp-card-title-group{display:flex;align-items:center;gap:14px;min-width:0}
+#page-export .exp-icon-badge{width:40px;height:40px;border-radius:50%;background:#f3f3f1;border:1px solid #e9e9e6;display:grid;place-items:center;flex:none;color:#2b2c2a}
+#page-export .exp-icon-badge svg{width:19px;height:19px;stroke:currentColor;fill:none;stroke-width:1.75;stroke-linecap:round;stroke-linejoin:round}
+#page-export .exp-card-title{font-size:15px;font-weight:650;letter-spacing:-.02em;color:#141413;margin:0}
+#page-export .exp-card-sub{font-size:13px;color:#737572;margin:2px 0 0;line-height:1.4}
+
+#page-export .exp-seg{display:inline-flex;align-items:center;padding:4px;background:#f6f6f4;border:1px solid #e8e8e5;border-radius:999px;gap:2px}
+#page-export .exp-seg button{border:0;background:transparent;padding:7px 14px;border-radius:999px;font-size:12.5px;font-weight:500;color:#686a67;cursor:pointer;white-space:nowrap;transition:background .15s,color .15s,box-shadow .15s}
+#page-export .exp-seg button:hover{color:#141413}
+#page-export .exp-seg button.active{background:#fff;color:#141413;font-weight:600;box-shadow:0 1px 2px rgba(0,0,0,.07)}
+
+#page-export .exp-row-2{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:14px}
+#page-export .exp-field{display:flex;flex-direction:column;gap:7px;margin-bottom:0;min-width:0}
+#page-export .exp-field label{display:inline-flex;align-items:center;gap:6px;font-size:12.5px;font-weight:550;color:#272826;margin:0}
+#page-export .exp-field .hint{font-weight:400;color:#858884;font-size:11.5px}
+#page-export .exp-input,#page-export .exp-select{width:100%;height:42px;padding:0 16px;border:1px solid #e2e2de;border-radius:999px;background:#fff;color:#141413;font-size:13px;font-family:inherit;outline:none;transition:border-color .15s,box-shadow .15s;box-sizing:border-box}
+#page-export .exp-textarea{width:100%;padding:12px 16px;border:1px solid #e2e2de;border-radius:14px;background:#fff;color:#141413;font-size:13px;font-family:inherit;outline:none;resize:vertical;transition:border-color .15s,box-shadow .15s;box-sizing:border-box}
+#page-export .exp-input:focus,#page-export .exp-select:focus,#page-export .exp-textarea:focus{border-color:#9e9f9a;box-shadow:0 0 0 3px rgba(20,20,19,.06)}
+#page-export select.exp-select{-webkit-appearance:none;appearance:none;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;line-height:40px;background-color:#fff;background-image:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='14' height='14' viewBox='0 0 24 24' fill='none' stroke='%235b5d5a' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m6 9 6 6 6-6'/%3E%3C/svg%3E");background-repeat:no-repeat;background-position:right 14px center;padding-right:38px}
+#page-export .exp-field-note{font-size:11.5px;color:#838682;line-height:1.45;margin-top:2px}
+#page-export .exp-info-dot{display:inline-grid;place-items:center;width:15px;height:15px;border-radius:50%;border:1px solid #c9cbc7;color:#8a8d89;font-size:10px;font-weight:600;line-height:1;flex:none}
+
+#page-export .exp-methods{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:12px;margin:0 0 18px}
+#page-export .exp-method.format{border:1px solid #e5e5e1;border-radius:14px;background:#fff;padding:15px 16px;text-align:left;cursor:pointer;display:flex;flex-direction:column;gap:5px;transition:background .15s,border-color .15s,box-shadow .15s;color:#141413;min-height:86px;box-sizing:border-box}
+#page-export .exp-method.format:hover{border-color:#cfcfc9;background:#fafaf8}
+#page-export .exp-method.format.active{background:#f1f1ef;border-color:#d4d4ce;box-shadow:inset 0 0 0 1px rgba(20,20,19,.04)}
+#page-export .exp-method-top{display:flex;align-items:center;justify-content:space-between;gap:6px;width:100%;font-size:13px;font-weight:650;color:#141413;letter-spacing:-.01em;line-height:1.25}
+#page-export .exp-method.format small{font-size:12px;line-height:1.42;color:#6d706c;font-weight:400;margin:0}
+
+#page-export .exp-subblock{margin-top:18px;padding-top:18px;border-top:1px solid #f0f0ed}
+#page-export .exp-subhead{display:flex;align-items:center;gap:7px;font-size:13px;font-weight:600;color:#272826;margin-bottom:12px}
+#page-export .exp-subhead span.exp-subhead-hint{font-weight:400;color:#838682;font-size:12.5px}
+#page-export .exp-chips{display:flex;flex-wrap:wrap;gap:8px;margin-bottom:14px}
+#page-export .exp-chip{display:inline-flex;align-items:center;gap:6px;height:36px;padding:0 14px;border-radius:999px;border:1px solid #e4e4e0;background:#fff;color:#262725;font-size:12.5px;font-weight:600;cursor:pointer;transition:background .15s,border-color .15s,color .15s}
+#page-export .exp-chip small{font-size:11.5px;font-weight:400;color:#868985}
+#page-export .exp-chip:hover{border-color:#c9c9c3;background:#fafaf8}
+#page-export .exp-chip.active{background:#f1f1ef;border-color:#141413;color:#141413}
+#page-export .exp-chip .exp-rec{font-size:10px;font-weight:700;text-transform:lowercase;background:#dff7ea;color:#0f7a43;padding:2px 6px;border-radius:999px;line-height:1.2}
+#page-export .exp-chip:disabled{opacity:.45;cursor:not-allowed}
+
+#page-export .exp-toggle-card{display:flex;align-items:center;justify-content:space-between;gap:16px;padding:15px 18px;border:1px solid #e8e8e5;border-radius:14px;background:#fff;cursor:pointer;margin-top:10px;transition:border-color .15s,background .15s}
+#page-export .exp-toggle-card:hover{border-color:#d4d4cf;background:#fcfcfb}
+#page-export .exp-toggle-copy strong{display:block;font-size:13.5px;font-weight:600;color:#141413;margin-bottom:2px}
+#page-export .exp-toggle-copy span{display:block;font-size:12.5px;color:#737572;line-height:1.4}
+#page-export .exp-switch{position:relative;flex:none;width:40px;height:22px;display:inline-block}
+#page-export .exp-switch input{position:absolute;opacity:0;width:1px;height:1px}
+#page-export .exp-switch-track{position:absolute;inset:0;background:#e4e4e0;border-radius:999px;transition:background .18s}
+#page-export .exp-switch-track::after{content:"";position:absolute;top:3px;left:3px;width:16px;height:16px;border-radius:50%;background:#fff;box-shadow:0 1px 2px rgba(0,0,0,.18);transition:transform .18s}
+#page-export .exp-switch input:checked + .exp-switch-track{background:#141413}
+#page-export .exp-switch input:checked + .exp-switch-track::after{transform:translateX(18px)}
+#page-export .exp-switch input:focus-visible + .exp-switch-track{outline:2px solid #141413;outline-offset:2px}
+
+#page-export .exp-dest-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:14px;margin-top:16px}
+#page-export .exp-note-inline{margin-top:14px;padding:11px 14px;border-radius:12px;background:#fafaf8;border:1px solid #ecece8;font-size:12px;line-height:1.5;color:#686b67}
+#page-export .exp-error{margin-top:10px;font-size:12.5px;color:#b91c1c;min-height:0}
+#page-export .exp-error:empty{display:none}
+
+#page-export details.exp-metadata{background:#fff;border:1px solid #e8e8e5;border-radius:16px;padding:16px 20px}
+#page-export details.exp-metadata summary{font-size:13.5px;font-weight:600;color:#141413;cursor:pointer;list-style:none;display:flex;align-items:center;justify-content:space-between;gap:12px}
+#page-export details.exp-metadata summary::-webkit-details-marker{display:none}
+#page-export details.exp-metadata summary .exp-meta-chevron{font-size:12px;color:#737572;transition:transform .18s}
+#page-export details.exp-metadata[open] summary .exp-meta-chevron{transform:rotate(180deg)}
+#page-export details.exp-metadata .exp-meta-body{margin-top:16px;display:flex;flex-direction:column;gap:12px}
+
+/* Right Sticky Summary Card */
+#page-export .exp-summary{position:sticky;top:20px;background:#fff;border:1px solid #e8e8e5;border-radius:20px;padding:24px;box-shadow:0 1px 3px rgba(0,0,0,.025)}
+#page-export .exp-summary-head{display:flex;align-items:center;justify-content:space-between;gap:12px;margin-bottom:20px}
+#page-export .exp-summary-head h2{margin:0;font-size:14.5px;font-weight:650;color:#141413;letter-spacing:-.01em}
+#page-export .exp-status-pill{display:inline-flex;align-items:center;padding:4px 11px;border-radius:999px;font-size:11.5px;font-weight:600;background:#f3f3f1;color:#6c6f6b;white-space:nowrap}
+#page-export .exp-status-pill.ready{background:#e7f7ee;color:#117a43}
+#page-export .exp-status-pill.running{background:#eef4ff;color:#1d4ed8}
+#page-export .exp-status-pill.failed{background:#fef2f2;color:#b91c1c}
+#page-export .exp-summary-list{display:flex;flex-direction:column;gap:12px;margin:0;padding:0;list-style:none}
+#page-export .exp-summary-row{display:flex;align-items:baseline;justify-content:space-between;gap:14px;font-size:12.5px}
+#page-export .exp-summary-row dt{color:#787b77;font-weight:450;flex:none}
+#page-export .exp-summary-row dd{margin:0;color:#141413;font-weight:600;text-align:right;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;max-width:210px}
+#page-export .exp-divider{height:1px;background:#efefef;margin:20px 0}
+#page-export .exp-guide-title{font-size:12.5px;font-weight:650;color:#141413;margin:0 0 12px}
+#page-export .exp-guide{list-style:none;margin:0 0 22px;padding:0;display:flex;flex-direction:column;gap:10px}
+#page-export .exp-guide li{display:flex;align-items:flex-start;gap:10px;font-size:12.5px;color:#5f625e;line-height:1.42}
+#page-export .exp-guide-num{width:19px;height:19px;border-radius:50%;background:#f2f2ef;color:#5c5f5b;font-size:10.5px;font-weight:700;display:grid;place-items:center;flex:none;margin-top:1px}
+#page-export .exp-cta-stack{display:flex;flex-direction:column;gap:8px}
+#page-export .exp-cta-primary{width:100%;height:44px;border-radius:999px;border:0;background:#141413;color:#fff;font-size:13.5px;font-weight:600;cursor:pointer;transition:background .15s,opacity .15s}
+#page-export .exp-cta-primary:hover:not(:disabled){background:#2c2d2a}
+#page-export .exp-cta-primary:disabled{background:#efefef;color:#9a9d99;cursor:not-allowed}
+#page-export .exp-cta-secondary{width:100%;height:40px;border-radius:999px;border:1px solid #e2e2de;background:#fff;color:#141413;font-size:12.5px;font-weight:600;cursor:pointer;transition:background .15s,border-color .15s}
+#page-export .exp-cta-secondary:hover:not(:disabled){background:#f7f7f5;border-color:#d0d0ca}
+#page-export .exp-cta-secondary:disabled{opacity:.5;cursor:not-allowed}
+
+/* Bottom status & metadata editor row */
+#page-export .exp-bottom-grid{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:20px;margin-top:20px}
+#page-export .exp-bottom-grid .card{border-radius:20px;border:1px solid #e8e8e5;box-shadow:0 1px 3px rgba(0,0,0,.025);background:#fff}
+#page-export .exp-bottom-grid .exp-editor-fields{padding:0 20px 20px;display:flex;flex-direction:column;gap:12px}
+#page-export .exp-bottom-grid .log{min-height:180px;max-height:320px;border-bottom-left-radius:20px;border-bottom-right-radius:20px}
+
+@media(max-width:1024px){
+  #page-export .exp-layout{grid-template-columns:1fr}
+  #page-export .exp-summary{position:static}
+  #page-export .exp-methods{grid-template-columns:repeat(2,minmax(0,1fr))}
+  #page-export .exp-bottom-grid{grid-template-columns:1fr}
+}
+@media(max-width:640px){
+  #page-export .exp-row-2,#page-export .exp-dest-grid,#page-export .exp-methods{grid-template-columns:1fr}
+  #page-export .exp-card,#page-export .exp-summary{padding:18px;border-radius:16px}
+  #page-export .exp-card-head{align-items:flex-start}
+}
+
+/* Train Page Redesign */
+#page-train{max-width:1180px;margin:0 auto;padding-bottom:36px}
+#page-train .trn-header{margin-bottom:14px}
+#page-train .trn-header h1{margin:0;font-size:32px;font-weight:700;letter-spacing:-.04em;color:#141413;line-height:1.12}
+#page-train .trn-header p{margin:6px 0 0;font-size:14px;color:#6f716e;font-weight:400}
+
+#page-train .trn-tabbar{display:flex;align-items:center;justify-content:space-between;gap:16px;border-bottom:1px solid #e9e9e6;margin:0 0 22px;flex-wrap:wrap}
+#page-train .trn-tabs{display:flex;align-items:center;gap:22px}
+#page-train .trn-tab{position:relative;border:0;background:transparent;padding:10px 0 12px;font-size:13.5px;font-weight:500;color:#7b7e7a;cursor:pointer;transition:color .15s;white-space:nowrap}
+#page-train .trn-tab:hover{color:#141413}
+#page-train .trn-tab.active{color:#141413;font-weight:650}
+#page-train .trn-tab.active::after{content:"";position:absolute;left:0;right:0;bottom:-1px;height:2px;background:#141413;border-radius:99px}
+#page-train .trn-tab-actions{display:flex;align-items:center;gap:16px;padding-bottom:8px;flex-wrap:wrap}
+#page-train .trn-link-btn{display:inline-flex;align-items:center;gap:6px;border:0;background:transparent;padding:6px 8px;border-radius:8px;font-size:12.5px;font-weight:500;color:#525451;cursor:pointer;transition:background .15s,color .15s;white-space:nowrap}
+#page-train .trn-link-btn:hover{background:#f1f1ef;color:#141413}
+#page-train .trn-link-btn svg{width:15px;height:15px;stroke:currentColor;fill:none;stroke-width:1.75;stroke-linecap:round;stroke-linejoin:round}
+
+#page-train .trn-panel{display:none}
+#page-train .trn-panel.active{display:block}
+#page-train .trn-layout{display:grid;grid-template-columns:minmax(0,1.72fr) minmax(295px,.88fr);gap:22px;align-items:start}
+#page-train .trn-main{display:flex;flex-direction:column;gap:20px;min-width:0}
+
+#page-train .trn-card{background:#fff;border:1px solid #e8e8e5;border-radius:20px;padding:24px;box-shadow:0 1px 3px rgba(0,0,0,.025)}
+#page-train .trn-card-head{display:flex;align-items:center;justify-content:space-between;gap:14px;margin-bottom:18px;flex-wrap:wrap}
+#page-train .trn-card-title-group{display:flex;align-items:center;gap:14px;min-width:0}
+#page-train .trn-icon-badge{width:40px;height:40px;border-radius:50%;background:#f3f3f1;border:1px solid #e9e9e6;display:grid;place-items:center;flex:none;color:#2b2c2a}
+#page-train .trn-icon-badge svg{width:19px;height:19px;stroke:currentColor;fill:none;stroke-width:1.75;stroke-linecap:round;stroke-linejoin:round}
+#page-train .trn-card-title{font-size:15px;font-weight:650;letter-spacing:-.02em;color:#141413;margin:0}
+#page-train .trn-card-sub{font-size:13px;color:#737572;margin:2px 0 0;line-height:1.4}
+
+/* Custom colored Method dropdown */
+#page-train .trn-method-wrap{position:relative}
+#page-train .trn-method-btn{width:100%;height:42px;padding:0 14px 0 16px;border:1px solid #e2e2de;border-radius:999px;background:#fff;display:flex;align-items:center;justify-content:space-between;gap:8px;font-size:13px;font-weight:650;font-family:inherit;cursor:pointer;text-align:left;transition:border-color .15s,box-shadow .15s;box-sizing:border-box}
+#page-train .trn-method-btn:hover{border-color:#c9c9c3}
+#page-train .trn-method-btn:focus-visible{outline:none;border-color:#9e9f9a;box-shadow:0 0 0 3px rgba(20,20,19,.06)}
+#page-train .trn-method-val{display:inline-flex;align-items:center;gap:8px;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+#page-train .trn-method-dot{width:8px;height:8px;border-radius:50%;flex:none}
+#page-train .trn-method-caret{color:#5b5d5a;flex:none;display:inline-flex}
+#page-train .trn-method-menu{position:absolute;left:0;right:0;top:calc(100% + 6px);z-index:40;margin:0;padding:6px;list-style:none;background:#fff;border:1px solid #e2e2de;border-radius:16px;box-shadow:0 12px 32px rgba(0,0,0,.1);min-width:240px}
+#page-train .trn-method-menu[hidden]{display:none}
+#page-train .trn-method-opt{display:flex;flex-direction:column;gap:2px;padding:9px 12px;border-radius:10px;cursor:pointer;transition:background .12s}
+#page-train .trn-method-opt:hover,#page-train .trn-method-opt:focus{background:#f5f5f3;outline:none}
+#page-train .trn-method-opt[aria-selected="true"]{background:#f1f1ef}
+#page-train .trn-method-opt-top{display:flex;align-items:center;gap:8px;font-size:13px;font-weight:700;line-height:1.25}
+#page-train .trn-method-opt small{font-size:11.5px;color:#6d706c;line-height:1.35;font-weight:400;padding-left:16px}
+#page-train .trn-method-hint{margin-top:10px;padding:9px 12px;border-radius:10px;background:#fafaf8;border:1px solid #ecece8;font-size:12px;color:#5c5f5b;line-height:1.45}
+
+#page-train .trn-grid-3{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:12px}
+#page-train .trn-grid-2{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px}
+#page-train .trn-row-gap{margin-top:14px}
+#page-train .trn-card .field{display:flex;flex-direction:column;gap:7px;margin:0;min-width:0}
+#page-train .trn-card .field label{display:inline-flex;align-items:center;gap:6px;font-size:12.5px;font-weight:550;color:#272826;margin:0}
+#page-train .trn-card .field .hint{font-weight:400;color:#858884;font-size:11.5px}
+#page-train .trn-info-dot{display:inline-grid;place-items:center;width:15px;height:15px;border-radius:50%;border:1px solid #c9cbc7;color:#8a8d89;font-size:10px;font-weight:600;line-height:1;flex:none}
+#page-train .trn-card .input,#page-train .trn-card .select{width:100%;height:42px;padding:0 16px;border:1px solid #e2e2de;border-radius:999px;background:#fff;color:#141413;font-size:13px;font-family:inherit;outline:none;transition:border-color .15s,box-shadow .15s;box-sizing:border-box}
+#page-train .trn-card select.select:not([multiple]){-webkit-appearance:none;appearance:none;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;line-height:40px;background-color:#fff;background-image:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='14' height='14' viewBox='0 0 24 24' fill='none' stroke='%235b5d5a' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m6 9 6 6 6-6'/%3E%3C/svg%3E");background-repeat:no-repeat;background-position:right 14px center;padding-right:38px}
+#page-train .trn-card .select[multiple]{height:112px;min-height:112px;border-radius:16px;padding:8px 10px;background-image:none;line-height:1.45}
+#page-train .trn-card .select[multiple] option{padding:6px 10px;border-radius:8px;margin-bottom:2px}
+#page-train .trn-card .input:focus,#page-train .trn-card .select:focus{border-color:#9e9f9a;box-shadow:0 0 0 3px rgba(20,20,19,.06)}
+#page-train .trn-card .note{margin:10px 0 0;padding:11px 14px;border-radius:12px;background:#fafaf8;border:1px solid #ecece8;font-size:12px;line-height:1.5;color:#686b67}
+#page-train .trn-error{margin-top:12px;font-size:12.5px;color:#b91c1c}
+#page-train .trn-error:empty{display:none}
+
+/* Dataset upload dropzone pill */
+#page-train .trn-upload-pill{display:flex;flex-direction:column;align-items:center;justify-content:center;gap:4px;min-height:84px;padding:14px 16px;border:1.5px dashed #d4d4cf;border-radius:16px;background:#fafaf8;color:#272826;font-size:13px;font-weight:550;cursor:pointer;text-align:center;transition:border-color .15s,background .15s;box-sizing:border-box}
+#page-train .trn-upload-pill:hover{border-color:#9e9f9a;background:#f3f3f0}
+#page-train .trn-upload-pill small{font-size:11px;font-weight:400;color:#838682;line-height:1.35}
+#page-train .trn-dataset-meta{display:flex;align-items:center;justify-content:space-between;gap:10px;margin-top:12px;padding:11px 14px;border:1px solid #ecece8;border-radius:14px;background:#fafaf8;font-size:12.5px;color:#525451}
+#page-train .trn-dataset-meta strong{color:#141413;font-weight:600}
+
+/* Toggle switch cards */
+#page-train .trn-toggle-card{display:flex;align-items:center;justify-content:space-between;gap:16px;padding:14px 18px;border:1px solid #e8e8e5;border-radius:14px;background:#fff;cursor:pointer;margin-top:12px;transition:border-color .15s,background .15s}
+#page-train .trn-toggle-card:hover{border-color:#d4d4cf;background:#fcfcfb}
+#page-train .trn-toggle-copy strong{display:block;font-size:13px;font-weight:600;color:#141413;margin-bottom:2px}
+#page-train .trn-toggle-copy span{display:block;font-size:12px;color:#737572;line-height:1.4}
+#page-train .trn-switch{position:relative;flex:none;width:40px;height:22px;display:inline-block}
+#page-train .trn-switch input{position:absolute;opacity:0;width:1px;height:1px}
+#page-train .trn-switch-track{position:absolute;inset:0;background:#e4e4e0;border-radius:999px;transition:background .18s}
+#page-train .trn-switch-track::after{content:"";position:absolute;top:3px;left:3px;width:16px;height:16px;border-radius:50%;background:#fff;box-shadow:0 1px 2px rgba(0,0,0,.18);transition:transform .18s}
+#page-train .trn-switch input:checked + .trn-switch-track{background:#141413}
+#page-train .trn-switch input:checked + .trn-switch-track::after{transform:translateX(18px)}
+#page-train .trn-switch input:focus-visible + .trn-switch-track{outline:2px solid #141413;outline-offset:2px}
+
+/* Sticky Run Preview Card */
+#page-train .trn-preview{position:sticky;top:20px;background:#fff;border:1px solid #e8e8e5;border-radius:20px;padding:24px;box-shadow:0 1px 3px rgba(0,0,0,.025)}
+#page-train .trn-preview-head{display:flex;align-items:center;justify-content:space-between;gap:12px;margin-bottom:18px}
+#page-train .trn-preview-head h2{margin:0;font-size:13px;font-weight:600;color:#737572}
+#page-train .trn-status-pill{display:inline-flex;align-items:center;gap:6px;padding:4px 11px;border-radius:999px;font-size:11.5px;font-weight:600;background:#f3f3f1;color:#6c6f6b;white-space:nowrap}
+#page-train .trn-status-pill.ready{background:#e7f7ee;color:#117a43}
+#page-train .trn-status-pill.running{background:#eef4ff;color:#1d4ed8}
+#page-train .trn-preview-pub{font-size:12px;color:#787b77;margin:0}
+#page-train .trn-preview-model{font-size:20px;font-weight:700;letter-spacing:-.03em;color:#141413;margin:3px 0 4px;line-height:1.2;word-break:break-word}
+#page-train .trn-preview-dataset{font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:12px;color:#686b67;margin:0 0 18px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+#page-train .trn-preview-list{display:flex;flex-direction:column;gap:11px;margin:0;padding:0;list-style:none}
+#page-train .trn-preview-row{display:flex;align-items:baseline;justify-content:space-between;gap:12px;font-size:12.5px}
+#page-train .trn-preview-row dt{color:#787b77;font-weight:450;flex:none}
+#page-train .trn-preview-row dd{margin:0;color:#141413;font-weight:600;text-align:right;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;max-width:190px;font-variant-numeric:tabular-nums}
+#page-train .trn-divider{height:1px;background:#efefef;margin:16px 0}
+#page-train .trn-start-btn{width:100%;height:46px;margin-top:20px;border-radius:999px;border:0;background:#141413;color:#fff;font-size:13.5px;font-weight:600;cursor:pointer;display:inline-flex;align-items:center;justify-content:center;gap:8px;transition:background .15s,opacity .15s}
+#page-train .trn-start-btn:hover:not(:disabled){background:#2c2d2a}
+#page-train .trn-start-btn:disabled{background:#efefef;color:#9a9d99;cursor:not-allowed}
+
+/* Current Run / Monitor Tab (inspired by Image 2) */
+#page-train .mon-header{display:flex;align-items:center;justify-content:space-between;gap:14px;flex-wrap:wrap;margin-bottom:16px}
+#page-train .mon-title-row{display:flex;align-items:center;gap:12px}
+#page-train .mon-live-pill{display:inline-flex;align-items:center;gap:6px;padding:4px 11px;border-radius:999px;background:#f3f3f1;font-size:12px;font-weight:600;color:#272826}
+#page-train .mon-hero{background:#fff;border:1px solid #e8e8e5;border-radius:20px;padding:22px 24px;box-shadow:0 1px 3px rgba(0,0,0,.025);margin-bottom:18px}
+#page-train .mon-hero-top{display:flex;align-items:flex-start;justify-content:space-between;gap:16px;flex-wrap:wrap;margin-bottom:14px}
+#page-train .mon-hero-model{font-size:15px;font-weight:650;color:#141413;margin:2px 0 0;font-family:ui-monospace,SFMono-Regular,Menlo,monospace}
+#page-train .mon-chart-wrap{position:relative;padding:6px 0 4px}
+#page-train .mon-chart-wrap .monitor-chart{height:200px;margin-top:6px}
+#page-train .mon-progress-row{display:flex;justify-content:space-between;align-items:center;margin-top:10px;font-size:12px;color:#686b67}
+#page-train .mon-kpi-grid{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:16px;margin-bottom:18px}
+#page-train .mon-kpi-card{background:#fff;border:1px solid #e8e8e5;border-radius:20px;padding:20px;box-shadow:0 1px 3px rgba(0,0,0,.025);display:flex;flex-direction:column;gap:8px;min-width:0}
+#page-train .mon-kpi-head{display:flex;align-items:center;justify-content:space-between;gap:8px}
+#page-train .mon-kpi-label{display:flex;align-items:center;gap:9px;font-size:13px;font-weight:600;color:#141413}
+#page-train .mon-kpi-icon{width:32px;height:32px;border-radius:50%;background:#f3f3f1;display:grid;place-items:center;color:#2b2c2a;flex:none}
+#page-train .mon-kpi-icon svg{width:16px;height:16px;stroke:currentColor;fill:none;stroke-width:1.75;stroke-linecap:round;stroke-linejoin:round}
+#page-train .mon-kpi-val{font-size:26px;font-weight:700;letter-spacing:-.04em;color:#141413;line-height:1.1;font-variant-numeric:tabular-nums;margin-top:4px}
+#page-train .mon-kpi-val.sm{font-size:16px;letter-spacing:-.02em;line-height:1.3}
+#page-train .mon-kpi-sub{font-size:12px;color:#737572;line-height:1.4;overflow-wrap:anywhere}
+#page-train .mon-log-card{background:#fff;border:1px solid #e8e8e5;border-radius:20px;box-shadow:0 1px 3px rgba(0,0,0,.025);overflow:hidden}
+#page-train .mon-log-card .log{min-height:200px;max-height:360px}
+
+@media(max-width:900px){
+  #page-train .trn-layout{grid-template-columns:1fr}
+  #page-train .trn-preview{position:static}
+  #page-train .mon-kpi-grid{grid-template-columns:repeat(2,minmax(0,1fr))}
+}
+@media(max-width:680px){
+  #page-train .trn-grid-3,#page-train .trn-grid-2,#page-train .mon-kpi-grid{grid-template-columns:1fr}
+  #page-train .trn-card,#page-train .trn-preview,#page-train .mon-hero,#page-train .mon-kpi-card{padding:18px;border-radius:16px}
+}
 </style>
 </head>
 <body>
@@ -322,14 +576,736 @@ setTimeout(hide,4000);
 <div class="card" style="padding:15px 17px"><div class="card-title">Compatibility warning</div><div class="note" style="margin-top:10px">A vision encoder and projector alone do not make an arbitrary text model multimodal. The backbone must support visual-token injection, compatible attention/masking, and a model-specific forward path. Forge currently trains supported VLMs from vision datasets; this builder creates and records a conversion plan only. It does not claim to convert or train GPT-OSS yet.</div></div>
 <div class="card hidden" id="visionPlanCard"><div class="card-head"><div><div class="card-title">Project plan created</div><div class="card-sub" id="visionPlanMeta"></div></div><span class="tag">Plan only</span></div><pre id="visionPlanOutput" style="white-space:pre-wrap;overflow-wrap:anywhere;font-size:11px;color:var(--muted)"></pre></div>
 </div></div></section>
-<section class="page" id="page-train"><div class="page-head"><div><div class="eyebrow">Model workspace · training</div><h1>Train models</h1><div class="sub">Forge runs LoRA, DoRA, full fine-tuning, FMT, and MIC. MIC (Mass Information Cluster Training) creates a new model from random weights using the Zeither Kernel architecture/tokenizer blueprint, clusters a large uploaded training library, and trains all weights from scratch with CPT on Apple MLX.</div></div><div class="button-row"><button class="btn" id="continueBtn">Continue from checkpoint</button><button class="btn dark" id="startTrain">Start training run <span>→</span></button></div></div>
-<div class="grid train-grid"><div class="stack"><div class="card form-card"><div class="form-title">Run configuration</div><div class="form-copy">Choose local Apple MLX or upload examples to an NVIDIA cloud worker over SSH. Logs and returned adapters stay in this Forge workspace.</div><div class="field"><label>Datasets <span class="hint">Select one or more; mixed file types work when the row schema matches</span></label><select class="select" id="trainDataset" multiple size="4"><option value="">Upload a dataset first…</option></select></div><div class="field"><label>Starting model</label><input class="input model-id" id="trainModel" value="mlx-community/Qwen2.5-1.5B-Instruct-4bit" list="modelOptions"></div><div class="split"><div class="field"><label>Training steps</label><input class="input" id="iterations" type="number" min="1" max="100000" value="300"></div><div class="field"><label>Batch size</label><input class="input" id="batchSize" type="number" min="1" max="128" value="2"></div></div><div class="split"><div class="field"><label>Learning rate</label><input class="input" id="learningRate" type="number" min="0.000001" max="1" step="0.00001" value="0.0001"></div><div class="field"><label>Method</label><select class="select" id="fineTuneType"><option value="lora">LoRA</option><option value="dora">DoRA</option><option value="full">Full fine-tune</option></select></div></div><div class="split"><div class="field"><label>Training objective</label><select class="select" id="trainingMode"><option value="sft">SFT · supervised instruction tuning</option><option value="cpt">CPT · continued pretraining</option></select><div class="note">SFT learns from prompt/response or conversation examples. CPT learns from raw text. Choose SFT for identity, chat behavior, and instruction-following adapters.</div></div><div class="field"><label>Context window (training)</label><select class="select" id="maxSeqLength"><option value="512">512 tokens</option><option value="1024">1K tokens · CPT default</option><option value="2048" selected>2K tokens</option><option value="4096">4K tokens</option><option value="8192">8K tokens</option><option value="16384">16K tokens</option><option value="32768">32K tokens</option><option value="65536">64K tokens</option><option value="131072">128K tokens</option><option value="200000">200K tokens</option><option value="500000">500K tokens</option><option value="1000000">1M tokens</option></select></div></div><div class="note">Larger context windows need much more memory — turn on gradient checkpointing for 32K and above. The base model's own context limit may be smaller than the largest options.</div><div class="split"><div class="field"><label>Save every (steps)</label><input class="input" id="saveEvery" type="number" min="1" max="100000" placeholder="mlx default 100"></div><div class="field"><label>Seed</label><input class="input" id="trainSeed" type="number" min="0" max="2147483647" placeholder="random"></div></div><div class="split"><div class="field"><label>Layers to fine-tune</label><input class="input" id="numLayers" type="number" min="-1" max="128" placeholder="-1 = all layers"></div><div class="field"><label>Steps per loss report</label><input class="input" id="stepsPerReport" type="number" min="1" max="1000" value="10"></div></div><div class="split"><div class="field"><label>Validation split</label><select class="select" id="validationFraction"><option value="0">No validation split</option><option value="0.1">Hold out 10% for validation</option><option value="0.2">Hold out 20% for validation</option></select></div><div class="field"><label>Steps per validation</label><input class="input" id="stepsPerEval" type="number" min="1" max="10000" placeholder="200 when validation is on"></div></div><div class="field"><label><input type="checkbox" id="gradCheckpoint"> Gradient checkpointing (slower, less memory — automatic for full CPT)</label></div><div class="field"><label><input type="checkbox" id="reasoningTraining"> Reasoning-aware SFT — preserve assistant reasoning and final-answer structure</label></div><div class="field"><label for="reasoningEmphasis">Reasoning emphasis</label><select class="select" id="reasoningEmphasis"><option value="preserve" selected>Preserve · original dataset mix</option><option value="low">Low · gentle emphasis</option><option value="medium">Medium · balanced emphasis</option><option value="high">High · strong emphasis</option><option value="ultra">Ultra · maximum bounded emphasis</option></select><div class="note" id="reasoningEmphasisNote">Preserve is the default and does not rebalance data. Low / Medium / High / Ultra repeat reasoning-rich training examples within bounded limits; validation examples are never duplicated. Stronger emphasis can overfit small datasets.</div></div><div class="field"><label><input type="checkbox" id="enableVisionTraining"> Enable vision training (MLX-VLM)</label><div class="note">Off by default. When disabled, Forge will not start vision-model or image-dataset training and will not request the MLX-VLM install. Turn this on only when you intend to train with images or a vision model.</div></div><div class="note hidden" id="visionNote">Vision dataset: images travel with the rows. Local training uses MLX-VLM (install requested only when this option is enabled); remote training uses the Transformers vision worker. Upload a ZIP bundle so the image files are stored with the dataset.</div><div class="note hidden" id="reasoningNote">Forge detects inline &lt;think&gt; / &lt;thinking&gt; spans, structured assistant reasoning fields such as reasoning_content, and analysis/reasoning message channels. It preserves the original message structure and tokens rather than converting every model family to one generic format. The model's tokenizer chat template must render structured reasoning fields; if it does not, those fields may not be learned. Reasoning-aware SFT needs examples containing both useful reasoning and final answers. Malformed unclosed think spans are rejected.</div><div class="note hidden" id="cptNote">CPT trains on raw text with loss on the full sequence — no chat template or prompt masking. Chat, prompt/completion, and Q+A datasets are converted to plain text first (question and answer together), so CPT teaches domain content; SFT is still the right mode for teaching answering behaviour. Forge splits long documents into smaller training examples and uses a 1K-token context window by default. It forces batch size 1 and enables gradient checkpointing for every CPT run (LoRA and full fine-tuning). Choose 512 tokens for the lowest-memory option; larger contexts need substantially more unified memory. Full fine-tuning updates all model layers by default, enables gradient checkpointing, and requires a learning rate of at most 0.00005. After CPT, run SFT on instruction data before evaluating chat behaviour.</div><div class="field"><label>Compute target</label><select class="select" id="computeTarget"><option value="local">This Mac · Apple MLX</option><option value="ssh_cuda">Remote GPU · SSH / CUDA</option></select></div><div id="sshFields" class="hidden"><div class="split"><div class="field"><label>SSH host</label><input class="input" id="sshHost" placeholder="root@gpu.example.com"></div><div class="field"><label>Remote working directory</label><input class="input" id="remoteDirectory" value="/workspace/forge"></div></div><button class="btn" id="testSSH" type="button">Test GPU connection</button> <button class="btn" id="setupSSH" type="button">Prepare GPU worker</button><span class="info" id="sshResult" style="margin-left:8px"></span><div class="note">Use a standard Hugging Face Transformers model ID (for example Qwen/Qwen2.5-1.5B-Instruct), not an MLX-converted model. The host needs CUDA and SSH key access. Prepare GPU worker creates an isolated environment using the host’s existing CUDA PyTorch and installs Transformers, Datasets, PEFT, and Accelerate. Forge transfers data, runs LoRA, streams logs, and retrieves the adapter.</div></div><div id="trainError" class="error-text"></div></div>
-<div class="card"><div class="card-head"><div><div class="card-title">Run output</div><div class="card-sub" id="activeRunMeta">No run started</div></div><div class="job-status"><i class="led" id="jobLed"></i><span class="tag" id="jobStatus">Idle</span></div></div><div class="line"></div><div style="padding:0 17px 5px"><div class="meter"><i id="progressFill"></i></div><div style="display:flex;justify-content:space-between;margin-top:7px;font-size:9px;color:#989e9a"><span id="stepLabel">Awaiting a training run</span><span id="progressLabel">0%</span></div></div><div id="paramCountLine" class="param-count hidden"></div><div class="job-controls hidden" id="jobControls"><button class="btn" id="pauseJob">Pause</button><button class="btn" id="resumeJob">Resume</button><button class="btn" id="cancelJob">Stop job</button></div><div class="log" id="trainLogs"><div class="log-empty">Live process output will appear here. No sample metrics are shown.</div></div></div></div>
-<div class="stack"><div class="card monitor"><div class="monitor-title">Live system monitor</div><div class="card-sub">Measured on this host and the active Forge worker · samples every 2 s</div><svg class="monitor-chart" viewBox="0 0 420 180" preserveAspectRatio="none" aria-label="Live host and training process CPU usage"><line class="gridline" x1="38" y1="15" x2="415" y2="15"/><line class="gridline" x1="38" y1="55" x2="415" y2="55"/><line class="gridline" x1="38" y1="95" x2="415" y2="95"/><line class="gridline" x1="38" y1="135" x2="415" y2="135"/><text x="3" y="18">100%</text><text x="14" y="58">75</text><text x="14" y="98">50</text><text x="14" y="138">25</text><text x="26" y="164">0</text><path id="hostCpuPath" class="host-line" d=""/><path id="processCpuPath" class="process-line" d=""/></svg><div class="chart-legend"><span><i class="legend-dot" style="background:#c85e3e"></i>Host CPU</span><span><i class="legend-dot" style="background:#527b68"></i>Forge process CPU</span></div><div class="monitor-grid"><div class="monitor-box"><small>Host CPU</small><b id="hostCpuStat">—</b></div><div class="monitor-box"><small>Unified memory</small><b id="hostRamStat">—</b><div class="monitor-gauge"><i id="hostRamGauge"></i></div></div><div class="monitor-box"><small>Training process CPU</small><b id="cpuStat">—</b></div><div class="monitor-box"><small>Process memory</small><b id="ramStat">—</b></div><div class="monitor-box"><small>Accelerator</small><b id="gpuStat">Checking</b></div><div class="monitor-box"><small>Accelerator memory</small><b id="gpuMemoryStat">—</b></div></div><div class="monitor-live"><i></i><span id="metricUpdated">Waiting for live readings</span></div><div class="info" style="margin-top:9px">CPU and memory are sampled from the host. NVIDIA utilization and VRAM are queried from the remote worker. Apple MLX does not expose GPU utilization to this app; no GPU percentage is fabricated.</div></div><div class="card"><div class="card-head"><div><div class="card-title">Fine-tuned models</div><div class="card-sub">Completed adapter runs you can continue or load</div></div></div><div class="run-list" id="runList"><div class="empty">Completed adapters appear here.</div></div></div></div></div></section>
+<section class="page" id="page-train">
+  <div class="trn-header">
+    <h1>Train</h1>
+    <p>Configure and start training</p>
+  </div>
+
+  <div class="trn-tabbar">
+    <div class="trn-tabs" role="tablist" aria-label="Training views">
+      <button type="button" class="trn-tab active" role="tab" data-train-tab="configure" aria-selected="true">Configure</button>
+      <button type="button" class="trn-tab" role="tab" data-train-tab="monitor" aria-selected="false">Current Run</button>
+      <button type="button" class="trn-tab" role="tab" data-train-tab="history" aria-selected="false">History</button>
+    </div>
+    <div class="trn-tab-actions">
+      <button type="button" class="trn-link-btn" id="continueBtn">
+        <svg viewBox="0 0 24 24"><path d="M3 12a9 9 0 1 0 3-6.7L3 8"/><path d="M3 3v5h5"/></svg>
+        Continue checkpoint
+      </button>
+      <button type="button" class="trn-link-btn" onclick="go('vision')">
+        <svg viewBox="0 0 24 24"><rect x="3" y="3" width="18" height="18" rx="3"/><circle cx="9" cy="9" r="2"/><path d="m21 15-3.1-3.1a2 2 0 0 0-2.8 0L6 21"/></svg>
+        Vision Builder →
+      </button>
+      <button type="button" class="trn-link-btn" onclick="go('compute')">
+        <svg viewBox="0 0 24 24"><path d="M4 19.5v-15A2.5 2.5 0 0 1 6.5 2H20v20H6.5a2.5 2.5 0 0 1 0-5H20"/></svg>
+        Library →
+      </button>
+    </div>
+  </div>
+
+  <!-- TAB 1: CONFIGURE -->
+  <div class="trn-panel active" id="trn-panel-configure" role="tabpanel">
+    <div class="trn-layout">
+      <div class="trn-main">
+        <!-- Model Card -->
+        <div class="trn-card">
+          <div class="trn-card-head">
+            <div class="trn-card-title-group">
+              <span class="trn-icon-badge" aria-hidden="true">
+                <svg viewBox="0 0 24 24"><rect x="6" y="6" width="12" height="12" rx="2"/><rect x="9.5" y="9.5" width="5" height="5" rx="1"/><path d="M9 2v4M15 2v4M9 18v4M15 18v4M2 9h4M2 15h4M18 9h4M18 15h4"/></svg>
+              </span>
+              <div>
+                <h2 class="trn-card-title">Model</h2>
+                <p class="trn-card-sub">Select model and training method</p>
+              </div>
+            </div>
+          </div>
+
+          <div class="trn-grid-3">
+            <div class="field">
+              <label for="trainModel">Model <span class="trn-info-dot" title="MLX-compatible Hugging Face model ID or local path">i</span></label>
+              <input class="input model-id" id="trainModel" value="mlx-community/Qwen2.5-1.5B-Instruct-4bit" list="modelOptions">
+            </div>
+            <div class="field">
+              <label id="trnMethodLabel" for="trnMethodBtn">Method <span class="trn-info-dot" title="LoRA, DoRA, QLoRA, Full Fine Tune, FMT (from scratch), or CPT (continued pretraining)">i</span></label>
+              <div class="trn-method-wrap" id="trnMethodWrap">
+                <button type="button" class="trn-method-btn" id="trnMethodBtn" aria-haspopup="listbox" aria-expanded="false" aria-labelledby="trnMethodLabel">
+                  <span class="trn-method-val"><span class="trn-method-dot" id="trnMethodDot" style="background:#16a34a"></span><span id="trnMethodText" style="color:#16a34a">LoRa</span></span>
+                  <span class="trn-method-caret" aria-hidden="true"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m6 9 6 6 6-6"/></svg></span>
+                </button>
+                <ul class="trn-method-menu" id="trnMethodMenu" role="listbox" aria-labelledby="trnMethodLabel" hidden>
+                  <li class="trn-method-opt" role="option" tabindex="-1" data-method="lora" aria-selected="true">
+                    <span class="trn-method-opt-top" style="color:#16a34a"><span class="trn-method-dot" style="background:#16a34a"></span>LoRa</span>
+                    <small>Small adapter layers on a base model. Fast, balanced default.</small>
+                  </li>
+                  <li class="trn-method-opt" role="option" tabindex="-1" data-method="dora" aria-selected="false">
+                    <span class="trn-method-opt-top" style="color:#7c3aed"><span class="trn-method-dot" style="background:#7c3aed"></span>DoRa</span>
+                    <small>Weight-decomposed LoRA for higher adaptation quality.</small>
+                  </li>
+                  <li class="trn-method-opt" role="option" tabindex="-1" data-method="qlora" aria-selected="false">
+                    <span class="trn-method-opt-top" style="color:#166534"><span class="trn-method-dot" style="background:#166534"></span>QLoRa</span>
+                    <small>LoRA on a 4-bit quantized base model. Lowest memory use.</small>
+                  </li>
+                  <li class="trn-method-opt" role="option" tabindex="-1" data-method="full" aria-selected="false">
+                    <span class="trn-method-opt-top" style="color:#ca8a04"><span class="trn-method-dot" style="background:#ca8a04"></span>Full Fine Tune</span>
+                    <small>Updates every weight. Most memory; LR capped for safety.</small>
+                  </li>
+                  <li class="trn-method-opt" role="option" tabindex="-1" data-method="fmt" aria-selected="false">
+                    <span class="trn-method-opt-top" style="color:#ea580c"><span class="trn-method-dot" style="background:#ea580c"></span>FMT (Full Model Training)</span>
+                    <small>Builds random weights from kernel architecture &amp; trains from scratch with CPT.</small>
+                  </li>
+                  <li class="trn-method-opt" role="option" tabindex="-1" data-method="cpt" aria-selected="false">
+                    <span class="trn-method-opt-top" style="color:#dc2626"><span class="trn-method-dot" style="background:#dc2626"></span>CPT (Continued Pretraining)</span>
+                    <small>Raw-text full-sequence training to absorb domain knowledge.</small>
+                  </li>
+                </ul>
+              </div>
+              <select class="hidden" id="fineTuneType" aria-hidden="true">
+                <option value="lora">LoRA</option>
+                <option value="dora">DoRA</option>
+                <option value="full">Full fine-tune</option>
+              </select>
+            </div>
+            <div class="field">
+              <label for="computeTarget">Compute <span class="trn-info-dot" title="Local Apple Silicon MLX or remote NVIDIA CUDA over SSH">i</span></label>
+              <select class="select" id="computeTarget">
+                <option value="local">This Mac · MLX</option>
+                <option value="ssh_cuda">Remote GPU · SSH</option>
+              </select>
+            </div>
+          </div>
+
+          <div class="trn-grid-2 trn-row-gap">
+            <div class="field">
+              <label for="trainingMode">Train as <span class="trn-info-dot" title="SFT for chat/instructions; CPT for raw text continued pretraining">i</span></label>
+              <select class="select" id="trainingMode">
+                <option value="sft">SFT · supervised instruction tuning</option>
+                <option value="cpt">CPT · continued pretraining</option>
+              </select>
+            </div>
+            <div class="field">
+              <label for="maxSeqLength">Context window <span class="trn-info-dot" title="Maximum training sequence length">i</span></label>
+              <select class="select" id="maxSeqLength">
+                <option value="512">512 tokens</option>
+                <option value="1024">1K tokens · CPT default</option>
+                <option value="2048" selected>2K tokens</option>
+                <option value="4096">4K tokens</option>
+                <option value="8192">8K tokens</option>
+                <option value="16384">16K tokens</option>
+                <option value="32768">32K tokens</option>
+                <option value="65536">64K tokens</option>
+                <option value="131072">128K tokens</option>
+                <option value="200000">200K tokens</option>
+                <option value="500000">500K tokens</option>
+                <option value="1000000">1M tokens</option>
+              </select>
+            </div>
+          </div>
+
+          <div id="sshFields" class="hidden trn-row-gap">
+            <div class="trn-grid-2">
+              <div class="field"><label for="sshHost">SSH host</label><input class="input" id="sshHost" placeholder="root@gpu.example.com"></div>
+              <div class="field"><label for="remoteDirectory">Remote working directory</label><input class="input" id="remoteDirectory" value="/workspace/forge"></div>
+            </div>
+            <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin-top:10px">
+              <button class="btn" id="testSSH" type="button">Test GPU connection</button>
+              <button class="btn" id="setupSSH" type="button">Prepare GPU worker</button>
+              <span class="info" id="sshResult"></span>
+            </div>
+            <div class="note">Use a standard Hugging Face Transformers model ID (e.g. Qwen/Qwen2.5-1.5B-Instruct). Prepare GPU worker sets up CUDA PyTorch, Transformers, Datasets, PEFT, and Accelerate on the remote host.</div>
+          </div>
+
+          <div class="trn-method-hint" id="trnMethodHint">Small adapter layers on a base model. Fast, balanced default.</div>
+          <label class="trn-toggle-card" for="enableVisionTraining">
+            <div class="trn-toggle-copy">
+              <strong>Enable vision training (MLX-VLM)</strong>
+              <span>Off by default. Turn on only when training with image ZIP bundles or a vision model.</span>
+            </div>
+            <span class="trn-switch">
+              <input type="checkbox" role="switch" id="enableVisionTraining">
+              <span class="trn-switch-track"></span>
+            </span>
+          </label>
+          <div class="note hidden" id="visionNote">Vision dataset: images travel with the rows. Local training uses MLX-VLM (install requested only when this option is enabled); remote training uses the Transformers vision worker.</div>
+          <div class="note hidden" id="cptNote">CPT trains on raw text with loss on the full sequence — no chat template or prompt masking. Forge forces batch size 1 and enables gradient checkpointing for every CPT run. Full fine-tuning requires a learning rate of at most 0.00005.</div>
+        </div>
+
+        <!-- Dataset Card -->
+        <div class="trn-card">
+          <div class="trn-card-head">
+            <div class="trn-card-title-group">
+              <span class="trn-icon-badge" aria-hidden="true">
+                <svg viewBox="0 0 24 24"><ellipse cx="12" cy="5" rx="9" ry="3"/><path d="M3 5v14c0 1.66 4 3 9 3s9-1.34 9-3V5M3 12c0 1.66 4 3 9 3s9-1.34 9-3"/></svg>
+              </span>
+              <div>
+                <h2 class="trn-card-title">Dataset</h2>
+                <p class="trn-card-sub">Select or upload training data</p>
+              </div>
+            </div>
+          </div>
+
+          <div class="trn-grid-2">
+            <div class="field">
+              <label for="trainDataset">Dataset <span class="trn-info-dot" title="Select one or more uploaded datasets with matching schemas">i</span></label>
+              <select class="select" id="trainDataset" multiple size="4"><option value="">Upload a dataset first…</option></select>
+            </div>
+            <div class="field">
+              <label for="upload">Upload a local file <span class="trn-info-dot" title="Files stay on this Mac with no fixed upload size cap">i</span></label>
+              <label class="trn-upload-pill" for="upload">
+                <span>+ Click to upload dataset</span>
+                <small>JSONL, JSON, CSV, Parquet, PDF, DOCX, TXT, MD, ZIP</small>
+              </label>
+            </div>
+          </div>
+          <div class="trn-dataset-meta" id="trnDatasetSummary">
+            <span>Selected: <strong id="trnSelectedDatasetText">None selected</strong></span>
+            <button type="button" class="trn-link-btn" onclick="go('prepare')" style="padding:2px 6px">Manage in Prepare →</button>
+          </div>
+        </div>
+
+        <!-- Hyperparameters Card (keeps .form-card for training_ui.js) -->
+        <div class="trn-card form-card">
+          <div class="trn-card-head">
+            <div class="trn-card-title-group">
+              <span class="trn-icon-badge" aria-hidden="true">
+                <svg viewBox="0 0 24 24"><path d="M12 20V10M18 20V4M6 20v-4"/></svg>
+              </span>
+              <div>
+                <h2 class="trn-card-title form-title" style="margin:0">Hyperparameters</h2>
+                <p class="trn-card-sub form-copy" style="margin:2px 0 0">Steps, batching, learning rate, and regularization</p>
+              </div>
+            </div>
+          </div>
+
+          <div class="trn-grid-3">
+            <div class="field"><label for="iterations">Training steps</label><input class="input" id="iterations" type="number" min="1" max="100000" value="300"></div>
+            <div class="field"><label for="batchSize">Batch size</label><input class="input" id="batchSize" type="number" min="1" max="128" value="2"></div>
+            <div class="field"><label for="learningRate">Learning rate</label><input class="input" id="learningRate" type="number" min="0.000001" max="1" step="0.00001" value="0.0001"></div>
+          </div>
+
+          <div class="trn-grid-2 trn-row-gap">
+            <div class="field"><label for="saveEvery">Save every (steps)</label><input class="input" id="saveEvery" type="number" min="1" max="100000" placeholder="mlx default 100"></div>
+            <div class="field"><label for="trainSeed">Seed</label><input class="input" id="trainSeed" type="number" min="0" max="2147483647" placeholder="random"></div>
+          </div>
+
+          <div class="trn-grid-2 trn-row-gap">
+            <div class="field"><label for="numLayers">Layers to fine-tune</label><input class="input" id="numLayers" type="number" min="-1" max="128" placeholder="-1 = all layers"></div>
+            <div class="field"><label for="stepsPerReport">Steps per loss report</label><input class="input" id="stepsPerReport" type="number" min="1" max="1000" value="10"></div>
+          </div>
+
+          <div class="trn-grid-2 trn-row-gap">
+            <div class="field">
+              <label for="validationFraction">Validation split</label>
+              <select class="select" id="validationFraction">
+                <option value="0">No validation split</option>
+                <option value="0.1">Hold out 10% for validation</option>
+                <option value="0.2">Hold out 20% for validation</option>
+              </select>
+            </div>
+            <div class="field"><label for="stepsPerEval">Steps per validation</label><input class="input" id="stepsPerEval" type="number" min="1" max="10000" placeholder="200 when validation is on"></div>
+          </div>
+
+          <label class="trn-toggle-card" for="gradCheckpoint">
+            <div class="trn-toggle-copy">
+              <strong>Gradient checkpointing</strong>
+              <span>Lower memory usage at slightly slower step speed (recommended for 32K+ context).</span>
+            </div>
+            <span class="trn-switch">
+              <input type="checkbox" role="switch" id="gradCheckpoint">
+              <span class="trn-switch-track"></span>
+            </span>
+          </label>
+
+          <label class="trn-toggle-card" for="reasoningTraining">
+            <div class="trn-toggle-copy">
+              <strong>Reasoning-aware SFT</strong>
+              <span>Preserve assistant reasoning spans and final-answer structure during tuning.</span>
+            </div>
+            <span class="trn-switch">
+              <input type="checkbox" role="switch" id="reasoningTraining">
+              <span class="trn-switch-track"></span>
+            </span>
+          </label>
+
+          <div class="field trn-row-gap">
+            <label for="reasoningEmphasis">Reasoning emphasis</label>
+            <select class="select" id="reasoningEmphasis">
+              <option value="preserve" selected>Preserve · original dataset mix</option>
+              <option value="low">Low · gentle emphasis</option>
+              <option value="medium">Medium · balanced emphasis</option>
+              <option value="high">High · strong emphasis</option>
+              <option value="ultra">Ultra · maximum bounded emphasis</option>
+            </select>
+            <div class="note" id="reasoningEmphasisNote">Preserve is the default and does not rebalance data. Low / Medium / High / Ultra repeat reasoning-rich training examples within bounded limits.</div>
+          </div>
+          <div class="note hidden" id="reasoningNote">Forge detects inline &lt;think&gt; / &lt;thinking&gt; spans, structured assistant reasoning fields such as reasoning_content, and analysis/reasoning message channels.</div>
+          <div id="trainError" class="trn-error" role="alert"></div>
+        </div>
+      </div>
+
+      <!-- Sticky Run Preview Card -->
+      <aside class="trn-preview" aria-label="Run preview">
+        <div class="trn-preview-head">
+          <h2>Run preview</h2>
+          <span class="trn-status-pill" id="trainReadyBadge">Select dataset</span>
+        </div>
+        <p class="trn-preview-pub" id="trnPrevPub">mlx-community</p>
+        <div class="trn-preview-model" id="trnPrevModel">Qwen2.5-1.5B-Instruct-4bit</div>
+        <p class="trn-preview-dataset" id="trnPrevDataset">No dataset selected</p>
+
+        <dl class="trn-preview-list">
+          <div class="trn-preview-row"><dt>Method</dt><dd id="trnPrevMethod">LoRA · SFT</dd></div>
+          <div class="trn-preview-row"><dt>Length</dt><dd id="trnPrevSteps">300 steps</dd></div>
+          <div class="trn-preview-row"><dt>Batch</dt><dd id="trnPrevBatch">2</dd></div>
+          <div class="trn-preview-row"><dt>Context</dt><dd id="trnPrevCtx">2,048</dd></div>
+          <div class="trn-preview-row"><dt>LR</dt><dd id="trnPrevLr">0.0001</dd></div>
+        </dl>
+
+        <div class="trn-divider"></div>
+
+        <dl class="trn-preview-list">
+          <div class="trn-preview-row"><dt>Hardware</dt><dd id="trnPrevHardware">Apple Silicon · MLX</dd></div>
+          <div class="trn-preview-row"><dt>Memory</dt><dd id="trnPrevMemory">—</dd></div>
+        </dl>
+
+        <button class="trn-start-btn" id="startTrain" type="button">
+          <span aria-hidden="true">▷</span> Start Training
+        </button>
+      </aside>
+    </div>
+  </div>
+
+  <!-- TAB 2: CURRENT RUN (MONITOR) -->
+  <div class="trn-panel" id="trn-panel-monitor" role="tabpanel">
+    <div class="mon-hero">
+      <div class="mon-hero-top">
+        <div>
+          <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap">
+            <h2 style="margin:0;font-size:18px;font-weight:700;letter-spacing:-.02em;color:#141413">Monitor</h2>
+            <span class="mon-live-pill"><i class="led" id="jobLed"></i><span id="jobStatus">Idle</span></span>
+          </div>
+          <div class="mon-hero-model" id="activeRunMeta">No run started</div>
+        </div>
+        <div class="job-controls hidden" id="jobControls" style="margin:0">
+          <button class="btn" id="pauseJob">Pause</button>
+          <button class="btn" id="resumeJob">Resume</button>
+          <button class="btn" id="cancelJob">Stop job</button>
+        </div>
+      </div>
+
+      <div class="meter"><i id="progressFill"></i></div>
+      <div class="mon-progress-row">
+        <span id="stepLabel">Awaiting a training run</span>
+        <span id="progressLabel" style="font-weight:600;color:#141413">0%</span>
+      </div>
+      <div id="paramCountLine" class="param-count hidden" style="padding:8px 0 0"></div>
+
+      <div class="mon-chart-wrap">
+        <svg class="monitor-chart" viewBox="0 0 420 180" preserveAspectRatio="none" aria-label="Live host and training process CPU usage">
+          <line class="gridline" x1="38" y1="15" x2="415" y2="15"/>
+          <line class="gridline" x1="38" y1="55" x2="415" y2="55"/>
+          <line class="gridline" x1="38" y1="95" x2="415" y2="95"/>
+          <line class="gridline" x1="38" y1="135" x2="415" y2="135"/>
+          <text x="3" y="18">100%</text>
+          <text x="14" y="58">75</text>
+          <text x="14" y="98">50</text>
+          <text x="14" y="138">25</text>
+          <text x="26" y="164">0</text>
+          <path id="hostCpuPath" class="host-line" d=""/>
+          <path id="processCpuPath" class="process-line" d=""/>
+        </svg>
+        <div class="chart-legend" style="margin-top:6px">
+          <span><i class="legend-dot" style="background:#c85e3e"></i>Host CPU</span>
+          <span><i class="legend-dot" style="background:#527b68"></i>Forge process CPU</span>
+          <span style="margin-left:auto;color:#8a8d89" id="metricUpdated">Waiting for live readings</span>
+        </div>
+      </div>
+    </div>
+
+    <!-- 4-Column Hardware KPI Cards (matching Image 2) -->
+    <div class="mon-kpi-grid">
+      <div class="mon-kpi-card">
+        <div class="mon-kpi-head">
+          <span class="mon-kpi-label"><span class="mon-kpi-icon"><svg viewBox="0 0 24 24"><rect x="6" y="6" width="12" height="12" rx="2"/><path d="M9 2v4M15 2v4M9 18v4M15 18v4M2 9h4M2 15h4M18 9h4M18 15h4"/></svg></span>CPU</span>
+        </div>
+        <div class="mon-kpi-val" id="hostCpuStat">—</div>
+        <div class="mon-kpi-sub">Host utilization · sampled every 2s</div>
+      </div>
+
+      <div class="mon-kpi-card">
+        <div class="mon-kpi-head">
+          <span class="mon-kpi-label"><span class="mon-kpi-icon"><svg viewBox="0 0 24 24"><rect x="3" y="6" width="18" height="12" rx="2"/><path d="M7 10v4M12 10v4M17 10v4"/></svg></span>Unified memory</span>
+        </div>
+        <div class="mon-kpi-val sm" id="hostRamStat">—</div>
+        <div class="monitor-gauge" style="margin-top:2px"><i id="hostRamGauge"></i></div>
+        <div class="mon-kpi-sub">Shared by CPU and GPU</div>
+      </div>
+
+      <div class="mon-kpi-card">
+        <div class="mon-kpi-head">
+          <span class="mon-kpi-label"><span class="mon-kpi-icon"><svg viewBox="0 0 24 24"><path d="M4 17l6-6-6-6M12 19h8"/></svg></span>Accelerator</span>
+        </div>
+        <div class="mon-kpi-val sm" id="gpuStat">Checking</div>
+        <div class="mon-kpi-sub">GPU memory: <strong id="gpuMemoryStat">—</strong></div>
+      </div>
+
+      <div class="mon-kpi-card">
+        <div class="mon-kpi-head">
+          <span class="mon-kpi-label"><span class="mon-kpi-icon"><svg viewBox="0 0 24 24"><path d="M12 20V10M18 20V4M6 20v-4"/></svg></span>Forge process</span>
+        </div>
+        <div class="mon-kpi-val" id="cpuStat">—</div>
+        <div class="mon-kpi-sub">Process memory: <strong id="ramStat">—</strong></div>
+      </div>
+    </div>
+
+    <div class="mon-log-card">
+      <div class="card-head">
+        <div>
+          <div class="card-title">Live training logs</div>
+          <div class="card-sub">Process stdout and loss reports for the active run</div>
+        </div>
+      </div>
+      <div class="line"></div>
+      <div class="log" id="trainLogs"><div class="log-empty">Live process output will appear here. No sample metrics are shown.</div></div>
+    </div>
+  </div>
+
+  <!-- TAB 3: HISTORY -->
+  <div class="trn-panel" id="trn-panel-history" role="tabpanel">
+    <div class="trn-card">
+      <div class="trn-card-head">
+        <div class="trn-card-title-group">
+          <span class="trn-icon-badge" aria-hidden="true">
+            <svg viewBox="0 0 24 24"><path d="M3 12a9 9 0 1 0 3-6.7L3 8"/><path d="M3 3v5h5M12 7v5l3 2"/></svg>
+          </span>
+          <div>
+            <h2 class="trn-card-title">Fine-tuned models</h2>
+            <p class="trn-card-sub">Completed adapter runs you can continue or load into Run and Export</p>
+          </div>
+        </div>
+      </div>
+      <div class="run-list" id="runList" style="padding:0"><div class="empty">Completed adapters appear here.</div></div>
+    </div>
+  </div>
+</section>
 <section class="page page-run" id="page-run"><div class="chat-card card"><aside class="chat-side"><div class="chat-side-title">Model & inference settings</div><div class="field"><label>Runtime</label><select class="select" id="chatRuntime"><option value="mlx">This Mac · MLX</option><option value="transformers">This machine · Transformers</option><option value="ollama">Ollama server</option><option value="openai_compatible">OpenAI-compatible endpoint</option></select></div><div class="field"><label>Model ID</label><input class="input model-id" id="chatModel" value="mlx-community/Qwen2.5-1.5B-Instruct-4bit" list="modelOptions"></div><div class="field" id="adapterField"><label>Fine-tuned adapter</label><select class="select" id="chatAdapter"><option value="">Base model</option></select></div><div class="chat-setting"><div class="field"><label>System prompt</label><textarea class="input" id="systemPrompt" rows="3" style="height:66px;padding:8px;resize:vertical" placeholder="Optional instructions…"></textarea></div><div class="field"><label><input type="checkbox" id="showThinking" checked> Show model thinking / reasoning</label></div><div class="field"><label for="reasoningEffort">Reasoning effort</label><select class="select" id="reasoningEffort"><option value="auto" selected>Auto · model default</option><option value="low">Low</option><option value="medium">Medium</option><option value="high">High</option><option value="ultra">Ultra</option></select><div class="note" id="reasoningEffortNote">Auto uses the model's default behavior. Other values are applied only when the tokenizer template or endpoint declares support.</div></div><div class="chat-extra"><div class="field"><label>Max tokens <span id="tokenLabel" class="hint">512</span></label><input id="maxTokens" type="range" min="64" max="8192" step="64" value="512" style="width:100%;accent-color:#252928"></div><div class="field"><label>Temperature <span id="temperatureLabel" class="hint">0.7</span></label><input type="range" id="temperature" min="0" max="2" step=".1" value=".7" style="width:100%;accent-color:#252928"></div><div class="field"><label>Top-p <span id="topPLabel" class="hint">0.9</span></label><input type="range" id="topP" min="0.05" max="1" step=".05" value=".9" style="width:100%;accent-color:#252928"></div><div class="field"><label>Repetition penalty <span id="repeatLabel" class="hint">1.0</span></label><input type="range" id="repetitionPenalty" min="1" max="2" step=".05" value="1" style="width:100%;accent-color:#252928"></div></div></div></aside><section class="chat-main"><div class="chat-top"><img class="mark" src="/assets/forge-logo.png" alt=""><span class="chat-model" id="chatTitle">mlx-community/Qwen2.5-1.5B-Instruct-4bit</span><span class="tag" id="inferTag">Local MLX</span><span class="compose-spacer"></span><button class="btn" onclick="go('compute')">Connection settings</button><button class="btn" id="openEvaluate">Evaluate</button><button class="btn" id="openExport">Export</button></div><div class="chat-body" id="chatBody"><div class="welcome" id="welcome"><img class="welcome-logo" src="/assets/forge-logo.png" alt=""><h2>Chat with a real model</h2><p>Forge loads actual model weights and generates a response on the selected runtime.</p></div><div class="messages" id="messages"></div></div><div class="composer-wrap"><div class="composer"><div id="imagePreview" class="hidden" style="margin-bottom:8px"><img id="imageThumb" style="max-width:200px;max-height:140px;border-radius:8px" alt=""><button class="btn" id="removeImage" type="button" style="margin-left:8px">Remove image</button></div><textarea id="prompt" rows="2" placeholder="Message your model…"></textarea><div class="compose-row"><label class="btn" for="chatImage" style="cursor:pointer">🖼 Attach image</label><input id="chatImage" type="file" accept="image/png,image/jpeg,image/webp,image/gif" hidden><span class="compose-spacer"></span><button class="send" id="send" aria-label="Send">↑</button></div></div><div class="chat-note" id="chatNote">Responses are generated by the selected model. Weight download and first load can take time.</div><div class="error-text" id="chatError"></div></div></section></div></section>
 <section class="page" id="page-evaluate"><div class="page-head"><div><div class="eyebrow">Model workspace · evaluation</div><h1>Evaluate your model</h1><div class="sub">Run reproducible public benchmarks against the model you just trained or a cloud endpoint.</div></div></div><div class="grid eval-layout"><div class="stack"><div class="card form-card"><div class="form-title">Choose a benchmark</div><div class="form-copy">Forge runs reproducible samples from public evaluation splits. Select a preset or mix individual tests.</div><div class="eval-suite-tools"><div class="field"><label for="evalPreset">Suite</label><select id="evalPreset"><option value="quick">Quick coverage</option><option value="reasoning">Reasoning + knowledge</option><option value="coding">Coding</option><option value="vision">Vision</option><option value="standard">All standard tests</option><option value="custom">Custom selection</option></select></div><span class="eval-suite-count" id="evalSelectionCount">4 selected</span></div><div class="benchmark-grid"><button class="benchmark-option selected" data-benchmark="arc_challenge"><strong>ARC-Challenge</strong><span>Science reasoning · 1,172 test questions</span><small>Multiple-choice accuracy</small></button><button class="benchmark-option" data-benchmark="hellaswag"><strong>HellaSwag</strong><span>Commonsense completion · 10,042 validation questions</span><small>Multiple-choice accuracy</small></button><button class="benchmark-option" data-benchmark="gsm8k"><strong>GSM8K</strong><span>Grade-school math · 1,319 test questions</span><small>Exact final-answer accuracy</small></button><button class="benchmark-option" data-benchmark="mmlu"><strong>MMLU</strong><span>57 subjects · 14,042 test questions</span><small>Zero-shot multiple-choice accuracy</small></button><button class="benchmark-option" data-benchmark="mmlu_pro"><strong>MMLU-Pro</strong><span>Harder 10-option successor to MMLU</span><small>Zero-shot multiple-choice accuracy</small></button><button class="benchmark-option" data-benchmark="arc_easy"><strong>ARC-Easy</strong><span>Grade-school science questions</span><small>Zero-shot multiple-choice accuracy</small></button><button class="benchmark-option" data-benchmark="winogrande"><strong>Winogrande</strong><span>Commonsense pronoun resolution</span><small>Two-option fill-in-the-blank accuracy</small></button><button class="benchmark-option" data-benchmark="truthfulqa_mc1"><strong>TruthfulQA (MC1)</strong><span>Resisting common misconceptions</span><small>One correct answer per question</small></button><button class="benchmark-option" data-benchmark="gpqa_diamond"><strong>GPQA Diamond</strong><span>Graduate science · 448 expert questions</span><small>Multiple-choice accuracy</small></button><button class="benchmark-option" data-benchmark="swebench_lite"><strong>SWE-bench Lite</strong><span>Real GitHub issues · 300 tasks</span><small>Official issue-resolution tests · container runtime required</small></button><button class="benchmark-option" data-benchmark="swebench_verified"><strong>SWE-bench Verified</strong><span>Engineer-verified · 500 tasks</span><small>Official issue-resolution tests · container runtime required</small></button><button class="benchmark-option" data-benchmark="swebench_full"><strong>SWE-bench Full</strong><span>Full issue-resolution benchmark</span><small>Official issue-resolution tests · container runtime required</small></button><button class="benchmark-option" data-benchmark="humaneval"><strong>HumanEval</strong><span>164 Python function tasks</span><small>Coding · local constrained pass@1</small></button><button class="benchmark-option" data-benchmark="mbpp"><strong>MBPP</strong><span>Mostly Basic Python Problems · 500 tasks</span><small>Coding · locally graded pass@1</small></button><button class="benchmark-option" data-benchmark="bigcodebench"><strong>BigCodeBench</strong><span>1140 practical Python programming tasks</span><small>Coding · local unit tests · standard-library subset</small></button><button class="benchmark-option" data-benchmark="livecodebench"><strong>LiveCodeBench v6</strong><span>Competitive programming · LeetCode, AtCoder, Codeforces</span><small>Coding · v6 release · Forge Python stdin/stdout subset</small></button><button class="benchmark-option" data-benchmark="piqa"><strong>PIQA</strong><span>Physical commonsense · 1,838 validation tasks</span><small>Two-option accuracy</small></button><button class="benchmark-option" data-benchmark="openbookqa"><strong>OpenBookQA</strong><span>Open-book elementary science questions</span><small>Four-option accuracy</small></button><button class="benchmark-option" data-benchmark="chartqa"><strong>ChartQA</strong><span>2,500 chart questions with images</span><small>Vision · relaxed answer accuracy</small></button><button class="benchmark-option" data-benchmark="boolq"><strong>BoolQ</strong><span>3,270 passage-based yes/no questions</span><small>Reading comprehension</small></button><button class="benchmark-option" data-benchmark="bbh_logical_deduction"><strong>BBH · Logical Deduction</strong><span>Multi-constraint logic puzzles</span><small>Reasoning · exact answer</small></button><button class="benchmark-option" data-benchmark="bbh_temporal_sequences"><strong>BBH · Temporal Sequences</strong><span>Reason about event order</span><small>Reasoning · exact answer</small></button><button class="benchmark-option" data-benchmark="bbh_word_sorting"><strong>BBH · Word Sorting</strong><span>Apply ordering rules precisely</span><small>Reasoning · exact answer</small></button><button class="benchmark-option" data-benchmark="gdpval"><strong>OpenAI GDPval</strong><span>220 public gold tasks · 44 occupations · 9 sectors</span><small>Work products · human/expert review</small></button></div><div class="field"><label><input type="checkbox" id="gdpvalSafetyFilter" checked> GDPval safety filter · exclude sexual and intoxicant-related content</label><div class="note">The default safety-filtered subset is not directly comparable with the 220-task public gold subset or 1,320-task full research set.</div></div><div class="split"><div class="field"><label>Run on</label><select class="select" id="evalRuntime"><option value="mlx">This Mac · MLX</option><option value="transformers">This machine · Transformers</option><option value="ollama">Ollama server</option><option value="openai_compatible">Cloud endpoint</option></select></div><div class="field"><label>Sample count</label><select class="select" id="evalSamples"><option value="10">Smoke · 10</option><option value="100" selected>Quick · 100 per test</option><option value="500">Standard · 500 per test</option><option value="5000">Large · 5,000 per test</option></select></div></div><div class="field" style="display:flex;align-items:center;gap:10px;border:1px solid #e7eae5;border-radius:7px;padding:10px;margin:2px 0 13px"><input id="evalReasoning" type="checkbox" style="accent-color:#2f6fdb;width:15px;height:15px"><label for="evalReasoning" style="margin:0;display:block"><strong style="font-size:10px">Enable reasoning mode</strong><span class="hint" style="display:block;font-size:9px">Request High reasoning effort where the model template or endpoint supports it. Unsupported models keep their defaults.</span></label></div><div class="field"><label>Benchmark an exported model <span class="hint">optional</span></label><select class="select" id="evalExport"><option value="">Use model ID / training adapter below</option></select><div class="info">Choose a completed MLX or Forge Ternary export. Ternary artifacts are reconstructed in a temporary evaluation workspace; your exported files are not changed.</div></div><div class="field"><label>Model ID</label><input class="input model-id" id="evalModel" value="mlx-community/Qwen2.5-1.5B-Instruct-4bit"></div><div class="field" id="evalAdapterField"><label>Fine-tuned adapter <span class="hint">optional</span></label><select class="select" id="evalAdapter"><option value="">Base model</option></select></div><div class="field hidden" id="evalCostField"><label>Agent budget per issue ($)</label><input class="input" id="evalCost" type="number" min="0" max="100" step="0.25" value="0.5"></div><div class="note" id="evalRuntimeNote">Uses the MLX model and optional adapter on this Mac. Public benchmark questions are downloaded from Hugging Face.</div><div class="error-text" id="evalError"></div><button class="btn dark" id="startEvaluation">Run selected tests</button></div><div class="card"><div class="card-head"><div><div class="card-title">Evaluation run</div><div class="card-sub" id="evalActiveMeta">Choose a benchmark to begin</div></div><span class="tag" id="evalStatus">Idle</span></div><div class="line"></div><div style="padding:14px 17px"><div class="meter"><i id="evalProgressFill"></i></div><div style="display:flex;justify-content:space-between;margin-top:7px;font-size:9px;color:#989e9a"><span id="evalProgressLabel">Waiting for a run</span><span id="evalPercent">0%</span></div><div class="eval-result hidden" id="evalResult"></div><div class="error-text" id="evalJobError"></div><div class="job-controls hidden" id="evalControls"><button class="btn" id="pauseEvaluation">Pause</button><button class="btn" id="resumeEvaluation">Resume</button><button class="btn" id="stopEvaluation">Stop</button></div></div><div class="log" id="evalLogs"><div class="log-empty">Benchmark progress and score will appear here.</div></div></div></div><div class="stack"><div class="card"><div class="card-head"><div><div class="card-title">Recent evaluations</div><div class="card-sub">Scores by model and runtime</div></div></div><div class="eval-history" id="evalHistory"><div class="empty">Completed benchmark runs will appear here.</div></div></div><div class="card form-card"><div class="form-title">About these scores</div><div class="info">Question benchmarks use reproducible samples from public test or validation splits. Forge records dataset, split, metric, sample count, coverage, confidence intervals where available, and run timestamps. Scores remain separate across benchmark families and are not pooled into a misleading composite. Subset or local-harness results are labeled and are not represented as full official leaderboard scores.</div><div class="note">Benchmark examples are sent to the selected runtime. Cloud runs send prompts to the endpoint you configured in Compute.</div></div></div></div></section>
 <section class="page" id="page-compute"><div class="page-head"><div><div class="eyebrow">Model library · local inventory</div><h1>Model Manager</h1><div class="sub">Browse downloaded models, inspect storage, pin important checkpoints, remove models, and download new ones.</div></div><div class="button-row"><button class="btn" onclick="go('run')">Back to Run</button></div></div><div class="grid prepare-grid"><div class="card monitor"><div class="monitor-title">This Mac · MLX</div><div class="card-sub" id="computePlatform">Checking host</div><div class="monitor-grid"><div class="monitor-box"><small>MLX-LM package</small><b id="mlxPackage">Checking</b></div><div class="monitor-box"><small>Metal GPU access</small><b id="metalAccess">Checking</b></div></div><p class="info" id="computeHelp"></p></div><div class="card form-card"><div class="form-title">Model cache</div><div class="form-copy">Cached models only — incomplete downloads are shown, not offered as ready models. Pinned models are never removed by cleanup.</div><div class="note" id="cacheMeta">Loading cache…</div><div id="cacheList"><div class="empty">No cached models yet.</div></div><div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:10px"><button class="btn" id="cacheRefresh">Refresh cache</button><button class="btn" id="cacheCleanup">Remove incomplete downloads</button></div><div class="field" style="margin-top:10px"><label>Download a model from Hugging Face</label><div style="display:flex;gap:8px"><input class="input" id="downloadModelId" style="flex:1" placeholder="mlx-community/Qwen2.5-1.5B-Instruct-4bit"><button class="btn" id="downloadModelBtn" type="button">Download</button></div><div class="info" id="downloadHint" style="margin-top:7px">Live model-download progress appears in the wide activity panel above while a download is running.</div></div><div class="note" id="cacheNote"></div></div><div class="card form-card"><div class="form-title">Cloud and local servers</div><div class="form-copy">Connect a vLLM, llama.cpp, or other server exposing /v1/chat/completions. Keys stay in this browser session.</div><div class="field"><label>Server type</label><select class="select" id="remoteKind"><option value="openai_compatible">OpenAI-compatible (OpenAI, vLLM, llama.cpp)</option><option value="ollama">Ollama</option></select></div><div class="field"><label>Endpoint base URL</label><input class="input" id="remoteEndpoint" placeholder="http://localhost:8000/v1"></div><div class="field"><label>API key <span class="hint">optional for local servers</span></label><input class="input" id="remoteKey" type="password" placeholder="sk-…" autocomplete="off"></div><div class="field"><label>Remote model ID</label><input class="input" id="remoteModel" placeholder="model name from the server"></div><div style="display:flex;gap:8px;flex-wrap:wrap"><button class="btn dark" id="saveRemote">Save to this browser</button><button class="btn" id="testRemote">Test connection</button></div><div class="note" id="remoteTestResult"></div><div class="note">Requests run through this local server to avoid browser CORS limits. Forge binds to 127.0.0.1; do not expose this unauthenticated server publicly.</div></div></div></section>
-<section class="page page-export" id="page-export"><div class="page-head"><div><div class="eyebrow">Model workflow · delivery</div><h1>Export your model</h1><div class="sub">Fuse a trained adapter into MLX, prepare a GGUF, publish to Hugging Face, or create an experimental packed-ternary artifact.</div></div></div><div class="grid export-grid"><div class="card form-card"><div class="form-title">Export settings</div><div class="form-copy">Export a trained Forge adapter, or convert a pretrained model without running training.</div><div class="field"><label for="exportSource">Model source</label><select class="select" id="exportSource"><option value="adapter">Trained adapter · Forge run</option><option value="base_model">Base model · no training</option></select><div class="info" id="exportSourceNote" style="margin-top:6px">Uses a completed local MLX training adapter.</div></div><div class="formats"><button class="format active" data-format="mlx">MLX<small>Fused model</small></button><button class="format" data-format="gguf">GGUF<small>llama.cpp compatible</small></button><button class="format" data-format="huggingface">Hugging Face<small>Push to Hub</small></button><button class="format" data-format="ternary">Ternary Quantization<small>Forge packed format</small></button><button class="format" data-format="ternary_mlx">Ternary + MLX<small>Dual output bundle</small></button></div><div class="field"><label>Base model</label><input class="input model-id" id="exportModel" value="mlx-community/Qwen2.5-1.5B-Instruct-4bit"></div><div class="field" id="exportAdapterField"><label>Fine-tuned adapter</label><select class="select" id="exportAdapter"><option value="">Complete a training run first…</option></select></div><div class="field hidden" id="mlxQuantizeField"><label><span>Quantize during MLX conversion</span><input type="checkbox" id="mlxQuantize" checked></label><div class="info">Creates a 4-bit MLX model to reduce storage and memory use. Available for MLX and Hugging Face destinations.</div></div><div class="field"><label>Output folder / artifact name</label><input class="input" id="exportName" value="forge-model-v1"></div><details class="export-metadata" style="border:1px solid #e6e8e3;border-radius:8px;padding:12px;margin:4px 0 15px;background:#fcfcfb"><summary style="font-size:11px;font-weight:700;cursor:pointer">Model identity &amp; metadata <span class="hint" style="font-weight:400">· customize the published model</span></summary><div class="info" style="margin:8px 0 12px">Set the name and public-facing details independently of the source checkpoint. Forge preserves architecture/tokenizer compatibility and records the real base-model lineage.</div><div class="field"><label for="exportDisplayName">Model display name</label><input class="input" id="exportDisplayName" placeholder="I/O-2 Hydrogen"></div><div class="field"><label for="exportDescription">Short description</label><textarea class="input" id="exportDescription" rows="3" maxlength="3000" style="height:72px;padding:8px;resize:vertical" placeholder="What this model is designed to do…"></textarea></div><div class="split"><div class="field"><label for="exportAuthor">Creator / organization</label><input class="input" id="exportAuthor" placeholder="Persistent"></div><div class="field"><label for="exportVersion">Version</label><input class="input" id="exportVersion" placeholder="1.0"></div></div><div class="split"><div class="field"><label for="exportLicense">License</label><input class="input" id="exportLicense" placeholder="apache-2.0"></div><div class="field"><label for="exportPipelineTag">Task / pipeline</label><input class="input" id="exportPipelineTag" placeholder="text-generation"></div></div><div class="field"><label for="exportLanguages">Languages <span class="hint">comma-separated</span></label><input class="input" id="exportLanguages" placeholder="en"></div><div class="field"><label for="exportTags">Hub tags <span class="hint">comma-separated</span></label><input class="input" id="exportTags" placeholder="foundation, assistant, mlx"></div><div class="field"><label for="exportWebsite">Project URL</label><input class="input" id="exportWebsite" type="url" placeholder="https://…"></div><div class="field"><label for="exportSystemPrompt">Recommended default system prompt</label><textarea class="input" id="exportSystemPrompt" rows="5" maxlength="12000" style="height:112px;padding:8px;resize:vertical" placeholder="You are…"></textarea><div class="info">Stored in Forge metadata and the model card as a recommended prompt. It is not baked into weights or automatically enforced by every runtime.</div></div><div class="field" style="margin-bottom:0"><label for="exportCardNotes">Additional model-card notes</label><textarea class="input" id="exportCardNotes" rows="4" maxlength="12000" style="height:90px;padding:8px;resize:vertical" placeholder="Training approach, capabilities, limitations, evaluation notes…"></textarea></div></details><div class="field" id="localDestinationField"><label for="exportDestination">Destination folder <span class="hint">optional</span></label><input class="input" id="exportDestination" placeholder="~/Models or /Volumes/Drive/Models"><div class="note">Leave blank to use forge-data/models. Forge creates a uniquely named output inside this folder. GGUF is saved as a .gguf file.</div></div><div id="hfFields" class="hidden"><div class="field"><label>Destination repository</label><input class="input" id="repoId" placeholder="foundation-ai/my-model"></div><div class="field"><label>Write token <span class="hint">sent only to the local Forge server</span></label><input class="input" id="hfToken" type="password" placeholder="hf_…" autocomplete="off"></div></div><div id="ternaryFields" class="hidden"><div class="split"><div class="field"><label for="ternaryGroupSize">Group size</label><select class="select" id="ternaryGroupSize"><option value="64">64 · finer scaling</option><option value="128" selected>128 · balanced</option><option value="256">256 · lower overhead</option></select></div><div class="field"><label for="ternaryThresholdMode">Threshold calibration</label><select class="select" id="ternaryThresholdMode"><option value="auto" selected>Auto · minimize reconstruction error</option><option value="fixed">Fixed · manual threshold</option></select></div></div><div class="field"><label for="ternaryThreshold">Fixed zero threshold factor</label><select class="select" id="ternaryThreshold"><option value="0.5">0.5 · retain more weights</option><option value="0.7" selected>0.7 · balanced</option><option value="0.9">0.9 · more zeros</option><option value="1.1">1.1 · aggressive</option></select></div><div class="field"><label><span>Preserve embeddings and output head</span><input type="checkbox" id="ternaryPreserveEmbeddings" checked></label></div><div class="field"><label><span>Preserve vision/image layers</span><input type="checkbox" id="ternaryPreserveVision" checked></label></div><div class="note">Forge fuses the adapter, then streams one tensor at a time into a compact Forge-only binary artifact. Auto calibration searches a threshold for each group to minimize weight reconstruction error; the report includes relative RMSE, cosine similarity, sparsity, and storage savings. Group scales are FP16. Preserved source tensors remain lossless. This is post-training quantization, not ternary-aware training, and the artifact is not directly loadable by stock MLX or Transformers yet.</div></div><div class="note" id="exportNote">MLX fusion merges your adapter into a model folder in forge-data/models.</div><div class="error-text" id="exportError"></div><div class="export-actions"><button class="btn dark" id="startExport">Start export</button><button class="btn" id="startTernaryMlxExport" type="button">Export Ternary + MLX</button></div><div class="info" style="margin-top:8px">Ternary + MLX creates one bundle with a compact Forge Ternary artifact and an MLX-readable reconstruction of those same quantized weights. The MLX copy is expanded for compatibility and does not keep the packed storage savings.</div></div><div class="card"><div class="card-head"><div><div class="card-title">Export status</div><div class="card-sub">Live output for the selected export job</div></div><span class="tag" id="exportStatus">Idle</span></div><div class="line"></div><div class="info" id="exportStage" role="status">Waiting for export…</div><div class="log" id="exportLogs"><div class="log-empty">No export started.</div></div></div><div class="card" id="exportMetadataEditor"><div class="card-head"><div><div class="card-title">Edit exported model metadata</div><div class="card-sub">Manually revise the identity, system prompt, and model card after export</div></div><span class="tag" id="metadataEditStatus">Select export</span></div><div class="line"></div><div class="note" id="metadataEditNote">Select a completed export job to edit its metadata. Saving does not rerun conversion or change model weights.</div><div class="field"><label for="editModelName">Model display name</label><input class="input" id="editModelName" maxlength="120" placeholder="I/O-2 Hydrogen"></div><div class="field"><label for="editModelDescription">Description</label><textarea class="input" id="editModelDescription" rows="3" maxlength="3000" style="height:72px;padding:8px;resize:vertical"></textarea></div><div class="split"><div class="field"><label for="editModelAuthor">Creator / organization</label><input class="input" id="editModelAuthor" maxlength="120"></div><div class="field"><label for="editModelVersion">Version</label><input class="input" id="editModelVersion" maxlength="80"></div></div><div class="split"><div class="field"><label for="editModelLicense">License</label><input class="input" id="editModelLicense" maxlength="80"></div><div class="field"><label for="editModelTask">Task / pipeline</label><input class="input" id="editModelTask" maxlength="80" placeholder="text-generation"></div></div><div class="field"><label for="editModelLanguages">Languages</label><input class="input" id="editModelLanguages" maxlength="500" placeholder="en"></div><div class="field"><label for="editModelTags">Hub tags</label><input class="input" id="editModelTags" maxlength="2000" placeholder="foundation, assistant, mlx"></div><div class="field"><label for="editModelWebsite">Project URL</label><input class="input" id="editModelWebsite" type="url" maxlength="500" placeholder="https://…"></div><div class="field"><label for="editModelSystemPrompt">Recommended default system prompt</label><textarea class="input" id="editModelSystemPrompt" rows="5" maxlength="12000" style="height:112px;padding:8px;resize:vertical"></textarea></div><div class="field"><label for="editModelNotes">Additional model-card notes</label><textarea class="input" id="editModelNotes" rows="4" maxlength="12000" style="height:90px;padding:8px;resize:vertical"></textarea></div><button class="btn dark" id="saveExportMetadata" disabled>Save metadata changes</button></div></div></section>
+<section class="page page-export" id="page-export">
+  <div class="exp-header">
+    <h1>Export</h1>
+    <p>Export models and adapters for deployment</p>
+  </div>
+
+  <div class="exp-tabs" role="tablist" aria-label="Export model type">
+    <button class="exp-tab active" type="button" role="tab" aria-selected="true">LLM</button>
+    <button class="exp-tab" type="button" role="tab" aria-selected="false" disabled title="Coming soon">Vision / Multimodal</button>
+  </div>
+
+  <div class="exp-layout">
+    <div class="exp-main">
+      <!-- Source Card -->
+      <div class="exp-card">
+        <div class="exp-card-head">
+          <div class="exp-card-title-group">
+            <span class="exp-icon-badge" aria-hidden="true">
+              <svg viewBox="0 0 24 24"><rect x="6" y="6" width="12" height="12" rx="2"/><rect x="9.5" y="9.5" width="5" height="5" rx="1"/><path d="M9 2v4M15 2v4M9 18v4M15 18v4M2 9h4M2 15h4M18 9h4M18 15h4"/></svg>
+            </span>
+            <div>
+              <h2 class="exp-card-title">Source</h2>
+              <p class="exp-card-sub">A local model, a fine-tuned checkpoint, or a Hugging Face model</p>
+            </div>
+          </div>
+          <div class="exp-seg" role="radiogroup" aria-label="Model source">
+            <button type="button" data-source-tab="local" aria-checked="false" role="radio">Local</button>
+            <button type="button" data-source-tab="adapter" class="active" aria-checked="true" role="radio">Fine-tuned</button>
+            <button type="button" data-source-tab="huggingface" aria-checked="false" role="radio">Hugging Face</button>
+          </div>
+        </div>
+
+        <select class="hidden" id="exportSource" aria-label="Model source">
+          <option value="adapter" selected>Trained adapter · Forge run</option>
+          <option value="base_model">Base model · no training</option>
+        </select>
+
+        <div class="exp-row-2">
+          <div class="exp-field" id="exportAdapterField">
+            <label for="exportAdapter">Training run / Checkpoint <span class="exp-info-dot" title="Select a completed local MLX training adapter">i</span></label>
+            <select class="exp-select" id="exportAdapter"><option value="">Complete a training run first…</option></select>
+          </div>
+          <div class="exp-field">
+            <label for="exportModel">Base model <span class="exp-info-dot" title="Hugging Face model ID or local model folder path">i</span></label>
+            <input class="exp-input model-id" id="exportModel" value="mlx-community/Qwen2.5-1.5B-Instruct-4bit">
+          </div>
+        </div>
+        <div class="exp-field-note" id="exportSourceNote">Uses a completed local MLX training adapter. Switch to Local or Hugging Face to export pretrained weights without training.</div>
+      </div>
+
+      <!-- Export Method Card -->
+      <div class="exp-card">
+        <div class="exp-card-head">
+          <div class="exp-card-title-group">
+            <span class="exp-icon-badge" aria-hidden="true">
+              <svg viewBox="0 0 24 24"><path d="M21 8a2 2 0 0 0-1-1.73l-7-4a2 2 0 0 0-2 0l-7 4A2 2 0 0 0 3 8v8a2 2 0 0 0 1 1.73l7 4a2 2 0 0 0 2 0l7-4A2 2 0 0 0 21 16Z"/><path d="m3.3 7 8.7 5 8.7-5M12 22V12"/></svg>
+            </span>
+            <div>
+              <h2 class="exp-card-title">Export method</h2>
+              <p class="exp-card-sub">How the model is packaged for deployment</p>
+            </div>
+          </div>
+        </div>
+
+        <div class="exp-methods" role="radiogroup" aria-label="Export method">
+          <button class="exp-method format active" type="button" data-format="mlx">
+            <span class="exp-method-top">MLX <span class="exp-info-dot" title="Fused MLX model folder ready for Apple Silicon inference">i</span></span>
+            <small>Fused model folder ready for Apple Silicon inference.</small>
+          </button>
+          <button class="exp-method format" type="button" data-format="gguf">
+            <span class="exp-method-top">GGUF / Llama.cpp <span class="exp-info-dot" title="Quantized weight format for local AI runners">i</span></span>
+            <small>Quantized format for llama.cpp and local runners.</small>
+          </button>
+          <button class="exp-method format" type="button" data-format="huggingface">
+            <span class="exp-method-top">Hugging Face <span class="exp-info-dot" title="Push fused model and model card to Hugging Face Hub">i</span></span>
+            <small>Publish fused weights and card directly to Hub.</small>
+          </button>
+          <button class="exp-method format" type="button" data-format="ternary">
+            <span class="exp-method-top">Ternary <span class="exp-info-dot" title="Compact experimental Forge-only packed-ternary binary artifact">i</span></span>
+            <small>Compact Forge packed-ternary artifact.</small>
+          </button>
+          <button class="exp-method format" type="button" data-format="ternary_mlx">
+            <span class="exp-method-top">Ternary + MLX <span class="exp-info-dot" title="Dual bundle with packed Ternary artifact and MLX-readable reconstruction">i</span></span>
+            <small>Dual bundle: packed ternary + MLX copy.</small>
+          </button>
+        </div>
+
+        <!-- Output name & destination -->
+        <div class="exp-dest-grid">
+          <div class="exp-field">
+            <label for="exportName">Output folder / artifact name</label>
+            <input class="exp-input" id="exportName" value="forge-model-v1" placeholder="forge-model-v1">
+          </div>
+          <div class="exp-field" id="localDestinationField">
+            <label for="exportDestination">Destination folder <span class="hint">optional</span></label>
+            <input class="exp-input" id="exportDestination" placeholder="forge-data/models">
+          </div>
+        </div>
+
+        <!-- Hugging Face Destination -->
+        <div id="hfFields" class="exp-subblock hidden">
+          <div class="exp-row-2">
+            <div class="exp-field">
+              <label for="repoId">Destination repository</label>
+              <input class="exp-input" id="repoId" placeholder="foundation-ai/my-model">
+            </div>
+            <div class="exp-field">
+              <label for="hfToken">Write token <span class="hint">local server only</span></label>
+              <input class="exp-input" id="hfToken" type="password" placeholder="hf_…" autocomplete="off">
+            </div>
+          </div>
+        </div>
+
+        <!-- MLX Quantize Toggle (shown for base_model + mlx/huggingface) -->
+        <div id="mlxQuantizeField" class="hidden">
+          <label class="exp-toggle-card" for="mlxQuantize">
+            <div class="exp-toggle-copy">
+              <strong>Quantize during MLX conversion (4-bit)</strong>
+              <span>Creates a 4-bit MLX model to reduce storage and memory use for MLX and Hugging Face exports.</span>
+            </div>
+            <span class="exp-switch">
+              <input type="checkbox" role="switch" id="mlxQuantize" checked>
+              <span class="exp-switch-track"></span>
+            </span>
+          </label>
+        </div>
+
+        <!-- Ternary Options -->
+        <div id="ternaryFields" class="exp-subblock hidden">
+          <div class="exp-subhead">
+            <span>Ternary group size</span>
+            <span class="exp-info-dot" title="Smaller groups give finer per-group scaling; larger groups reduce scale overhead">i</span>
+            <span class="exp-subhead-hint">— choose scaling precision</span>
+          </div>
+          <div class="exp-chips" role="radiogroup" aria-label="Ternary group size">
+            <button type="button" class="exp-chip" data-ternary-group="64">64 <small>finer scaling</small></button>
+            <button type="button" class="exp-chip active" data-ternary-group="128">128 <small>balanced</small> <span class="exp-rec">rec</span></button>
+            <button type="button" class="exp-chip" data-ternary-group="256">256 <small>lower overhead</small></button>
+          </div>
+          <select class="hidden" id="ternaryGroupSize" aria-hidden="true">
+            <option value="64">64</option>
+            <option value="128" selected>128</option>
+            <option value="256">256</option>
+          </select>
+
+          <div class="exp-subhead" style="margin-top:6px">
+            <span>Threshold calibration</span>
+            <span class="exp-info-dot" title="Auto searches a threshold per group to minimize weight reconstruction error">i</span>
+          </div>
+          <div class="exp-chips" role="radiogroup" aria-label="Threshold calibration">
+            <button type="button" class="exp-chip active" data-ternary-mode="auto">Auto <small>minimize error</small> <span class="exp-rec">rec</span></button>
+            <button type="button" class="exp-chip" data-ternary-mode="fixed">Fixed <small>manual threshold</small></button>
+          </div>
+          <select class="hidden" id="ternaryThresholdMode" aria-hidden="true">
+            <option value="auto" selected>Auto</option>
+            <option value="fixed">Fixed</option>
+          </select>
+
+          <div id="ternaryFixedThresholdWrap" class="hidden">
+            <div class="exp-subhead" style="margin-top:4px">
+              <span>Fixed zero threshold factor</span>
+            </div>
+            <div class="exp-chips" role="radiogroup" aria-label="Fixed zero threshold factor">
+              <button type="button" class="exp-chip" data-ternary-threshold="0.5">0.5 <small>retain more</small></button>
+              <button type="button" class="exp-chip active" data-ternary-threshold="0.7">0.7 <small>balanced</small> <span class="exp-rec">rec</span></button>
+              <button type="button" class="exp-chip" data-ternary-threshold="0.9">0.9 <small>more zeros</small></button>
+              <button type="button" class="exp-chip" data-ternary-threshold="1.1">1.1 <small>aggressive</small></button>
+            </div>
+          </div>
+          <select class="hidden" id="ternaryThreshold" aria-hidden="true">
+            <option value="0.5">0.5</option>
+            <option value="0.7" selected>0.7</option>
+            <option value="0.9">0.9</option>
+            <option value="1.1">1.1</option>
+          </select>
+
+          <label class="exp-toggle-card" for="ternaryPreserveEmbeddings">
+            <div class="exp-toggle-copy">
+              <strong>Preserve embeddings and output head</strong>
+              <span>Keep embedding and LM head tensors lossless in their source precision.</span>
+            </div>
+            <span class="exp-switch">
+              <input type="checkbox" role="switch" id="ternaryPreserveEmbeddings" checked>
+              <span class="exp-switch-track"></span>
+            </span>
+          </label>
+          <label class="exp-toggle-card" for="ternaryPreserveVision">
+            <div class="exp-toggle-copy">
+              <strong>Preserve vision / image layers</strong>
+              <span>Keep multimodal encoder and projector tensors unquantized.</span>
+            </div>
+            <span class="exp-switch">
+              <input type="checkbox" role="switch" id="ternaryPreserveVision" checked>
+              <span class="exp-switch-track"></span>
+            </span>
+          </label>
+          <div class="exp-note-inline">Forge streams one tensor at a time into a compact Forge-only binary artifact. Group scales are FP16. Ternary + MLX creates both the compact Ternary artifact and an expanded MLX-readable reconstruction.</div>
+        </div>
+
+        <div class="exp-note-inline" id="exportNote">MLX fusion merges your adapter into a model folder in forge-data/models.</div>
+        <div class="exp-error" id="exportError" role="alert"></div>
+      </div>
+
+      <!-- Optional Metadata Details -->
+      <details class="exp-metadata export-metadata">
+        <summary>
+          <span>Model identity &amp; metadata <span class="hint" style="font-weight:400;color:#838682">· optional model card details</span></span>
+          <span class="exp-meta-chevron" aria-hidden="true">▾</span>
+        </summary>
+        <div class="exp-meta-body">
+          <div class="exp-field-note">Customize the published name and model card independently of the source checkpoint. Architecture, tokenizer, and base-model lineage are preserved automatically.</div>
+          <div class="exp-field"><label for="exportDisplayName">Model display name</label><input class="exp-input" id="exportDisplayName" placeholder="I/O-2 Hydrogen"></div>
+          <div class="exp-field"><label for="exportDescription">Short description</label><textarea class="exp-textarea" id="exportDescription" rows="3" maxlength="3000" placeholder="What this model is designed to do…"></textarea></div>
+          <div class="exp-row-2">
+            <div class="exp-field"><label for="exportAuthor">Creator / organization</label><input class="exp-input" id="exportAuthor" placeholder="Persistent"></div>
+            <div class="exp-field"><label for="exportVersion">Version</label><input class="exp-input" id="exportVersion" placeholder="1.0"></div>
+          </div>
+          <div class="exp-row-2">
+            <div class="exp-field"><label for="exportLicense">License</label><input class="exp-input" id="exportLicense" placeholder="apache-2.0"></div>
+            <div class="exp-field"><label for="exportPipelineTag">Task / pipeline</label><input class="exp-input" id="exportPipelineTag" placeholder="text-generation"></div>
+          </div>
+          <div class="exp-row-2">
+            <div class="exp-field"><label for="exportLanguages">Languages <span class="hint">comma-separated</span></label><input class="exp-input" id="exportLanguages" placeholder="en"></div>
+            <div class="exp-field"><label for="exportTags">Hub tags <span class="hint">comma-separated</span></label><input class="exp-input" id="exportTags" placeholder="foundation, assistant, mlx"></div>
+          </div>
+          <div class="exp-field"><label for="exportWebsite">Project URL</label><input class="exp-input" id="exportWebsite" type="url" placeholder="https://…"></div>
+          <div class="exp-field"><label for="exportSystemPrompt">Recommended default system prompt</label><textarea class="exp-textarea" id="exportSystemPrompt" rows="4" maxlength="12000" placeholder="You are…"></textarea><div class="exp-field-note">Stored in Forge metadata and the model card as a recommended prompt.</div></div>
+          <div class="exp-field"><label for="exportCardNotes">Additional model-card notes</label><textarea class="exp-textarea" id="exportCardNotes" rows="3" maxlength="12000" placeholder="Training approach, capabilities, limitations, evaluation notes…"></textarea></div>
+        </div>
+      </details>
+    </div>
+
+    <!-- Right Sticky Summary Panel -->
+    <aside class="exp-summary" aria-label="Export summary">
+      <div class="exp-summary-head">
+        <h2>Export summary</h2>
+        <span class="exp-status-pill" id="exportReadyBadge">Not ready</span>
+      </div>
+      <dl class="exp-summary-list">
+        <div class="exp-summary-row"><dt>Source</dt><dd id="sumSource">Fine-tuned</dd></div>
+        <div class="exp-summary-row" id="sumAdapterRow"><dt>Training run</dt><dd id="sumAdapter">None selected</dd></div>
+        <div class="exp-summary-row"><dt>Base model</dt><dd id="sumModel">—</dd></div>
+        <div class="exp-summary-row"><dt>Method</dt><dd id="sumMethod">MLX</dd></div>
+        <div class="exp-summary-row"><dt>Options</dt><dd id="sumOptions">Fused weights</dd></div>
+        <div class="exp-summary-row"><dt>Output</dt><dd id="sumOutput">forge-model-v1</dd></div>
+        <div class="exp-summary-row"><dt>Destination</dt><dd id="sumDestination">forge-data/models</dd></div>
+      </dl>
+
+      <div class="exp-divider"></div>
+
+      <h3 class="exp-guide-title">Quick guide</h3>
+      <ol class="exp-guide">
+        <li><span class="exp-guide-num">1</span><span>Select a training checkpoint, local model, or Hugging Face ID</span></li>
+        <li><span class="exp-guide-num">2</span><span>Choose MLX, GGUF, Hub, Ternary, or Ternary + MLX</span></li>
+        <li><span class="exp-guide-num">3</span><span>Configure quantization or ternary calibration options</span></li>
+        <li><span class="exp-guide-num">4</span><span>Click Export Model and monitor live output below</span></li>
+        <li><span class="exp-guide-num">5</span><span>Test your model in Run or edit metadata after export</span></li>
+      </ol>
+
+      <div class="exp-cta-stack">
+        <button class="exp-cta-primary" id="startExport" type="button">Export Model</button>
+        <button class="exp-cta-secondary" id="startTernaryMlxExport" type="button">Export Ternary + MLX</button>
+      </div>
+    </aside>
+  </div>
+
+  <!-- Live Status & Metadata Editor -->
+  <div class="exp-bottom-grid">
+    <div class="card">
+      <div class="card-head">
+        <div>
+          <div class="card-title">Export status</div>
+          <div class="card-sub">Live output for the selected export job</div>
+        </div>
+        <span class="tag" id="exportStatus">Idle</span>
+      </div>
+      <div class="line"></div>
+      <div class="info" id="exportStage" role="status" style="padding:12px 17px 0">Waiting for export…</div>
+      <div class="log" id="exportLogs"><div class="log-empty">No export started.</div></div>
+    </div>
+
+    <div class="card" id="exportMetadataEditor">
+      <div class="card-head">
+        <div>
+          <div class="card-title">Edit exported model metadata</div>
+          <div class="card-sub">Revise identity, system prompt, and model card after export</div>
+        </div>
+        <span class="tag" id="metadataEditStatus">Select export</span>
+      </div>
+      <div class="line"></div>
+      <div class="exp-editor-fields">
+        <div class="exp-note-inline" id="metadataEditNote" style="margin-top:12px">Select a completed export job to edit its metadata. Saving does not rerun conversion or change model weights.</div>
+        <div class="exp-field"><label for="editModelName">Model display name</label><input class="exp-input" id="editModelName" maxlength="120" placeholder="I/O-2 Hydrogen"></div>
+        <div class="exp-field"><label for="editModelDescription">Description</label><textarea class="exp-textarea" id="editModelDescription" rows="2" maxlength="3000"></textarea></div>
+        <div class="exp-row-2">
+          <div class="exp-field"><label for="editModelAuthor">Creator / organization</label><input class="exp-input" id="editModelAuthor" maxlength="120"></div>
+          <div class="exp-field"><label for="editModelVersion">Version</label><input class="exp-input" id="editModelVersion" maxlength="80"></div>
+        </div>
+        <div class="exp-row-2">
+          <div class="exp-field"><label for="editModelLicense">License</label><input class="exp-input" id="editModelLicense" maxlength="80"></div>
+          <div class="exp-field"><label for="editModelTask">Task / pipeline</label><input class="exp-input" id="editModelTask" maxlength="80" placeholder="text-generation"></div>
+        </div>
+        <div class="exp-row-2">
+          <div class="exp-field"><label for="editModelLanguages">Languages</label><input class="exp-input" id="editModelLanguages" maxlength="500" placeholder="en"></div>
+          <div class="exp-field"><label for="editModelTags">Hub tags</label><input class="exp-input" id="editModelTags" maxlength="2000" placeholder="foundation, assistant, mlx"></div>
+        </div>
+        <div class="exp-field"><label for="editModelWebsite">Project URL</label><input class="exp-input" id="editModelWebsite" type="url" maxlength="500" placeholder="https://…"></div>
+        <div class="exp-field"><label for="editModelSystemPrompt">Recommended default system prompt</label><textarea class="exp-textarea" id="editModelSystemPrompt" rows="3" maxlength="12000"></textarea></div>
+        <div class="exp-field"><label for="editModelNotes">Additional model-card notes</label><textarea class="exp-textarea" id="editModelNotes" rows="2" maxlength="12000"></textarea></div>
+        <button class="exp-cta-primary" id="saveExportMetadata" disabled style="margin-top:4px">Save metadata changes</button>
+      </div>
+    </div>
+  </div>
+</section>
 </main></div>
 <div class="toast" id="toast" role="status" aria-live="polite" aria-atomic="true"></div>
 <script>
@@ -787,11 +1763,11 @@ $("upload").onchange=async e=>{
  }
  e.target.value="";window.forgeNewDatasetIds=uploadedIds;await loadDatasets();
 };
-$("trainModel").oninput=()=>{$("baseModel").value=$("trainModel").value};$("baseModel").oninput=()=>{$("trainModel").value=$("baseModel").value;$("chatModel").value=$("baseModel").value;$("exportModel").value=$("baseModel").value;$("chatTitle").textContent=$("baseModel").value};
-$("startTrain").onclick=async()=>{const button=$("startTrain");const trainDatasetIds=[...$("trainDataset").selectedOptions].map(o=>o.value).filter(Boolean);if(window.forgeIsMlxVlmSelection&&window.forgeIsMlxVlmSelection()&&!$("enableVisionTraining").checked){$("trainError").textContent="Vision training is disabled. Enable Vision training (MLX-VLM) to train on image datasets or vision models.";return}if(!trainDatasetIds.length){$("trainError").textContent="Upload and select a dataset first.";return}if(!$("trainModel").value.trim()){$("trainError").textContent="Enter a starting model first.";return}button.disabled=true;$("trainError").textContent="";try{const result=await api("/api/train",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({model:$("trainModel").value.trim(),dataset_id:trainDatasetIds[0],dataset_ids:trainDatasetIds,iterations:Number($("iterations").value),batch_size:Number($("batchSize").value),learning_rate:Number($("learningRate").value),fine_tune_type:$("fineTuneType").value,training_mode:$("trainingMode").value,vision_training_enabled:$("enableVisionTraining").checked,max_seq_length:window.forgeIsMlxVlmSelection&&window.forgeIsMlxVlmSelection()&&$("computeTarget").value==="local"?null:($("maxSeqLength").value?Number($("maxSeqLength").value):null),save_every:$("saveEvery").value?Number($("saveEvery").value):null,steps_per_report:Number($("stepsPerReport").value)||10,seed:$("trainSeed").value?Number($("trainSeed").value):null,num_layers:$("numLayers").value?Number($("numLayers").value):null,grad_checkpoint:$("gradCheckpoint").checked,reasoning_training:$("reasoningTraining").checked,reasoning_emphasis:$("reasoningEmphasis").value||"preserve",validation_fraction:Number($("validationFraction").value)||0,steps_per_eval:$("stepsPerEval").value?Number($("stepsPerEval").value):null,resume_run_id:window.resumeRunId||null,compute_target:$("computeTarget").value,ssh_host:$("sshHost").value.trim()||null,remote_directory:$("remoteDirectory").value.trim()})});activeJob=result.id;localStorage.setItem("forge.activeJob",activeJob);window.resumeRunId=null;toast("Training process started");announceJobStarted({id:result.id,model:$("trainModel").value.trim(),kind:"training",status:"running"});await loadJobs()}catch(e){$("trainError").textContent=e.message}finally{button.disabled=false}};
+$("trainModel").oninput=()=>{$("baseModel").value=$("trainModel").value;if(typeof window.updateForgeTrainPreview==="function")window.updateForgeTrainPreview()};$("baseModel").oninput=()=>{$("trainModel").value=$("baseModel").value;$("chatModel").value=$("baseModel").value;$("exportModel").value=$("baseModel").value;$("chatTitle").textContent=$("baseModel").value;if(typeof window.updateForgeTrainPreview==="function")window.updateForgeTrainPreview();if(typeof updateExportSummary==="function")updateExportSummary()};
+$("startTrain").onclick=async()=>{const button=$("startTrain");const trainDatasetIds=[...$("trainDataset").selectedOptions].map(o=>o.value).filter(Boolean);if(window.forgeIsMlxVlmSelection&&window.forgeIsMlxVlmSelection()&&!$("enableVisionTraining").checked){$("trainError").textContent="Vision training is disabled. Enable Vision training (MLX-VLM) to train on image datasets or vision models.";return}if(!trainDatasetIds.length){$("trainError").textContent="Upload and select a dataset first.";return}if(!$("trainModel").value.trim()){$("trainError").textContent="Enter a starting model first.";return}button.disabled=true;$("trainError").textContent="";try{const result=await api("/api/train",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({model:$("trainModel").value.trim(),dataset_id:trainDatasetIds[0],dataset_ids:trainDatasetIds,iterations:Number($("iterations").value),batch_size:Number($("batchSize").value),learning_rate:Number($("learningRate").value),fine_tune_type:$("fineTuneType").value,training_mode:$("trainingMode").value,from_scratch:(window.forgeSelectedTrainMethod==="fmt"||window.forgeSelectedTrainMethod==="mic"),training_method:(window.forgeSelectedTrainMethod==="mic"?"mic":"standard"),vision_training_enabled:$("enableVisionTraining").checked,max_seq_length:window.forgeIsMlxVlmSelection&&window.forgeIsMlxVlmSelection()&&$("computeTarget").value==="local"?null:($("maxSeqLength").value?Number($("maxSeqLength").value):null),save_every:$("saveEvery").value?Number($("saveEvery").value):null,steps_per_report:Number($("stepsPerReport").value)||10,seed:$("trainSeed").value?Number($("trainSeed").value):null,num_layers:$("numLayers").value?Number($("numLayers").value):null,grad_checkpoint:$("gradCheckpoint").checked,reasoning_training:$("reasoningTraining").checked,reasoning_emphasis:$("reasoningEmphasis").value||"preserve",validation_fraction:Number($("validationFraction").value)||0,steps_per_eval:$("stepsPerEval").value?Number($("stepsPerEval").value):null,resume_run_id:window.resumeRunId||null,compute_target:$("computeTarget").value,ssh_host:$("sshHost").value.trim()||null,remote_directory:$("remoteDirectory").value.trim()})});activeJob=result.id;localStorage.setItem("forge.activeJob",activeJob);window.resumeRunId=null;toast("Training process started");announceJobStarted({id:result.id,model:$("trainModel").value.trim(),kind:"training",status:"running"});await loadJobs()}catch(e){$("trainError").textContent=e.message}finally{button.disabled=false}};
 $("continueBtn").onclick=()=>{const target=$("computeTarget").value;const done=latestRuns.find(x=>x.kind==="training"&&x.status==="completed"&&x.adapter_path&&(x.compute_target||"local")===target);if(!done){toast("Complete a training run before continuing from a checkpoint.");return}window.resumeRunId=done.id;$("trainModel").value=done.model;go("train");$("activeRunMeta").textContent="Continuing from run "+done.id;toast("Selected adapter checkpoint "+done.id)};
 let jobsBusy=false;
-async function loadJobs(){if(jobsBusy)return;jobsBusy=true;try{const r=await api("/api/jobs");const jobs=r.jobs;latestRuns=jobs;renderEvaluations(jobs);updateWorkflowSteps();jobs.forEach(j=>{const prev=forgeJobStatus[j.id];const key="job:"+j.id;const kind=j.kind==="training"?"Training":j.kind==="evaluation"?"Evaluation":j.kind==="export"?"Export":"Job";const runningEntry=forgeNotifications.find(n=>n.key===key);if(runningEntry&&["queued","running"].includes(j.status)){const detail=jobDetail(j);if(detail!==runningEntry.detail){runningEntry.detail=detail;writeNotificationState();renderNotifications()}}if(j.kind==="training"&&j.status==="running"&&j.progress!=null&&j.progress>=50&&!forgeHalfwayNotified.has(j.id)){forgeHalfwayNotified.add(j.id);notify("Training halfway",jobDetail(j),"info")}if(forgeFirstJobsLoad&&["queued","running"].includes(j.status))announceJobStarted(j,true);else if(!forgeFirstJobsLoad&&prev&&prev!==j.status){if(j.status==="running")announceJobStarted(j);else if(j.status==="completed")notifyFinish(key,kind+" finished",(j.model||j.format||"")+" · "+j.id+(j.kind==="training"&&fmtParams(j.total_parameters)?" · "+fmtParams(j.total_parameters)+" parameters":""));else if(j.status==="failed")notifyFinish(key,kind+" failed",(j.model||j.format||"")+" · "+(j.error||j.id),"error");else if(j.status==="canceled")notifyFinish(key,kind+" canceled",(j.model||j.format||"")+" · "+j.id)}forgeJobStatus[j.id]=j.status});forgeFirstJobsLoad=false;if(!activeJob){const live=jobs.find(j=>["queued","running","paused","canceling"].includes(j.status));if(live){activeJob=live.id;localStorage.setItem("forge.activeJob",activeJob)}}else{const current=jobs.find(j=>j.id===activeJob);const live=jobs.find(j=>["queued","running","paused","canceling"].includes(j.status));if(current&&["completed","failed","canceled"].includes(current.status)&&live){activeJob=live.id;localStorage.setItem("forge.activeJob",activeJob)}}$("runCount").textContent=jobs.filter(j=>j.kind==="training").length;const completedExports=jobs.filter(j=>j.kind==="export"&&j.status==="completed"&&(j.format==="mlx"||j.format==="ternary")&&j.output);const previousEvalExport=$("evalExport").value;$("evalExport").innerHTML="<option value=\"\">Use model ID / training adapter below</option>"+completedExports.map(j=>"<option value=\""+esc(j.id)+"\">"+esc(j.model_metadata?.name||j.output.split("/").pop())+" · "+esc(j.format.toUpperCase())+" · "+esc(j.id)+"</option>").join("");if(completedExports.some(j=>j.id===previousEvalExport))$("evalExport").value=previousEvalExport;const done=jobs.filter(j=>j.kind==="training"&&j.status==="completed"&&j.adapter_path);const localDone=done.filter(j=>(j.compute_target||"local")==="local");const previousChatAdapter=$("chatAdapter").value,previousEvalAdapter=$("evalAdapter").value,previousExportAdapter=$("exportAdapter").value;const options='<option value="">Base model</option>'+localDone.map(j=>'<option value="'+esc(j.adapter_path)+'">'+esc(j.model)+' · '+j.id+'</option>').join("");$("chatAdapter").innerHTML=options;$("evalAdapter").innerHTML=localDone.length?localDone.map(j=>'<option value="'+esc(j.adapter_path)+'">'+esc(j.model)+' · '+j.id+'</option>').join(""):'<option value="">Base model</option>';$("exportAdapter").innerHTML=localDone.length?localDone.map(j=>'<option value="'+esc(j.adapter_path)+'">'+esc(j.model)+' · '+j.id+'</option>').join(""):'<option value="">Complete a training run first…</option>';if(localDone.some(j=>j.adapter_path===previousChatAdapter))$("chatAdapter").value=previousChatAdapter;if(localDone.some(j=>j.adapter_path===previousEvalAdapter))$("evalAdapter").value=previousEvalAdapter;if(localDone.some(j=>j.adapter_path===previousExportAdapter))$("exportAdapter").value=previousExportAdapter;$("runList").innerHTML=done.length?done.map(j=>'<div class="run-row '+(j.id===activeJob?"selected":"")+'" data-run="'+j.id+'"><span class="file-icon">F</span><span><span class="run-name">'+esc(j.model)+'</span><span class="run-meta">'+j.iterations+' steps · adapter ready'+(fmtParams(j.total_parameters)?' · '+fmtParams(j.total_parameters)+' parameters':'')+(trainedTokensText(j)?' · '+trainedTokensText(j):'')+'</span></span><span class="run-id">'+j.id+'</span></div>').join(""):'<div class="empty">Completed adapters appear here.</div>';document.querySelectorAll(".run-row").forEach(row=>row.onclick=()=>{const j=done.find(x=>x.id===row.dataset.run);if(j){if(j.compute_target==="ssh_cuda"){toast("Remote adapter is ready in forge-data/runs/"+j.id+"/adapters")}else{$("chatAdapter").value=j.adapter_path;$("exportAdapter").value=j.adapter_path;toast("Loaded adapter "+j.id)}}});if(activeJob){const j=jobs.find(x=>x.id===activeJob);if(j)renderJob(j)}else{$("jobControls").classList.add("hidden")}}catch{}finally{jobsBusy=false}}
+async function loadJobs(){if(jobsBusy)return;jobsBusy=true;try{const r=await api("/api/jobs");const jobs=r.jobs;latestRuns=jobs;renderEvaluations(jobs);updateWorkflowSteps();jobs.forEach(j=>{const prev=forgeJobStatus[j.id];const key="job:"+j.id;const kind=j.kind==="training"?"Training":j.kind==="evaluation"?"Evaluation":j.kind==="export"?"Export":"Job";const runningEntry=forgeNotifications.find(n=>n.key===key);if(runningEntry&&["queued","running"].includes(j.status)){const detail=jobDetail(j);if(detail!==runningEntry.detail){runningEntry.detail=detail;writeNotificationState();renderNotifications()}}if(j.kind==="training"&&j.status==="running"&&j.progress!=null&&j.progress>=50&&!forgeHalfwayNotified.has(j.id)){forgeHalfwayNotified.add(j.id);notify("Training halfway",jobDetail(j),"info")}if(forgeFirstJobsLoad&&["queued","running"].includes(j.status))announceJobStarted(j,true);else if(!forgeFirstJobsLoad&&prev&&prev!==j.status){if(j.status==="running")announceJobStarted(j);else if(j.status==="completed")notifyFinish(key,kind+" finished",(j.model||j.format||"")+" · "+j.id+(j.kind==="training"&&fmtParams(j.total_parameters)?" · "+fmtParams(j.total_parameters)+" parameters":""));else if(j.status==="failed")notifyFinish(key,kind+" failed",(j.model||j.format||"")+" · "+(j.error||j.id),"error");else if(j.status==="canceled")notifyFinish(key,kind+" canceled",(j.model||j.format||"")+" · "+j.id)}forgeJobStatus[j.id]=j.status});forgeFirstJobsLoad=false;if(!activeJob){const live=jobs.find(j=>["queued","running","paused","canceling"].includes(j.status));if(live){activeJob=live.id;localStorage.setItem("forge.activeJob",activeJob)}}else{const current=jobs.find(j=>j.id===activeJob);const live=jobs.find(j=>["queued","running","paused","canceling"].includes(j.status));if(current&&["completed","failed","canceled"].includes(current.status)&&live){activeJob=live.id;localStorage.setItem("forge.activeJob",activeJob)}}$("runCount").textContent=jobs.filter(j=>j.kind==="training").length;const completedExports=jobs.filter(j=>j.kind==="export"&&j.status==="completed"&&(j.format==="mlx"||j.format==="ternary")&&j.output);const previousEvalExport=$("evalExport").value;$("evalExport").innerHTML="<option value=\"\">Use model ID / training adapter below</option>"+completedExports.map(j=>"<option value=\""+esc(j.id)+"\">"+esc(j.model_metadata?.name||j.output.split("/").pop())+" · "+esc(j.format.toUpperCase())+" · "+esc(j.id)+"</option>").join("");if(completedExports.some(j=>j.id===previousEvalExport))$("evalExport").value=previousEvalExport;const done=jobs.filter(j=>j.kind==="training"&&j.status==="completed"&&j.adapter_path);const localDone=done.filter(j=>(j.compute_target||"local")==="local");const previousChatAdapter=$("chatAdapter").value,previousEvalAdapter=$("evalAdapter").value,previousExportAdapter=$("exportAdapter").value;const options='<option value="">Base model</option>'+localDone.map(j=>'<option value="'+esc(j.adapter_path)+'">'+esc(j.model)+' · '+j.id+'</option>').join("");$("chatAdapter").innerHTML=options;$("evalAdapter").innerHTML=localDone.length?localDone.map(j=>'<option value="'+esc(j.adapter_path)+'">'+esc(j.model)+' · '+j.id+'</option>').join(""):'<option value="">Base model</option>';$("exportAdapter").innerHTML=localDone.length?localDone.map(j=>'<option value="'+esc(j.adapter_path)+'">'+esc(j.model)+' · '+j.id+'</option>').join(""):'<option value="">Complete a training run first…</option>';if(localDone.some(j=>j.adapter_path===previousChatAdapter))$("chatAdapter").value=previousChatAdapter;if(localDone.some(j=>j.adapter_path===previousEvalAdapter))$("evalAdapter").value=previousEvalAdapter;if(localDone.some(j=>j.adapter_path===previousExportAdapter))$("exportAdapter").value=previousExportAdapter;if(typeof updateExportSummary==="function")updateExportSummary();$("runList").innerHTML=done.length?done.map(j=>'<div class="run-row '+(j.id===activeJob?"selected":"")+'" data-run="'+j.id+'"><span class="file-icon">F</span><span><span class="run-name">'+esc(j.model)+'</span><span class="run-meta">'+j.iterations+' steps · adapter ready'+(fmtParams(j.total_parameters)?' · '+fmtParams(j.total_parameters)+' parameters':'')+(trainedTokensText(j)?' · '+trainedTokensText(j):'')+'</span></span><span class="run-id">'+j.id+'</span></div>').join(""):'<div class="empty">Completed adapters appear here.</div>';document.querySelectorAll(".run-row").forEach(row=>row.onclick=()=>{const j=done.find(x=>x.id===row.dataset.run);if(j){if(j.compute_target==="ssh_cuda"){toast("Remote adapter is ready in forge-data/runs/"+j.id+"/adapters")}else{$("chatAdapter").value=j.adapter_path;$("exportAdapter").value=j.adapter_path;toast("Loaded adapter "+j.id)}}});if(activeJob){const j=jobs.find(x=>x.id===activeJob);if(j)renderJob(j)}else{$("jobControls").classList.add("hidden")}}catch{}finally{jobsBusy=false}}
 function benchmarkName(id){return {mbpp:"MBPP",piqa:"PIQA",openbookqa:"OpenBookQA",arc_challenge:"ARC-Challenge",hellaswag:"HellaSwag",gsm8k:"GSM8K",mmlu:"MMLU",mmlu_pro:"MMLU-Pro",arc_easy:"ARC-Easy",winogrande:"Winogrande",truthfulqa_mc1:"TruthfulQA (MC1)",gpqa_diamond:"GPQA Diamond",gdpval:"OpenAI GDPval",swebench_lite:"SWE-bench Lite",swebench_verified:"SWE-bench Verified",swebench_full:"SWE-bench Full",humaneval:"HumanEval",bigcodebench:"BigCodeBench",livecodebench:"LiveCodeBench",chartqa:"ChartQA",boolq:"BoolQ",bbh_logical_deduction:"BBH · Logical Deduction",bbh_temporal_sequences:"BBH · Temporal Sequences",bbh_word_sorting:"BBH · Word Sorting",suite:"Benchmark suite"}[id]||id}
 function renderEvaluations(jobs){
  const evals=jobs.filter(j=>j.kind==="evaluation").sort((a,b)=>String(b.started_at||b.created_at||"").localeCompare(String(a.started_at||a.created_at||"")));
@@ -1082,12 +2058,80 @@ applyRemoteSettings();setRuntime();loadStatus();loadModels();loadCache();loadDow
 
 /* Export workflow: trained adapters and direct pretrained-model conversion. */
 let selectedExportFormat = "mlx";
+let selectedExportSourceTab = "adapter";
+const EXPORT_FORMAT_LABELS = {
+  mlx: "MLX",
+  gguf: "GGUF / Llama.cpp",
+  huggingface: "Hugging Face",
+  ternary: "Ternary",
+  ternary_mlx: "Ternary + MLX"
+};
+function setExportSourceTab(tab){
+  selectedExportSourceTab = ["local","adapter","huggingface"].includes(tab) ? tab : "adapter";
+  const mappedValue = selectedExportSourceTab === "adapter" ? "adapter" : "base_model";
+  $("exportSource").value = mappedValue;
+  document.querySelectorAll("[data-source-tab]").forEach(btn=>{
+    const isActive = btn.dataset.sourceTab === selectedExportSourceTab;
+    btn.classList.toggle("active", isActive);
+    btn.setAttribute("aria-checked", String(isActive));
+  });
+  setExportFormat(selectedExportFormat);
+}
+function updateExportSummary(){
+  const sourceType = $("exportSource").value;
+  const baseSource = sourceType === "base_model";
+  const model = $("exportModel").value.trim();
+  const adapter = $("exportAdapter").value;
+  const adapterLabel = $("exportAdapter").selectedOptions[0]?.textContent || "None selected";
+  const outputName = $("exportName").value.trim() || "forge-model-v1";
+  const destInput = $("exportDestination").value.trim();
+  const repoId = $("repoId").value.trim();
+  const methodLabel = EXPORT_FORMAT_LABELS[selectedExportFormat] || selectedExportFormat.toUpperCase();
+
+  let sourceLabel = "Fine-tuned";
+  if(selectedExportSourceTab === "local") sourceLabel = "Local model";
+  else if(selectedExportSourceTab === "huggingface") sourceLabel = "Hugging Face";
+
+  let optionsLabel = "Fused weights";
+  if(selectedExportFormat === "gguf") optionsLabel = "GGUF export";
+  else if(selectedExportFormat === "huggingface") optionsLabel = baseSource && $("mlxQuantize").checked ? "4-bit MLX · Hub" : "Fused · Hub";
+  else if(selectedExportFormat === "mlx") optionsLabel = baseSource && $("mlxQuantize").checked ? "4-bit MLX" : "Fused MLX";
+  else if(selectedExportFormat === "ternary" || selectedExportFormat === "ternary_mlx"){
+    const g = $("ternaryGroupSize").value;
+    const mode = $("ternaryThresholdMode").value;
+    const t = $("ternaryThreshold").value;
+    optionsLabel = `Group ${g} · ${mode === "auto" ? "Auto" : "Fixed " + t}`;
+  }
+
+  $("sumSource").textContent = sourceLabel;
+  $("sumAdapterRow").classList.toggle("hidden", baseSource);
+  $("sumAdapter").textContent = adapter ? adapterLabel : "None selected";
+  $("sumModel").textContent = model || "—";
+  $("sumMethod").textContent = methodLabel;
+  $("sumOptions").textContent = optionsLabel;
+  $("sumOutput").textContent = outputName;
+  $("sumDestination").textContent = selectedExportFormat === "huggingface" ? (repoId || "Set repo ID") : (destInput || "forge-data/models");
+
+  const repoValid = selectedExportFormat !== "huggingface" || /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/.test(repoId);
+  const ready = Boolean(model) && (baseSource || Boolean(adapter)) && repoValid;
+  const badge = $("exportReadyBadge");
+  if(badge){
+    badge.textContent = ready ? "Ready" : "Not ready";
+    badge.className = "exp-status-pill" + (ready ? " ready" : "");
+  }
+  const primaryBtn = $("startExport");
+  if(primaryBtn) primaryBtn.disabled = !ready;
+  const ternaryBtn = $("startTernaryMlxExport");
+  if(ternaryBtn) ternaryBtn.disabled = !ready;
+}
 function setExportFormat(format){
   const allowed=["mlx","gguf","huggingface","ternary","ternary_mlx"];
   selectedExportFormat=allowed.includes(format)?format:"mlx";
   const baseSource=$("exportSource").value==="base_model";
   document.querySelectorAll(".format[data-format]").forEach(button=>{
-    button.classList.toggle("active",button.dataset.format===selectedExportFormat);
+    const isActive=button.dataset.format===selectedExportFormat;
+    button.classList.toggle("active",isActive);
+    button.setAttribute("aria-checked",String(isActive));
   });
   $("hfFields").classList.toggle("hidden",selectedExportFormat!=="huggingface");
   $("localDestinationField").classList.toggle("hidden",selectedExportFormat==="huggingface");
@@ -1109,16 +2153,62 @@ function setExportFormat(format){
     ternary_mlx:"Forge downloads and converts the base checkpoint, packs its ternary weights, then rebuilds an MLX-readable checkpoint from those same ternary weights. No training is required."
   };
   $("exportNote").textContent=(baseSource?baseNotes:adapterNotes)[selectedExportFormat];
-  $("exportSourceNote").textContent=baseSource
-    ?"Select a Hugging Face model ID, a downloaded Forge model, or a local model directory. Forge automatically downloads Hub models that are not cached."
-    :"Uses a completed local MLX training adapter. Switch to Base model to export pretrained weights without training.";
-  $("startExport").textContent=selectedExportFormat==="ternary_mlx"?"Export Ternary + MLX":(baseSource?"Download & convert":"Start export");
+  $("exportSourceNote").textContent=selectedExportSourceTab==="local"
+    ?"Enter a local model directory path or a downloaded Forge model ID. No training run is required."
+    :(selectedExportSourceTab==="huggingface"
+      ?"Enter any Hugging Face model ID (account/model). Forge automatically downloads models that are not cached."
+      :"Uses a completed local MLX training adapter. Switch to Local or Hugging Face to export pretrained weights without training.");
+  $("startExport").textContent=selectedExportFormat==="ternary_mlx"?"Export Ternary + MLX":(baseSource?"Download & Export Model":"Export Model");
   $("startTernaryMlxExport").classList.toggle("hidden",selectedExportFormat==="ternary_mlx");
+  updateExportSummary();
 }
 document.querySelectorAll(".format[data-format]").forEach(button=>{
   button.addEventListener("click",()=>setExportFormat(button.dataset.format));
 });
-$("exportSource").addEventListener("change",()=>setExportFormat(selectedExportFormat));
+document.querySelectorAll("[data-source-tab]").forEach(button=>{
+  button.addEventListener("click",()=>setExportSourceTab(button.dataset.sourceTab));
+});
+document.querySelectorAll("[data-ternary-group]").forEach(button=>{
+  button.addEventListener("click",()=>{
+    const val=button.dataset.ternaryGroup;
+    $("ternaryGroupSize").value=val;
+    document.querySelectorAll("[data-ternary-group]").forEach(b=>b.classList.toggle("active",b.dataset.ternaryGroup===val));
+    updateExportSummary();
+  });
+});
+document.querySelectorAll("[data-ternary-mode]").forEach(button=>{
+  button.addEventListener("click",()=>{
+    const val=button.dataset.ternaryMode;
+    $("ternaryThresholdMode").value=val;
+    document.querySelectorAll("[data-ternary-mode]").forEach(b=>b.classList.toggle("active",b.dataset.ternaryMode===val));
+    syncTernaryThresholdMode();
+    updateExportSummary();
+  });
+});
+document.querySelectorAll("[data-ternary-threshold]").forEach(button=>{
+  button.addEventListener("click",()=>{
+    const val=button.dataset.ternaryThreshold;
+    $("ternaryThreshold").value=val;
+    document.querySelectorAll("[data-ternary-threshold]").forEach(b=>b.classList.toggle("active",b.dataset.ternaryThreshold===val));
+    updateExportSummary();
+  });
+});
+$("exportSource").addEventListener("change",()=>{
+  selectedExportSourceTab=$("exportSource").value==="adapter"?"adapter":"huggingface";
+  document.querySelectorAll("[data-source-tab]").forEach(btn=>{
+    const isActive=btn.dataset.sourceTab===selectedExportSourceTab;
+    btn.classList.toggle("active",isActive);
+    btn.setAttribute("aria-checked",String(isActive));
+  });
+  setExportFormat(selectedExportFormat);
+});
+["exportModel","exportAdapter","exportName","exportDestination","repoId","mlxQuantize"].forEach(id=>{
+  const el=$(id);
+  if(el){
+    el.addEventListener("input",updateExportSummary);
+    el.addEventListener("change",updateExportSummary);
+  }
+});
 async function startForgeExport(formatOverride){
   const exportFormat=formatOverride||selectedExportFormat;
   const buttons=[$("startExport"),$("startTernaryMlxExport")];
@@ -1128,7 +2218,7 @@ async function startForgeExport(formatOverride){
   const adapter=$("exportAdapter").value;
   const model=$("exportModel").value.trim();
   if(!model){error.textContent="Enter a model ID or local model path.";return}
-  if(sourceType==="adapter"&&!adapter){error.textContent="Select a completed local training adapter, or switch the source to Base model.";return}
+  if(sourceType==="adapter"&&!adapter){error.textContent="Select a completed local training adapter, or switch the source to Local or Hugging Face.";return}
   if(exportFormat==="huggingface"&&!/^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/.test($("repoId").value.trim())){
     error.textContent="Enter a Hugging Face repository as account/model.";return;
   }
@@ -1175,15 +2265,229 @@ async function startForgeExport(formatOverride){
     error.textContent=err.message||"Could not start export.";
   }finally{
     buttons.forEach(button=>{button.disabled=false});
+    updateExportSummary();
   }
 }
-function syncTernaryThresholdMode(){ $("ternaryThreshold").disabled=$("ternaryThresholdMode").value==="auto"; }
+function syncTernaryThresholdMode(){
+  const isAuto=$("ternaryThresholdMode").value==="auto";
+  $("ternaryThreshold").disabled=isAuto;
+  const wrap=$("ternaryFixedThresholdWrap");
+  if(wrap) wrap.classList.toggle("hidden",isAuto);
+}
 $("ternaryThresholdMode").addEventListener("change",syncTernaryThresholdMode);
 syncTernaryThresholdMode();
 $("startExport").addEventListener("click",()=>startForgeExport());
 $("startTernaryMlxExport").addEventListener("click",()=>startForgeExport("ternary_mlx"));
 $("openExport").addEventListener("click",()=>go("export"));
 setExportFormat(selectedExportFormat);
+
+/* Train page tabs and live Run preview sync */
+(function(){
+  const tabBtns=document.querySelectorAll("[data-train-tab]");
+  const panels={
+    configure:$("trn-panel-configure"),
+    monitor:$("trn-panel-monitor"),
+    history:$("trn-panel-history")
+  };
+  function setTrainTab(name){
+    const target=panels[name]?name:"configure";
+    tabBtns.forEach(btn=>{
+      const active=btn.dataset.trainTab===target;
+      btn.classList.toggle("active",active);
+      btn.setAttribute("aria-selected",String(active));
+    });
+    Object.entries(panels).forEach(([k,el])=>{if(el)el.classList.toggle("active",k===target)});
+  }
+  tabBtns.forEach(btn=>btn.addEventListener("click",()=>setTrainTab(btn.dataset.trainTab)));
+  window.setForgeTrainTab=setTrainTab;
+
+  const FORGE_METHODS = {
+    lora:  { label: "LoRa", color: "#16a34a", ft: "lora", mode: "sft", fromScratch: false, hint: "Small adapter layers on a base model. Fast, balanced default." },
+    dora:  { label: "DoRa", color: "#7c3aed", ft: "dora", mode: "sft", fromScratch: false, hint: "Weight-decomposed LoRA for higher adaptation quality." },
+    qlora: { label: "QLoRa", color: "#166534", ft: "lora", mode: "sft", fromScratch: false, hint: "LoRA on a 4-bit quantized base model. Lowest memory use." },
+    full:  { label: "Full Fine Tune", color: "#ca8a04", ft: "full", mode: "sft", fromScratch: false, hint: "Updates every weight. Most memory; learning rate capped at 0.00005 for CPT." },
+    fmt:   { label: "FMT (Full Model Training)", color: "#ea580c", ft: "full", mode: "cpt", fromScratch: true, hint: "Builds random weights from the kernel architecture and tokenizer blueprint, then trains all weights from scratch with CPT. Kernel weights are discarded." },
+    cpt:   { label: "CPT (Continued Pretraining)", color: "#dc2626", ft: "lora", mode: "cpt", fromScratch: false, hint: "Raw-text full-sequence training with no chat template masking. Batch size 1 and gradient checkpointing are recommended/enforced for CPT." }
+  };
+  let selectedTrainMethod = "lora";
+  try {
+    const savedMethod = localStorage.getItem("forge.selectedTrainMethod");
+    if (savedMethod && FORGE_METHODS[savedMethod]) selectedTrainMethod = savedMethod;
+  } catch (_) {}
+  window.forgeSelectedTrainMethod = selectedTrainMethod;
+
+  function applyTrainMethod(id, skipFieldSideEffects){
+    const m = FORGE_METHODS[id] || FORGE_METHODS.lora;
+    selectedTrainMethod = FORGE_METHODS[id] ? id : "lora";
+    window.forgeSelectedTrainMethod = selectedTrainMethod;
+    try { localStorage.setItem("forge.selectedTrainMethod", selectedTrainMethod); } catch (_) {}
+
+    const dot = $("trnMethodDot");
+    const txt = $("trnMethodText");
+    if(dot) dot.style.background = m.color;
+    if(txt){ txt.textContent = m.label; txt.style.color = m.color; }
+    document.querySelectorAll(".trn-method-opt").forEach(opt=>{
+      opt.setAttribute("aria-selected", String(opt.dataset.method === selectedTrainMethod));
+    });
+
+    if(!skipFieldSideEffects){
+      const ftEl = $("fineTuneType");
+      if(ftEl && ftEl.value !== m.ft){ ftEl.value = m.ft; ftEl.dispatchEvent(new Event("change")); }
+      const modeEl = $("trainingMode");
+      if(modeEl && modeEl.value !== m.mode){ modeEl.value = m.mode; modeEl.dispatchEvent(new Event("change")); }
+      const lrEl = $("learningRate");
+      if(id === "fmt" && lrEl){
+        lrEl.value = "0.0003";
+        lrEl.dispatchEvent(new Event("input"));
+      } else if(id === "full" && lrEl && Number(lrEl.value) > 0.00005){
+        lrEl.value = "0.00002";
+        lrEl.dispatchEvent(new Event("input"));
+      }
+    }
+
+    const hint = $("trnMethodHint");
+    if(hint){
+      const modelVal = ($("trainModel")?.value || "");
+      let extra = "";
+      if(id === "qlora" && !/4bit/i.test(modelVal)) extra = " Tip: pick a 4-bit model ID for QLoRA memory savings.";
+      if(id === "fmt") extra = " Requires a kernel model ID for its architecture & tokenizer only.";
+      hint.textContent = m.hint + extra;
+    }
+    const modelLabel = $("trainModel")?.closest(".field")?.querySelector("label");
+    if(modelLabel){
+      const nextText = id === "fmt" ? "Kernel blueprint (arch + tokenizer only) " : "Model ";
+      if(modelLabel.firstChild && modelLabel.firstChild.nodeType === 3){
+        modelLabel.firstChild.nodeValue = nextText;
+      } else {
+        modelLabel.prepend(document.createTextNode(nextText));
+      }
+    }
+    updateTrainPreview();
+  }
+
+  const mBtn = $("trnMethodBtn");
+  const mMenu = $("trnMethodMenu");
+  const mWrap = $("trnMethodWrap");
+  function closeMethodMenu(returnFocus){
+    if(!mMenu || !mBtn) return;
+    mMenu.hidden = true;
+    mBtn.setAttribute("aria-expanded", "false");
+    if(returnFocus) mBtn.focus();
+  }
+  function openMethodMenu(){
+    if(!mMenu || !mBtn) return;
+    mMenu.hidden = false;
+    mBtn.setAttribute("aria-expanded", "true");
+    const active = mMenu.querySelector('.trn-method-opt[aria-selected="true"]') || mMenu.querySelector(".trn-method-opt");
+    if(active) active.focus();
+  }
+  if(mBtn && mMenu){
+    mBtn.addEventListener("click", ()=>{ if(mMenu.hidden) openMethodMenu(); else closeMethodMenu(false); });
+    mBtn.addEventListener("keydown", e=>{ if(e.key==="ArrowDown"||e.key==="ArrowUp"){ e.preventDefault(); openMethodMenu(); } });
+    mMenu.addEventListener("click", e=>{
+      const opt = e.target.closest(".trn-method-opt");
+      if(!opt) return;
+      applyTrainMethod(opt.dataset.method);
+      closeMethodMenu(true);
+    });
+    mMenu.addEventListener("keydown", e=>{
+      const opts = [...mMenu.querySelectorAll(".trn-method-opt")];
+      const idx = opts.indexOf(document.activeElement);
+      if(e.key==="ArrowDown"){ e.preventDefault(); opts[(idx+1)%opts.length].focus(); }
+      else if(e.key==="ArrowUp"){ e.preventDefault(); opts[(idx-1+opts.length)%opts.length].focus(); }
+      else if(e.key==="Enter"||e.key===" "){ e.preventDefault(); if(idx>=0){ applyTrainMethod(opts[idx].dataset.method); closeMethodMenu(true); } }
+      else if(e.key==="Escape"){ e.preventDefault(); closeMethodMenu(true); }
+      else if(e.key==="Tab"){ closeMethodMenu(false); }
+    });
+    document.addEventListener("click", e=>{ if(mWrap && !mWrap.contains(e.target)) closeMethodMenu(false); });
+  }
+
+  function updateTrainPreview(){
+    const rawModel=($("trainModel")?.value||"").trim();
+    const parts=rawModel.split("/");
+    const pub=parts.length>1?parts.slice(0,-1).join("/"):"local";
+    const name=parts.length>1?parts[parts.length-1]:(rawModel||"Select a model");
+    if($("trnPrevPub"))$("trnPrevPub").textContent=pub;
+    if($("trnPrevModel"))$("trnPrevModel").textContent=name;
+
+    const dsSelect=$("trainDataset");
+    const selected=dsSelect?[...dsSelect.selectedOptions].map(o=>o.textContent.trim()).filter(Boolean):[];
+    const hasRealDataset=dsSelect?[...dsSelect.selectedOptions].some(o=>o.value):false;
+    const dsSummary=hasRealDataset?(selected.length===1?selected[0]:selected.length+" datasets selected"):"No dataset selected";
+    if($("trnPrevDataset"))$("trnPrevDataset").textContent=dsSummary;
+    if($("trnSelectedDatasetText"))$("trnSelectedDatasetText").textContent=hasRealDataset?dsSummary:"None selected";
+
+    const m = FORGE_METHODS[selectedTrainMethod] || FORGE_METHODS.lora;
+    const mode=$("trainingMode")?.value||"sft";
+    const prevMethod=$("trnPrevMethod");
+    if(prevMethod){
+      const suffix = (selectedTrainMethod === "fmt" || selectedTrainMethod === "cpt") ? "" : (" · " + mode.toUpperCase());
+      prevMethod.textContent = m.label + suffix;
+      prevMethod.style.color = m.color;
+    }
+    const steps=Number($("iterations")?.value||0);
+    if($("trnPrevSteps"))$("trnPrevSteps").textContent=steps?steps.toLocaleString("en-US")+" steps":"—";
+    if($("trnPrevBatch"))$("trnPrevBatch").textContent=$("batchSize")?.value||"—";
+    const ctx=Number($("maxSeqLength")?.value||0);
+    if($("trnPrevCtx"))$("trnPrevCtx").textContent=ctx?ctx.toLocaleString("en-US"):"Auto";
+    if($("trnPrevLr"))$("trnPrevLr").textContent=$("learningRate")?.value||"—";
+
+    const compute=$("computeTarget")?.value||"local";
+    if($("trnPrevHardware"))$("trnPrevHardware").textContent=compute==="ssh_cuda"?"Remote GPU · SSH":"Apple Silicon · MLX";
+    const ramText=$("hostRamStat")?.textContent;
+    if($("trnPrevMemory")&&ramText&&ramText!=="—")$("trnPrevMemory").textContent=ramText.split("·")[0].trim();
+
+    const ready=Boolean(rawModel)&&hasRealDataset;
+    const badge=$("trainReadyBadge");
+    if(badge){
+      badge.textContent=ready?"Ready":"Select dataset";
+      badge.className="trn-status-pill"+(ready?" ready":"");
+    }
+  }
+  ["trainModel","fineTuneType","computeTarget","trainingMode","maxSeqLength","trainDataset","iterations","batchSize","learningRate"].forEach(id=>{
+    const el=$(id);
+    if(el){
+      el.addEventListener("input",updateTrainPreview);
+      el.addEventListener("change",updateTrainPreview);
+    }
+  });
+  const modeSyncEl=$("trainingMode");
+  if(modeSyncEl){
+    modeSyncEl.addEventListener("change",()=>{
+      if(modeSyncEl.value==="sft" && selectedTrainMethod==="fmt") applyTrainMethod("full", true);
+      else if(modeSyncEl.value==="sft" && selectedTrainMethod==="cpt") applyTrainMethod("lora", true);
+    });
+  }
+  const ftSyncEl=$("fineTuneType");
+  if(ftSyncEl){
+    ftSyncEl.addEventListener("change",()=>{
+      const cur=FORGE_METHODS[selectedTrainMethod];
+      if(cur && cur.ft!==ftSyncEl.value){
+        const fallback=ftSyncEl.value==="full"?"full":(ftSyncEl.value==="dora"?"dora":"lora");
+        applyTrainMethod(fallback, true);
+      }
+    });
+  }
+  const tmSyncEl=$("trainModel");
+  if(tmSyncEl){
+    tmSyncEl.addEventListener("input",()=>{
+      if(selectedTrainMethod==="qlora"||selectedTrainMethod==="fmt"){
+        applyTrainMethod(selectedTrainMethod, true);
+      }
+    });
+  }
+  window.updateForgeTrainPreview=updateTrainPreview;
+  window.applyForgeTrainMethod=applyTrainMethod;
+  applyTrainMethod(selectedTrainMethod, true);
+  const dsEl=$("trainDataset");
+  if(dsEl&&window.MutationObserver){
+    new MutationObserver(updateTrainPreview).observe(dsEl,{childList:true,subtree:true});
+  }
+  const ramEl=$("hostRamStat");
+  if(ramEl&&window.MutationObserver){
+    new MutationObserver(updateTrainPreview).observe(ramEl,{characterData:true,childList:true,subtree:true});
+  }
+})();
 
 </script>
 <script src="/workspace_ui.js" defer></script>

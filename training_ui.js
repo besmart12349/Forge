@@ -13,12 +13,13 @@
   var NS = "http://www.w3.org/2000/svg";
   // Training objective (SFT/CPT) is selected independently from the weight-update method.
   var METHODS = [
-    { id: "lora", label: "LoRA", color: "#2f6fdb", ft: "lora", text: "Small adapter layers on a full-precision base. Fast, small files, a good default." },
-    { id: "qlora", label: "QLoRA", color: "#1f9d62", ft: "lora", text: "LoRA on a 4-bit quantized base model. Lowest memory use." },
-    { id: "full", label: "Full fine-tune", color: "#d6a100", ft: "full", text: "Updates every weight. Most memory. Forge caps the learning rate." },
-    { id: "dora", label: "DoRA", color: "#7a4fd1", ft: "dora", text: "Weight-decomposed LoRA. Compare it experimentally against LoRA." },
-    { id: "mic", label: "MIC · from scratch", color: "#236f78", ft: "full", text: "Mass Information Cluster Training. Uses the Zeither Kernel as an architecture/tokenizer blueprint only, randomly initializes every weight, clusters a large uploaded corpus, and trains all weights with CPT." },
-    { id: "fmt", label: "FMT · from scratch", color: "#b5482b", ft: "full", text: "Full Model Training. Builds a literal model from the kernel architecture with random weights, then trains it with CPT on all weights. The kernel weights are discarded." }
+    { id: "lora", label: "LoRa", color: "#16a34a", ft: "lora", text: "Small adapter layers on a base model. Fast, balanced default." },
+    { id: "dora", label: "DoRa", color: "#7c3aed", ft: "dora", text: "Weight-decomposed LoRA for higher adaptation quality." },
+    { id: "qlora", label: "QLoRa", color: "#166534", ft: "lora", text: "LoRA on a 4-bit quantized base model. Lowest memory use." },
+    { id: "full", label: "Full Fine Tune", color: "#ca8a04", ft: "full", text: "Updates every weight. Most memory. Forge caps the learning rate." },
+    { id: "fmt", label: "FMT (Full Model Training)", color: "#ea580c", ft: "full", text: "Full Model Training. Builds a literal model from the kernel architecture with random weights, then trains it with CPT on all weights. The kernel weights are discarded." },
+    { id: "cpt", label: "CPT (Continued Pretraining)", color: "#dc2626", ft: "lora", text: "Raw-text full-sequence training to absorb domain knowledge." },
+    { id: "mic", label: "MIC · from scratch", color: "#236f78", ft: "full", text: "Mass Information Cluster Training. Uses the Zeither Kernel as an architecture/tokenizer blueprint only, randomly initializes every weight, clusters a large uploaded corpus, and trains all weights with CPT." }
   ];
   var METHOD_BY_ID = {};
   METHODS.forEach(function (m) { METHOD_BY_ID[m.id] = m; });
@@ -99,6 +100,9 @@
   var chosen = null;
 
   function currentMethodId() {
+    if (window.forgeSelectedTrainMethod && METHOD_BY_ID[window.forgeSelectedTrainMethod]) {
+      return window.forgeSelectedTrainMethod;
+    }
     var ft = $("fineTuneType").value;
     if (chosen) {
       var pick = METHOD_BY_ID[chosen];
@@ -698,6 +702,7 @@
       reasoning_emphasis: $("reasoningEmphasis").value || "preserve",
       validation_fraction: Number($("validationFraction").value) || 0,
       steps_per_eval: $("stepsPerEval").value ? Number($("stepsPerEval").value) : null,
+      resume_run_id: window.resumeRunId || null,
       compute_target: $("computeTarget").value,
       ssh_host: $("sshHost") && $("sshHost").value ? $("sshHost").value.trim() : null,
       remote_directory: $("remoteDirectory") && $("remoteDirectory").value ? $("remoteDirectory").value.trim() : "/workspace/forge"
@@ -719,7 +724,9 @@
     api(url, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(payload) })
       .then(function (result) {
         store("forge.activeJob", result.id);
+        window.resumeRunId = null;
         error.textContent = auto ? "AutoTrain started. Training runs first, then each benchmark." : "Training started.";
+        if (typeof window.setForgeTrainTab === "function") window.setForgeTrainTab("monitor");
         tick();
       })
       .catch(function (err) {

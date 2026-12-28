@@ -428,29 +428,8 @@
   }
 
   function addTrainingUtilities() {
-    var page = $("#page-train"); if (!page || $("#flTrainingTools")) return;
-    var tools = el("div", "fl-card"); tools.id = "flTrainingTools";
-    var head = el("div", "fl-card-head");
-    head.append(el("div", "", "Training templates & autosave"), el("span", "fl-chip", "Local settings"));
-    var body = el("div", "fl-card-body");
-    var bar = el("div", "fl-template-bar");
-    var select = el("select", "fl-select"); select.style.width = "230px";
-    [
-      ["balanced","Balanced LoRA · SFT"],
-      ["coding","Coding SFT"],
-      ["low_memory","Low-memory CPT"],
-      ["full","Full fine-tuning · cautious"]
-    ].forEach(function (item) {
-      var option = document.createElement("option"); option.value = item[0]; option.textContent = item[1]; select.appendChild(option);
-    });
-    var apply = button("Apply template", function () { applyTemplate(select.value); }, "primary");
-    var undo = button("Undo", function () { restoreSnapshot(undoStack, redoStack); });
-    var redo = button("Redo", function () { restoreSnapshot(redoStack, undoStack); });
-    bar.append(select, apply, undo, redo);
-    body.append(bar, el("div", "fl-muted", "Training settings are autosaved in this browser. Templates are starting points; review memory and model compatibility before training."));
-    tools.append(head, body);
-    var grid = $(".grid", page);
-    if (grid) page.insertBefore(tools, grid); else page.insertBefore(tools, page.children[1] || null);
+    var page = $("#page-train"); if (!page) return;
+    // Keep browser autosave active without injecting the legacy templates toolbar card.
     setupPreferences();
   }
   function applyTemplate(name) {
