@@ -39,6 +39,7 @@ SERVER_INSTANCE_ID = uuid.uuid4().hex
 LOCK = threading.RLock()
 JOBS: dict[str, dict[str, Any]] = {}
 PROCESSES: dict[str, subprocess.Popen[str]] = {}
+JOB_THREADS: dict[str, set[threading.Thread]] = {}
 PROCESS_SAMPLERS: dict[int, psutil.Process] = {}
 METRIC_HISTORY: deque[dict[str, Any]] = deque(maxlen=90)
 DEFAULT_MODEL = "mlx-community/Qwen2.5-1.5B-Instruct-4bit"
@@ -48,6 +49,29 @@ _STATUS = {"time": 0.0, "value": None}
 
 def now() -> str:
     return time.strftime("%Y-%m-%d %H:%M:%S")
+
+
+def _start_job_thread(job_id: str, target: Any, name: str, args: tuple[Any, ...] = ()) -> None:
+    """Track job workers so a fresh Forge page reload can stop and join them."""
+    holder: dict[str, threading.Thread] = {}
+
+    def run() -> None:
+        try:
+            target(*args)
+        finally:
+            thread = holder.get("thread")
+            with LOCK:
+                threads = JOB_THREADS.get(job_id)
+                if threads and thread in threads:
+                    threads.discard(thread)
+                    if not threads:
+                        JOB_THREADS.pop(job_id, None)
+
+    thread = threading.Thread(target=run, name=name, daemon=True)
+    holder["thread"] = thread
+    with LOCK:
+        JOB_THREADS.setdefault(job_id, set()).add(thread)
+    thread.start()
 
 SSH_HOST_RE = r"[A-Za-z0-9_.@][A-Za-z0-9_.@-]{0,254}"
 
@@ -1479,7 +1503,7 @@ def start_job(job_id: str, command: list[str], env: dict[str, str] | None = None
                     record.update(status="failed", error=str(exc), ended_at=JOBS[job_id]["ended_at"])
                     record.update({key: JOBS[job_id][key] for key in ("progress", "current_stage", "continuum_verification", "metadata_result", "published_url", *_TRAINED_TOKEN_KEYS, "memory_guard", "memory_profile", "memory_reserve_gb", "memory_limit_gb", "memory_pressure", "memory_guard_enabled", "memory_cap_strategy") if key in JOBS[job_id]})
                     record_path.write_text(json.dumps(record, indent=2), encoding="utf-8")
-    threading.Thread(target=work, name="forge-" + job_id, daemon=True).start()
+    _start_job_thread(job_id, work, "forge-" + job_id)
 
 def start_remote_job(job_id: str, body: Any, data_dir: Path, run_dir: Path, adapter_dir: Path) -> None:
     def add_log(text: str) -> None:
@@ -1586,7 +1610,7 @@ def start_remote_job(job_id: str, body: Any, data_dir: Path, run_dir: Path, adap
                     if key in job:
                         record[key] = job[key]
                 record_path.write_text(json.dumps(record, indent=2), encoding="utf-8")
-    threading.Thread(target=work, name="forge-ssh-" + job_id, daemon=True).start()
+    _start_job_thread(job_id, work, "forge-ssh-" + job_id)
 
 def read_dataset_rows(folder: Path) -> list[dict[str, Any]]:
     """All rows of a stored dataset's train.jsonl, in order."""
@@ -2331,7 +2355,7 @@ def _run_model_download(model_id: str) -> None:
         with LOCK:
             state = DOWNLOADS.get(model_id)
             if state is None or state["status"] != "downloading":
-                return
+                raise RuntimeError("Model download canceled during fresh Forge reload.")
             state["downloaded_bytes"] = downloaded
             if total:
                 state["total_bytes"] = total
@@ -2344,7 +2368,7 @@ def _run_model_download(model_id: str) -> None:
     except Exception as exc:
         with LOCK:
             state = DOWNLOADS.get(model_id)
-            if state is not None:
+            if state is not None and state.get("status") != "canceled":
                 state["status"] = "failed"
                 state["error"] = str(exc) or exc.__class__.__name__
                 state["updated_at"] = now()
@@ -2352,6 +2376,8 @@ def _run_model_download(model_id: str) -> None:
     with LOCK:
         state = DOWNLOADS.get(model_id)
         if state is not None:
+            if state.get("status") == "canceled":
+                return
             state["status"] = "complete"
             state["percent"] = 100
             if state["total_bytes"]:
@@ -2381,9 +2407,8 @@ def start_model_download(model_id: str) -> dict[str, Any]:
             "error": "", "started_at": now(), "updated_at": now(),
         }
         DOWNLOADS[model_id] = state
-    threading.Thread(target=_run_model_download, args=(model_id,),
-                     name="forge-download-" + model_id.replace("/", "-"),
-                     daemon=True).start()
+    _start_job_thread("download:" + model_id, _run_model_download,
+                      "forge-download-" + model_id.replace("/", "-"), (model_id,))
     return dict(state)
 
 
@@ -3129,7 +3154,7 @@ def autotrain(body: AutoTrainRequest) -> Any:
     with LOCK:
         JOBS[run_id]["autotrain"] = pipeline
     _save_autotrain(run_id)
-    threading.Thread(target=_autotrain_watch, args=(run_id,), name="forge-autotrain-" + run_id, daemon=True).start()
+    _start_job_thread(run_id, _autotrain_watch, "forge-autotrain-" + run_id, (run_id,))
     return {"id": run_id, "status": started.get("status", "queued"), "autotrain": pipeline}
 
 
@@ -3565,6 +3590,92 @@ def control_job(job_id: str, body: JobControlRequest) -> dict[str, str]:
                     record.update(status="canceled", ended_at=job["ended_at"])
                     record_path.write_text(json.dumps(record, indent=2), encoding="utf-8")
     return {"id": job_id, "status": next_status}
+
+
+@app.post("/api/reload-reset")
+def reload_reset() -> dict[str, Any]:
+    """Clear uploaded datasets and stop/remove active work for a fresh page session."""
+    with LOCK:
+        active_ids = [
+            job_id for job_id, job in JOBS.items()
+            if job.get("status") in {"queued", "running", "paused", "canceling"}
+            or (job.get("status") == "canceled" and job.get("cancel_requested"))
+        ]
+        active_downloads = [
+            model_id for model_id, download in DOWNLOADS.items()
+            if download.get("status") == "downloading"
+        ]
+        for model_id in active_downloads:
+            DOWNLOADS[model_id]["status"] = "canceled"
+            DOWNLOADS[model_id]["updated_at"] = now()
+
+    failures: list[str] = []
+    for job_id in active_ids:
+        with LOCK:
+            status = JOBS.get(job_id, {}).get("status")
+        if status == "canceled":
+            continue
+        try:
+            control_job(job_id, JobControlRequest(action="cancel"))
+        except HTTPException as exc:
+            with LOCK:
+                status = JOBS.get(job_id, {}).get("status")
+            if exc.status_code == 409 and status in {"completed", "failed"}:
+                active_ids.remove(job_id)
+            else:
+                failures.append(job_id + ": " + str(exc.detail))
+
+    deadline = time.monotonic() + 20
+    while time.monotonic() < deadline:
+        with LOCK:
+            keys = active_ids + ["download:" + model_id for model_id in active_downloads]
+            threads = [thread for job_id in keys for thread in JOB_THREADS.get(job_id, set())]
+        if not any(thread.is_alive() for thread in threads):
+            break
+        for thread in threads:
+            if thread.is_alive():
+                thread.join(timeout=min(0.2, max(0, deadline - time.monotonic())))
+
+    with LOCK:
+        still_running = [
+            job_id for job_id in active_ids
+            if any(thread.is_alive() for thread in JOB_THREADS.get(job_id, set()))
+        ]
+        still_running += [
+            "download:" + model_id for model_id in active_downloads
+            if any(thread.is_alive() for thread in JOB_THREADS.get("download:" + model_id, set()))
+        ]
+    if failures or still_running:
+        details = failures + (["Workers did not stop in time: " + ", ".join(still_running)] if still_running else [])
+        raise HTTPException(503, "Forge could not finish the fresh reload reset. " + " ".join(details))
+
+    removed: list[str] = []
+    with LOCK:
+        for job_id in active_ids:
+            job = JOBS.pop(job_id, {})
+            PROCESSES.pop(job_id, None)
+            JOB_THREADS.pop(job_id, None)
+            pid = job.get("pid")
+            if isinstance(pid, int):
+                PROCESS_SAMPLERS.pop(pid, None)
+            kind = job.get("kind")
+            folder = RUNS if kind == "training" else EVALUATIONS if kind == "evaluation" else EXPORTS if kind == "export" else None
+            if folder is not None:
+                shutil.rmtree(folder / job_id, ignore_errors=True)
+            removed.append(job_id)
+        for model_id in active_downloads:
+            DOWNLOADS.pop(model_id, None)
+            JOB_THREADS.pop("download:" + model_id, None)
+
+    for item in DATASETS.iterdir():
+        try:
+            if item.is_dir() and not item.is_symlink():
+                shutil.rmtree(item)
+            else:
+                item.unlink(missing_ok=True)
+        except OSError as exc:
+            raise HTTPException(500, "Could not clear uploaded datasets: " + str(exc)) from exc
+    return {"reset": True, "removed_jobs": removed, "datasets_removed": True}
 
 @app.post("/api/compute/ssh-test")
 def ssh_test(body: SSHTestRequest) -> dict[str, str]:
@@ -4111,12 +4222,12 @@ def export_model(body: ExportRequest) -> dict[str, Any]:
                 JOBS[export_id]["model_path"] = str(cached_path)
                 JOBS[export_id]["current_stage"] = "Starting conversion"
         else:
-            threading.Thread(
-                target=_watch_export_download,
-                args=(export_id, download_model_id, command, env),
-                name="forge-export-after-download-" + export_id,
-                daemon=True,
-            ).start()
+            _start_job_thread(
+                export_id,
+                _watch_export_download,
+                "forge-export-after-download-" + export_id,
+                (export_id, download_model_id, command, env),
+            )
             return {"id": export_id, "status": "queued", "output": export_output, "format": body.format,
                     "source_type": body.source_type, "download_started": True}
 

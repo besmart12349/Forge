@@ -624,10 +624,11 @@
 
   var timer = null;
   var busy = false;
+  var resetReady = true;
   var observedActiveRuns = {};
 
   async function tick() {
-    if (busy || document.hidden) return;
+    if (!resetReady || busy || document.hidden) return;
     busy = true;
     try {
       var list = await api("/api/jobs").catch(function () { return { jobs: [] }; });
@@ -939,13 +940,30 @@
         if (hero) hero.after(monitors);
         else monitorPanel.prepend(monitors);
       }
+      var ready = window.forgeReloadResetPromise;
+      if (ready) {
+        resetReady = false;
+        $("startTrain").disabled = true;
+        ready.then(function (ok) {
+          resetReady = ok !== false;
+          $("startTrain").disabled = !resetReady;
+          if (resetReady) {
+            tick();
+            timer = window.setInterval(tick, POLL_MS);
+          }
+        }, function () {
+          resetReady = false;
+          $("startTrain").disabled = true;
+        });
+      } else {
+        tick();
+        timer = window.setInterval(tick, POLL_MS);
+      }
     } catch (err) {
       console.error("Training workspace could not be arranged:", err);
       return;
     }
 
-    tick();
-    timer = window.setInterval(tick, POLL_MS);
     document.addEventListener("visibilitychange", function () { if (!document.hidden) tick(); });
   }
 

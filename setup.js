@@ -438,7 +438,7 @@
       window.forgeProfile = s.profile;
       if (s.profile) localStorage.setItem('forge.setup', JSON.stringify(s.profile)); else localStorage.removeItem('forge.setup');
       applySidebar(s.profile);
-      if (s.profile) window.dispatchEvent(new CustomEvent('forge:setup', { detail: s.profile }));
+      if (s.profile) window.dispatchEvent(new CustomEvent('forge:setup', { detail: Object.assign({}, s.profile, { _forgeStartup: true }) }));
       // Startup does not open this menu. It opens from the sidebar profile footer.
     } catch (_) { /* server unreachable; leave the UI alone */ }
   }
