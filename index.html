@@ -2510,7 +2510,8 @@ setExportFormat(selectedExportFormat);
   }
   window.updateForgeTrainPreview=updateTrainPreview;
   window.applyForgeTrainMethod=applyTrainMethod;
-  applyTrainMethod(selectedTrainMethod, true);
+  // Restore the persisted selector and its actual request fields together.
+  applyTrainMethod(selectedTrainMethod, false);
   const dsEl=$("trainDataset");
   if(dsEl&&window.MutationObserver){
     new MutationObserver(updateTrainPreview).observe(dsEl,{childList:true,subtree:true});

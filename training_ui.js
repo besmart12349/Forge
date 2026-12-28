@@ -665,16 +665,17 @@
 
   function updateAutoChip() {
     var chip = $("autoChip");
-    if (!chip) return;
     var settings = autoSettings();
     var button = $("startTrain");
-    if (settings.on) {
-      var count = (settings.benchmarks || []).length;
-      chip.textContent = "AutoTrain on · " + count + " benchmark" + (count === 1 ? "" : "s");
-      chip.classList.add("on");
-    } else {
-      chip.textContent = "AutoTrain off";
-      chip.classList.remove("on");
+    if (chip) {
+      if (settings.on) {
+        var count = (settings.benchmarks || []).length;
+        chip.textContent = "AutoTrain on · " + count + " benchmark" + (count === 1 ? "" : "s");
+        chip.classList.add("on");
+      } else {
+        chip.textContent = "AutoTrain off";
+        chip.classList.remove("on");
+      }
     }
     if (button) {
       var label = settings.on ? "Start AutoTrain " : "Start training run ";
@@ -722,6 +723,10 @@
     if (window.forgeIsMlxVlmSelection && window.forgeIsMlxVlmSelection() && !train.vision_training_enabled) { error.textContent = "Vision training is disabled. Enable Vision training (MLX-VLM) to train on image datasets or vision models."; return; }
     var settings = autoSettings();
     var auto = !!settings.on;
+    if (auto && !(settings.benchmarks || []).length) {
+      error.textContent = "Choose at least one supported benchmark for AutoTrain.";
+      return;
+    }
     var url = auto ? "/api/autotrain" : "/api/train";
     var payload = auto ? { train: train, benchmarks: settings.benchmarks || BENCH_DEFAULT, max_samples: settings.samples || 200 } : train;
     error.textContent = "";
@@ -752,10 +757,11 @@
   // ---- AutoTrain card on the Prepare page -------------------------------------
 
   function buildAutoTrainCard() {
-    var stack = document.querySelector("#page-prepare .stack");
+    var stack = document.querySelector("#page-prepare .stack") || document.querySelector("#page-prepare .prepare-grid");
     if (!stack || $("autoTrainCard")) return;
     var card = el("div", "card form-card");
     card.id = "autoTrainCard";
+    card.style.gridColumn = "1 / -1";
     card.append(el("div", "form-title", "AutoTrain"));
     card.append(el("div", "form-copy", "Train, watch the run, then score the new adapter on the benchmarks you pick. Forge runs the steps in order and keeps every score."));
     var toggleLabel = el("label", "switch");
@@ -782,7 +788,7 @@
     card.append(sampleField);
     var note = el("div", "note");
     note.id = "autoNote";
-    note.textContent = "Benchmarks that need Docker (SWE-bench) ask for approval before training starts.";
+    note.textContent = "AutoTrain runs supported native benchmarks after local MLX training. SWE-bench is not available in AutoTrain.";
     card.append(note);
     stack.append(card);
 
@@ -802,8 +808,13 @@
     api("/api/benchmarks").then(function (data) {
       benchNames = {};
       list.replaceChildren();
-      var picked = saved.benchmarks && saved.benchmarks.length ? saved.benchmarks : BENCH_DEFAULT;
-      (data.benchmarks || []).forEach(function (bench) {
+      var available = (data.benchmarks || []).filter(function (bench) { return !String(bench.id || "").startsWith("swebench_"); });
+      var availableIds = available.map(function (bench) { return bench.id; });
+      var picked = saved.benchmarks && saved.benchmarks.length
+        ? saved.benchmarks.filter(function (id) { return availableIds.indexOf(id) !== -1; })
+        : BENCH_DEFAULT.filter(function (id) { return availableIds.indexOf(id) !== -1; });
+      if (!picked.length) picked = BENCH_DEFAULT.filter(function (id) { return availableIds.indexOf(id) !== -1; });
+      available.forEach(function (bench) {
         benchNames[bench.id] = bench.name;
         var label = el("label");
         var box = el("input");
@@ -909,6 +920,12 @@
     if (!page || !monitorPanel || !$("startTrain")) return;
     try {
       injectStyles();
+      buildAutoTrainCard();
+      updateAutoChip();
+      $("startTrain").onclick = function (event) {
+        if (event) event.preventDefault();
+        startRun($("startTrain"));
+      };
       if (!$("trainMonitors")) {
         var monitors = buildMonitors();
         var hero = monitorPanel.querySelector(".mon-hero");
