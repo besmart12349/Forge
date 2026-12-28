@@ -7,6 +7,9 @@
 - Official benchmark reports.
 - Bug fixes and minor improvements.
 - macOS signing fix.
+- Redesigned Train page
+- New system monitor in train
+- Redesigned export page 
 
 ## Last major update · v0.8.1
 
