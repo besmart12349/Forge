@@ -1,53 +1,40 @@
+<p align="center">
+  <img src="assets/3289942A-0FDE-4096-8C31-427DA6838DED.JPEG" alt="Forge — model development and training" width="100%" />
+</p>
+
 # Forge
+
+**Current version: v0.8.5**
+
+## What's new in v0.8.5
+
+- Official benchmark reports.
+- Bug fixes and minor improvements.
+- macOS signing fix.
+- Redesigned Train page and system monitor.
+- Redesigned Export page.
+
+## Forge
+
+Forge is a local-first workspace for building, training, running, evaluating, and exporting machine-learning models. It brings model development workflows into one desktop application, with Apple silicon and MLX support at its core.
+
+## Download the official macOS app
 
 <p align="center">
   <a href="https://github.com/besmart12349/Forge/raw/refs/heads/main/Forge-0.8.5.dmg">
     <img src="https://img.shields.io/badge/Download-Forge%20for%20macOS-111111?style=for-the-badge&logo=apple&logoColor=white" alt="Download Forge for macOS" />
   </a><br />
-  <sub>macOS 13+ · Apple silicon and Intel · Python 3.11+ and internet required on first launch. This build is not signed or notarized, so macOS may warn before opening.</sub>
+  <sub>macOS 13+ · Apple silicon and Intel · Python 3.11+ and internet required on first launch.</sub>
 </p>
 
-**Current version: v0.8.5**
-
-## Current version update
-
-- Official benchmark reports.
-- Bug fixes and minor improvements.
-- macOS signing fix.
-- Redesigned Train page
-- New system monitor in train
-- Redesigned export page 
-
-## Last major update · v0.8.1
-
-- Claude desktop MCP server: Claude can drive the local Forge app.
-- FMT (Full Model Training): build a literal model from a kernel and train it from scratch.
-- Ternary 2.0: ternary model exports.
-- Bug fixes and stability improvements.
-
-<p align="center">
-  <img src="assets/Gemini_Generated_Image.jpeg" alt="Forge — model development and training" width="100%" />
-</p>
-
-<p align="center">
-  <strong>Persistent's model-training and development engine.</strong><br />
-  Prepare data. Train models. Evaluate results. Export checkpoints.
-</p>
-
-## Description
-
-Forge is a local-first workspace for developing and evaluating machine-learning models. It brings dataset preparation, training, inference, benchmarking, experiment tracking, and model export into one application.
-
-Built with Apple silicon and MLX workflows in mind, Forge also supports compatible Transformers, Ollama, OpenAI-style API, and remote NVIDIA CUDA workflows.
-
-## Start
+## Install and run from source
 
 **Requirements**
-- macOS on Apple silicon for local MLX workflows.
+- macOS; Apple silicon recommended for local MLX workflows.
 - Node.js 18+
 - Python 3.11+ with `lzma` support.
 
-**Install and launch**
+Clone the repository and launch Forge:
 
 ```bash
 git clone https://github.com/besmart12349/Forge.git
@@ -59,16 +46,49 @@ npm run forge
 
 Open **http://127.0.0.1:8765**.
 
-On macOS, you can alternatively run `./run_forge.command` after making it executable:
+Alternatively, on macOS:
 
 ```bash
 chmod +x run_forge.command
 ./run_forge.command
 ```
 
+## Forge
+
+<p align="center">
+  <img src="assets/forge-logo.png" alt="Forge logo" width="180" />
+</p>
+
+## Made by Persistent
+
+Forge is designed and developed by **Persistent**, an independent AI research and development company.
+
+<p align="center">
+  <img src="assets/IMG_2806.JPG" alt="Forge × Persistent" width="360" />
+</p>
+
+## Information
+
+| Area | Capabilities |
+| --- | --- |
+| **Training** | MLX-LM LoRA, DoRA, full fine-tuning, and remote CUDA LoRA |
+| **Vision** | Vision model workflows and Vision Builder |
+| **MoE** | Mixture-of-Experts model construction with MoE Builder |
+| **MIC** | Mass Information Cluster Training for training models from randomly initialized weights using clustered corpus data |
+| **Data** | JSONL, JSON, CSV, TSV, Parquet, Arrow IPC, and Feather |
+| **Inference** | MLX, Transformers, Ollama, and OpenAI-compatible endpoints |
+| **Evaluation** | Knowledge, reasoning, math, vision, and code benchmarks; PDF reports with SHA-256 integrity stamps |
+| **Export** | MLX, GGUF, Hugging Face, and experimental Forge Ternary |
+
+## Feature comparison
+
+<p align="center">
+  <img src="assets/ftcomp.jpeg" alt="Forge feature comparison" width="100%" />
+</p>
+
 ## Updating
 
-Pull the latest changes from the main branch, then refresh dependencies and restart Forge:
+To update a source installation, pull the latest changes from `main`, refresh dependencies, and restart Forge:
 
 ```bash
 git pull origin main
@@ -77,31 +97,21 @@ npm run setup:python
 npm run forge
 ```
 
-If Forge is already running, stop it before restarting.
-
-## Specs and info
-
-| Area | Capabilities |
-| --- | --- |
-| **Data** | JSONL, JSON, CSV, TSV, Parquet, Arrow IPC, and Feather |
-| **Training** | MLX-LM LoRA, DoRA, full fine-tuning, supported vision workflows, and remote CUDA LoRA |
-| **MIC** | Mass Information Cluster Training for training a model from randomly initialized weights using clustered corpus data |
-| **Inference** | MLX, Transformers, Ollama, and OpenAI-compatible endpoints |
-| **Evaluation** | Knowledge, reasoning, math, vision, and code benchmarks; Forge-issued PDF score reports with SHA-256 integrity stamps |
-| **Export** | MLX, GGUF, Hugging Face, and experimental Forge Ternary |
-| **Continuum** | Optional Continuum-compatible sidecar packaging for supported standard model exports |
-
-**Runtime details**
-- Local application server: `127.0.0.1:8765`
-- Frontend-only preview: `npm start` at `127.0.0.1:4173` (UI preview only; backend features are unavailable).
-- Local workspace data is stored in `forge-data/`.
-- Training and export support varies by model architecture and runtime. Experimental Forge Ternary files are not standard MLX-LM or Transformers checkpoints.
-
-**Useful commands**
+Useful checks:
 
 ```bash
 python3 -m unittest discover -s tests -v
 npm run check
 ```
 
-Forge is under active development. Report bugs and feature requests through [GitHub Issues](https://github.com/besmart12349/Forge/issues).
+Forge's local workspace data is stored in `forge-data/`. Training and export support varies by model architecture and runtime. Experimental Forge Ternary files are not standard MLX-LM or Transformers checkpoints.
+
+Report bugs and feature requests through [GitHub Issues](https://github.com/besmart12349/Forge/issues).
+
+---
+
+<p align="center">
+  <img src="assets/IMG_2853.PNG" alt="Forge" width="100%" />
+  <br /><br />
+  **Contact:** [persistent_ai@icloud.com](mailto:persistent_ai@icloud.com)
+</p>
