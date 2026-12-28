@@ -525,8 +525,14 @@
       floorZero: true,
       empty: "Collecting memory samples…"
     });
-    var lastProc = samples.length ? samples[samples.length - 1].proc : null;
-    $("valMem").textContent = lastProc === null ? "—" : lastProc.toFixed(2) + " GB";
+    var lastSample = samples.length ? samples[samples.length - 1] : null;
+    var memorySummary = [];
+    if (lastSample && lastSample.proc !== null) memorySummary.push("Process " + lastSample.proc.toFixed(2) + " GB");
+    if (lastSample && lastSample.host !== null) {
+      memorySummary.push("Host " + lastSample.host.toFixed(1) + (lastSample.total !== null ? " / " + lastSample.total.toFixed(1) : "") + " GB");
+    }
+    $("valMem").textContent = memorySummary.length ? memorySummary.join(" · ") : "—";
+    $("valMem").title = "Forge process memory and host memory used / total";
 
     var tps = points.filter(function (p) { return p.tps !== null; }).map(function (p) { return [p.step, p.tps]; });
     drawChart($("chartTps"), {
