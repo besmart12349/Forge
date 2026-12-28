@@ -58,12 +58,12 @@ class SplitToBudgetTests(unittest.TestCase):
         self.assertEqual(" ".join(pieces).split(), text.split())
 
     def test_splitter_preserves_exact_internal_whitespace(self):
-        text = "alpha  beta\\ngamma\\tdelta " * 70
+        text = "alpha  beta\ngamma\\tdelta " * 70
         pieces = list(iter_split_to_budget(text, lambda value: len(value), 73))
         self.assertEqual("".join(pieces), text.strip())
 
     def test_character_chunker_preserves_all_interior_separators(self):
-        text = ("alpha beta\\ngamma\\tdelta " * 100).strip()
+        text = ("alpha beta\ngamma\\tdelta " * 100).strip()
         self.assertEqual("".join(iter_character_chunks(text, 256)), text)
 
     def test_split_point_prefers_a_nearby_space(self):
@@ -115,13 +115,13 @@ class StreamingPreparationTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             source, target = root / "source.jsonl", root / "train.jsonl"
-            source.write_text('{"text":"valid"}\\n', encoding="utf-8")
-            target.write_text('{"text":"previous"}\\n', encoding="utf-8")
+            source.write_text('{"text":"valid"}\n', encoding="utf-8")
+            target.write_text('{"text":"previous"}\n', encoding="utf-8")
             for invalid in (0, -1, "not-a-number", None, True):
                 with self.subTest(max_seq_length=invalid):
                     with self.assertRaisesRegex(ValueError, "positive integer"):
                         write_cpt_jsonl_stream([source], target, lambda row, _: row["text"], invalid)
-                    self.assertEqual(target.read_text(encoding="utf-8"), '{"text":"previous"}\\n')
+                    self.assertEqual(target.read_text(encoding="utf-8"), '{"text":"previous"}\n')
                     self.assertEqual(list(root.glob("train.jsonl.*.tmp")), [])
 
     def test_streams_multiple_sources_to_valid_run_local_jsonl(self):
