@@ -1804,8 +1804,40 @@ async function saveExportMetadata(){if(!activeJob)return;const button=$("saveExp
 $("saveExportMetadata").onclick=saveExportMetadata;
 function renderJob(j){$("jobStatus").textContent=j.status;$("jobStatus").className="tag "+(j.status==="completed"?"green":j.status==="failed"||j.status==="canceled"?"red":"");$("jobLed").className="led "+(j.status==="running"?"good":j.status==="failed"||j.status==="canceled"?"bad":"");const reasoningSummary=j.kind==="training"&&j.training_mode!=="cpt"&&j.reasoning_emphasis?" · reasoning "+j.reasoning_emphasis+(j.reasoning_train_percent!=null?" · "+Number(j.reasoning_train_percent).toFixed(1)+"% examples":"")+(j.reasoning_added_rows?" · +"+j.reasoning_added_rows+" rows":""):"";$("activeRunMeta").textContent=(j.model||j.format||j.kind)+" · "+j.id+reasoningSummary;$("progressFill").style.width=(j.progress||0)+"%";$("progressLabel").textContent=(j.progress||0)+"%"+(j.kind==="export"&&j.current_stage?" · "+j.current_stage:"");$("stepLabel").textContent=(j.step||0)+" / "+(j.iterations||"—")+" steps"+(j.loss?" · loss "+j.loss:"")+(j.tokens_per_second?" · "+j.tokens_per_second+" tok/s":"");const pcText=paramCountText(j);const pcEl=$("paramCountLine");if(pcEl){pcEl.textContent=pcText;pcEl.classList.toggle("hidden",!pcText)}$("trainLogs").innerHTML=j.logs?.length?j.logs.map(l=>'<div class="log-row"><time>'+esc(l.time)+'</time><span>'+esc(l.text)+'</span></div>').join(""):'<div class="log-empty">Waiting for process output…</div>';$("trainLogs").scrollTop=$("trainLogs").scrollHeight;const active=["queued","running","paused","canceling"].includes(j.status);$("jobControls").classList.toggle("hidden",!active);$("pauseJob").classList.toggle("hidden",j.status!=="running");$("resumeJob").classList.toggle("hidden",j.status!=="paused");$("cancelJob").disabled=j.status==="canceling";if(j.kind==="export"){fillExportMetadataEditor(j);$("exportStatus").textContent=j.status;$("exportStatus").className="tag "+(j.status==="completed"?"green":j.status==="failed"?"red":"");$("exportStage").textContent=j.current_stage||((j.status==="completed")?"Export complete":(j.status==="failed")?(j.error||"Export failed"):"Preparing export…");$("exportLogs").innerHTML=j.logs?.length?j.logs.map(l=>'<div class="log-row"><time>'+esc(l.time)+'</time><span>'+esc(l.text)+'</span></div>').join(""):'<div class="log-empty">Waiting for export output…</div>'}if(j.status==="failed")$("trainError").textContent=j.error||"Training failed.";updateWorkflowSteps()}
 let metricsBusy=false;
-function drawMetricChart(history){const points=(history||[]).slice(-45);const pathFor=key=>points.map((p,i)=>{if(p[key]==null)return null;const x=38+(i/Math.max(1,points.length-1))*377,y=15+(100-Math.max(0,Math.min(100,p[key])))*1.2;return (i?"L":"M")+x.toFixed(1)+" "+y.toFixed(1)}).filter(Boolean).join(" ");$("hostCpuPath").setAttribute("d",pathFor("host_cpu_percent"));$("processCpuPath").setAttribute("d",pathFor("process_cpu_percent"))}
-async function loadMetrics(){if(metricsBusy)return;metricsBusy=true;try{const m=await api("/api/metrics"+(activeJob?"?job_id="+encodeURIComponent(activeJob):""));const mb=n=>n==null?"—":(n/1024/1024).toFixed(0)+" MB";$("hostCpuStat").textContent=m.host_cpu_percent.toFixed(0)+"%";$("hostRamStat").textContent=mb(m.host_memory_used)+" / "+(m.host_memory_total/1024/1024/1024).toFixed(1)+" GB · "+m.host_memory_percent.toFixed(0)+"%";$("hostRamGauge").style.width=m.host_memory_percent+"%";$("cpuStat").textContent=m.process_cpu_percent==null?"—":m.process_cpu_percent.toFixed(0)+"%";$("ramStat").textContent=mb(m.process_memory);$("gpuStat").textContent=m.accelerator+(m.gpu&&m.gpu.includes("utilization")?" · "+m.gpu:"");$("gpuMemoryStat").textContent=m.gpu_memory||"—";drawMetricChart(m.history);$("metricUpdated").textContent="Updated "+new Date().toLocaleTimeString([], {hour:"2-digit",minute:"2-digit",second:"2-digit"})}catch(e){$("metricUpdated").textContent="Metrics unavailable · "+e.message}finally{metricsBusy=false}}
+function drawMetricChart(history){
+ const points=(history||[]).slice(-45);
+ const pathFor=key=>{
+  let started=false;
+  return points.map((p,i)=>{
+   const raw=p[key];
+   if(raw===null||raw===undefined||!Number.isFinite(Number(raw))){started=false;return null}
+   const x=38+(i/Math.max(1,points.length-1))*377;
+   const y=15+(100-Math.max(0,Math.min(100,Number(raw))))*1.2;
+   const command=started?"L":"M";started=true;
+   return command+x.toFixed(1)+" "+y.toFixed(1);
+  }).filter(Boolean).join(" ");
+ };
+ $("hostCpuPath").setAttribute("d",pathFor("host_cpu_percent"));
+ $("processCpuPath").setAttribute("d",pathFor("process_cpu_percent"));
+}
+async function loadMetrics(){
+ if(metricsBusy)return;
+ metricsBusy=true;
+ try{
+  const m=await api("/api/metrics"+(activeJob?"?job_id="+encodeURIComponent(activeJob):""));
+  const gb=n=>n==null?"—":(n/1024/1024/1024).toFixed(1)+" GB";
+  $("hostCpuStat").textContent=m.host_cpu_percent.toFixed(0)+"%";
+  $("hostRamStat").textContent=gb(m.host_memory_used)+" / "+gb(m.host_memory_total)+" · "+m.host_memory_percent.toFixed(0)+"%";
+  $("hostRamGauge").style.width=m.host_memory_percent+"%";
+  $("cpuStat").textContent=m.process_cpu_percent==null?"—":m.process_cpu_percent.toFixed(0)+"%";
+  $("ramStat").textContent=gb(m.process_memory);
+  $("gpuStat").textContent=m.accelerator+(m.gpu&&m.gpu.includes("utilization")?" · "+m.gpu:"");
+  $("gpuMemoryStat").textContent=m.gpu_memory||"—";
+  drawMetricChart(m.history);
+  $("metricUpdated").textContent="Updated "+new Date().toLocaleTimeString([], {hour:"2-digit",minute:"2-digit",second:"2-digit"});
+ }catch(e){$("metricUpdated").textContent="Metrics unavailable · "+e.message}
+ finally{metricsBusy=false}
+}
 async function controlJob(action){if(!activeJob)return;try{await api("/api/jobs/"+encodeURIComponent(activeJob)+"/control",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({action})});toast(action==="cancel"?"Stopping job…":action==="pause"?"Job paused":"Job resumed");await loadJobs();await loadMetrics()}catch(e){toast(e.message)}}
 $("pauseJob").onclick=()=>controlJob("pause");$("resumeJob").onclick=()=>controlJob("resume");$("cancelJob").onclick=()=>controlJob("cancel");
 $("chatModel").oninput=()=>{$("chatTitle").textContent=$("chatModel").value};$("maxTokens").oninput=e=>$("tokenLabel").textContent=e.target.value;$("temperature").oninput=e=>$("temperatureLabel").textContent=Number(e.target.value).toFixed(1);$("topP").oninput=e=>$("topPLabel").textContent=Number(e.target.value).toFixed(2);$("repetitionPenalty").oninput=e=>$("repeatLabel").textContent=Number(e.target.value).toFixed(2);

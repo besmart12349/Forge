@@ -457,9 +457,9 @@
     bar.setAttribute("aria-valuemin", "0");
     bar.setAttribute("aria-valuemax", "100");
     bar.setAttribute("aria-valuenow", "0");
-    bar.id = "progressBar";
+    bar.id = "trainingProgressBar";
     var fill = el("i");
-    fill.id = "progressFill";
+    fill.id = "trainingProgressFill";
     bar.append(fill);
     var progressText = el("div", "mon-meta", "");
     progressText.id = "progressText";
@@ -569,8 +569,8 @@
     $("tPeak").textContent = job.peak_memory || "—";
     $("tReserve").textContent = job.compute_target === "ssh_cuda" ? "Remote" : Number(job.memory_reserve_gb === undefined ? 4 : job.memory_reserve_gb).toFixed(1) + " GB";
     var progress = job.status === "completed" ? 100 : Math.max(0, Math.min(100, Number(job.progress || 0)));
-    $("progressFill").style.width = progress + "%";
-    $("progressBar").setAttribute("aria-valuenow", String(Math.round(progress)));
+    $("trainingProgressFill").style.width = progress + "%";
+    $("trainingProgressBar").setAttribute("aria-valuenow", String(Math.round(progress)));
     var detail = [];
     if (job.learning_rate !== undefined) detail.push("Learning rate " + job.learning_rate);
     if (job.batch_size !== undefined) detail.push("batch " + job.batch_size);
@@ -617,6 +617,7 @@
 
   var timer = null;
   var busy = false;
+  var observedActiveRuns = {};
 
   async function tick() {
     if (busy || document.hidden) return;
@@ -634,6 +635,10 @@
       if (!id) { setStatus(null, "Start a run to see live charts."); return; }
       var job = await api("/api/jobs/" + encodeURIComponent(id));
       job.id = id;
+      if (ACTIVE[job.status] && !observedActiveRuns[id]) {
+        observedActiveRuns[id] = true;
+        if (typeof window.setForgeTrainTab === "function") window.setForgeTrainTab("monitor");
+      }
       var metrics = null;
       if (ACTIVE[job.status]) metrics = await api("/api/metrics?job_id=" + encodeURIComponent(id)).catch(function () { return null; });
       var nowMs = Date.now();
@@ -900,24 +905,20 @@
 
   function boot() {
     var page = $("page-train");
-    if (!page || !$("trainModel") || !$("startTrain")) return;
+    var monitorPanel = $("trn-panel-monitor");
+    if (!page || !monitorPanel || !$("startTrain")) return;
     try {
       injectStyles();
-      restructureTrainPage(page);
-      buildAutoTrainCard();
-      updateAutoChip();
+      if (!$("trainMonitors")) {
+        var monitors = buildMonitors();
+        var hero = monitorPanel.querySelector(".mon-hero");
+        if (hero) hero.after(monitors);
+        else monitorPanel.prepend(monitors);
+      }
     } catch (err) {
       console.error("Training workspace could not be arranged:", err);
       return;
     }
-
-    document.addEventListener("click", function (event) {
-      var target = event.target && event.target.closest ? event.target.closest("#startTrain") : null;
-      if (!target) return;
-      event.preventDefault();
-      event.stopImmediatePropagation();
-      startRun(target);
-    }, true);
 
     tick();
     timer = window.setInterval(tick, POLL_MS);
