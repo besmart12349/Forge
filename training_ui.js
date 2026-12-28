@@ -17,7 +17,7 @@
     { id: "dora", label: "DoRa", color: "#7c3aed", ft: "dora", text: "Weight-decomposed LoRA for higher adaptation quality." },
     { id: "qlora", label: "QLoRa", color: "#166534", ft: "lora", text: "LoRA on a 4-bit quantized base model. Lowest memory use." },
     { id: "full", label: "Full Fine Tune", color: "#ca8a04", ft: "full", text: "Updates every weight. Most memory. Forge caps the learning rate." },
-    { id: "fmt", label: "FMT (Full Model Training)", color: "#ea580c", ft: "full", text: "Full Model Training. Builds a literal model from the kernel architecture with random weights, then trains it with CPT on all weights. The kernel weights are discarded." },
+    { id: "fmt", label: "FMT (Full Model Training)", color: "#ea580c", ft: "full", text: "Trains a randomly initialised LLM from scratch with CPT. Model selection is optional; Forge uses its default architecture and tokenizer blueprint when blank." },
     { id: "cpt", label: "CPT (Continued Pretraining)", color: "#dc2626", ft: "lora", text: "Raw-text full-sequence training to absorb domain knowledge." },
     { id: "mic", label: "MIC · from scratch", color: "#236f78", ft: "full", text: "Mass Information Cluster Training. Uses the Zeither Kernel as an architecture/tokenizer blueprint only, randomly initializes every weight, clusters a large uploaded corpus, and trains all weights with CPT." }
   ];
@@ -117,6 +117,7 @@
     var m = METHOD_BY_ID[id];
     if (!m) return;
     chosen = id;
+    window.forgeSelectedTrainMethod = id;
     var ft = $("fineTuneType");
     if (ft.value !== m.ft) { ft.value = m.ft; ft.dispatchEvent(new Event("change")); }
     if (m.id === "fmt" || m.id === "mic") {
@@ -224,10 +225,10 @@
     var model = $("trainModel").value || "";
     if (id === "qlora" && !/4bit/i.test(model)) notes.push("Your base model name has no 4bit, so pick a 4-bit model ID to get the memory savings.");
     if (id === "full") notes.push("Learning rate is capped at 0.00005 for full fine-tuning.");
-    if (id === "fmt") notes.push("Needs a kernel model for its architecture and tokenizer; its weights are not used. Trains raw text with CPT, so expect a long run.");
+    if (id === "fmt") notes.push("Model selection is optional; any supplied model provides architecture and tokenizer files only. Its weights are never used. Trains raw text with CPT, so expect a long run.");
     if (id === "mic") notes.push("Zeither Kernel = architecture/tokenizer blueprint only. MIC initializes all weights randomly, streams uploaded datasets into topical clusters, interleaves the clusters, and trains from scratch with full-weight CPT. Local MLX only.");
     var modelLabel = $("trainModel").closest(".field").querySelector("label");
-    if (modelLabel) modelLabel.textContent = (id === "mic" || id === "fmt") ? "Zeither Kernel · architecture + tokenizer only" : "Starting model";
+    if (modelLabel) modelLabel.textContent = id === "mic" ? "Zeither Kernel · architecture + tokenizer only" : id === "fmt" ? "Kernel blueprint (optional)" : "Starting model";
     picker.hint.textContent = notes.join(" ");
   }
 
@@ -725,7 +726,7 @@
     var error = $("trainError") || el("div");
     var train = trainBody();
     if (!train.dataset_ids.length) { error.textContent = "Upload and select a dataset first."; return; }
-    if (!train.model) { error.textContent = "Enter a starting model first."; return; }
+    if (!train.model && !train.from_scratch) { error.textContent = "Enter a starting model first."; return; }
     if (window.forgeIsMlxVlmSelection && window.forgeIsMlxVlmSelection() && !train.vision_training_enabled) { error.textContent = "Vision training is disabled. Enable Vision training (MLX-VLM) to train on image datasets or vision models."; return; }
     var settings = autoSettings();
     var auto = !!settings.on;
