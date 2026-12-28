@@ -111,6 +111,19 @@ class RefitJsonlTests(unittest.TestCase):
 
 
 class StreamingPreparationTests(unittest.TestCase):
+    def test_rejects_non_positive_or_invalid_sequence_length_before_creating_output(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            source, target = root / "source.jsonl", root / "train.jsonl"
+            source.write_text('{"text":"valid"}\\n', encoding="utf-8")
+            target.write_text('{"text":"previous"}\\n', encoding="utf-8")
+            for invalid in (0, -1, "not-a-number", None, True):
+                with self.subTest(max_seq_length=invalid):
+                    with self.assertRaisesRegex(ValueError, "positive integer"):
+                        write_cpt_jsonl_stream([source], target, lambda row, _: row["text"], invalid)
+                    self.assertEqual(target.read_text(encoding="utf-8"), '{"text":"previous"}\\n')
+                    self.assertEqual(list(root.glob("train.jsonl.*.tmp")), [])
+
     def test_streams_multiple_sources_to_valid_run_local_jsonl(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
