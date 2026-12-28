@@ -1768,7 +1768,9 @@ CPT_BATCH_SIZE = 1
 
 
 class TrainRequest(BaseModel):
-    model: str = Field(min_length=2, max_length=240)
+    # Empty is valid only for from-scratch training; the route supplies its
+    # built-in architecture/tokenizer blueprint in that case.
+    model: str = Field(default="", max_length=240)
     dataset_id: str = ""
     dataset_ids: list[str] | None = None
     iterations: int = Field(default=300, ge=1, le=100000)
@@ -2683,6 +2685,13 @@ def train(body: TrainRequest) -> dict[str, Any]:
             raise HTTPException(400, "MIC currently uses a single interleaved training corpus. Disable the validation split and evaluate the completed model separately.")
         if body.learning_rate > FMT_MAX_LEARNING_RATE:
             raise HTTPException(400, "MIC learning rate exceeds the from-scratch training ceiling.")
+    if body.from_scratch and not body.model.strip():
+        # FMT needs architecture and tokenizer files, never pretrained weights.
+        # Keep a Forge supplied blueprint so the user does not have to select a
+        # starting model just to create a randomly initialised network.
+        body.model = DEFAULT_MODEL
+    elif not body.model.strip():
+        raise HTTPException(400, "Enter a starting model for this fine-tuning method.")
     # Multi-dataset runs: dataset_ids wins when given, otherwise the single
     # dataset_id (the old UI and API shape). Rows are combined in the order
     # given, and every dataset must share one format — mlx-lm and the CUDA
