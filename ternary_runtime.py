@@ -147,7 +147,7 @@ def materialize_ternary_model(artifact_dir: str | Path, output_dir: str | Path) 
                     shape = tuple(int(dim) for dim in entry.get("shape") or values.shape)
                     if tuple(values.shape) != shape:
                         raise ValueError("Dequantized tensor shape does not match the Ternary manifest for " + name + ".")
-                    raw.write(memoryview(np.ascontiguousarray(values)).cast("B"))
+                    raw.write(np.ascontiguousarray(values).reshape(-1).view(np.uint8))
                     nbytes = int(values.nbytes)
                     del packed, scales, biases, dense, values
                 else:
@@ -165,7 +165,7 @@ def materialize_ternary_model(artifact_dir: str | Path, output_dir: str | Path) 
                 dtype = np.dtype(np.float16) if entry.get("source_quantization") else _numpy_dtype(entry["source_dtype"])
                 values = values.astype(dtype, copy=False)
                 shape = tuple(int(dim) for dim in values.shape)
-                raw.write(memoryview(np.ascontiguousarray(values)).cast("B"))
+                raw.write(np.ascontiguousarray(values).reshape(-1).view(np.uint8))
                 nbytes = int(values.nbytes)
                 del values, codes, scales
             else:

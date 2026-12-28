@@ -458,7 +458,8 @@ def _append_array(sink, value: np.ndarray) -> dict[str, Any]:
     if array.dtype.byteorder == ">":
         array = array.byteswap().view(array.dtype.newbyteorder("<"))
     offset = sink.tell()
-    sink.write(memoryview(array).cast("B"))
+    # Write through a uint8 view: buffer export fails for ml_dtypes BF16 arrays.
+    sink.write(array.reshape(-1).view(np.uint8))
     return {"offset": offset, "nbytes": int(array.nbytes), "dtype": array.dtype.str,
             "shape": [int(dim) for dim in array.shape]}
 
