@@ -27,6 +27,17 @@ Forge is a local-first workspace for building, training, running, evaluating, an
   <sub>macOS 13+ · Apple silicon and Intel · Python 3.11+ and internet required on first launch.</sub>
 </p>
 
+### If macOS blocks Forge from opening
+
+If macOS displays a security warning when you first open Forge, and you downloaded it from the official Forge repository:
+
+1. Open **Finder** and locate Forge in your **Applications** folder.
+2. **Control-click** (or right-click) the Forge app.
+3. Select **Open** from the menu.
+4. When the confirmation dialog appears, select **Open** again.
+
+This approval is generally only required the first time you launch the app. Only bypass the warning if you trust the source of the application.
+
 ## Install and run from source
 
 **Requirements**
