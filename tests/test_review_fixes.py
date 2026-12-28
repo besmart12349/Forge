@@ -468,17 +468,24 @@ class TrainingPlanTests(unittest.TestCase):
         # Regression: chunks of one document used to land on both sides of the split.
         # Every word carries its document id, so any chunk reveals which document it came from.
         import re as _re
+        import cpt_data
         docs = [{"text": " ".join("d%02dw%03d" % (i, j) for j in range(400))} for i in range(12)]
         folder = self.dataset("cpt", docs)
         plan = self.server.plan_training_data(_body(training_mode="cpt", validation_fraction=0.25, max_seq_length=256), [folder], False)
+        # CPT with a split now streams its chunks at run time instead of returning them in the plan.
+        self.assertTrue(plan.get("stream_cpt_split"))
+        self.assertIsNone(plan["train"])
+        train_path, valid_path = self.root / "train.txt", self.root / "valid.txt"
+        cpt_data.write_cpt_split_streams(
+            [folder / "train.jsonl"], train_path, valid_path,
+            lambda row, _index: row["text"], plan["cpt_context_limit"],
+            plan["cpt_split"]["fraction"], plan["cpt_split"]["seed"],
+        )
 
-        def doc_ids(chunks):
-            found = set()
-            for chunk in chunks:
-                found.update(_re.findall(r"d(\d\d)w", chunk["text"]))
-            return found
+        def doc_ids(path):
+            return set(_re.findall(r"d(\d\d)w", path.read_text(encoding="utf-8")))
 
-        train_docs, valid_docs = doc_ids(plan["train"]), doc_ids(plan["valid"])
+        train_docs, valid_docs = doc_ids(train_path), doc_ids(valid_path)
         self.assertTrue(train_docs and valid_docs)
         self.assertEqual(train_docs & valid_docs, set())
         self.assertEqual(len(train_docs) + len(valid_docs), 12)

@@ -14,7 +14,7 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field, field_validator
 
 from bench_scoring import compare_predictions
-from cpt_data import write_cpt_jsonl_stream
+from cpt_data import write_cpt_jsonl_stream, write_cpt_split_streams
 from fmt_init import FMT_MAX_LEARNING_RATE, MODEL_SUPPORT_FILES
 from mic import prepare_mic_corpus
 from dataset_ingest import (
@@ -1815,15 +1815,11 @@ def plan_training_data(body: "TrainRequest", dataset_dirs: list[Path], is_vision
                 "cpt_context_limit": max_seq,
                 **empty_emphasis,
             }
-        sources: list[dict[str, Any]] = []
-        for folder in dataset_dirs:
-            sources += read_dataset_rows(folder)
-        source_train, source_valid = split_rows(sources, fraction, seed)
+        # A held-out split is streamed too: source rows are never held in memory.
         return {
-            "train": chunk_cpt_rows(source_train, max_seq),
-            "valid": chunk_cpt_rows(source_valid, max_seq),
-            "train_count": None,
-            "force_materialize": False,
+            "train": None, "valid": None, "train_count": None,
+            "force_materialize": False, "stream_cpt_split": True,
+            "cpt_context_limit": max_seq, "cpt_split": {"fraction": fraction, "seed": seed},
             **empty_emphasis,
         }
 
@@ -3067,6 +3063,17 @@ def train(body: TrainRequest) -> dict[str, Any]:
                     plan["cpt_context_limit"],
                 )
                 valid_examples = None
+            elif body.training_mode == "cpt" and plan.get("stream_cpt_split"):
+                source_paths = [folder / "train.jsonl" for folder in dataset_dirs]
+                train_examples, valid_examples = write_cpt_split_streams(
+                    source_paths,
+                    data_dir / "train.jsonl",
+                    data_dir / "valid.jsonl",
+                    row_to_cpt_text,
+                    plan["cpt_context_limit"],
+                    plan["cpt_split"]["fraction"],
+                    plan["cpt_split"]["seed"],
+                )
             elif plan.get("stream_sft"):
                 source_paths = [folder / "train.jsonl" for folder in dataset_dirs]
                 train_examples = write_combined_jsonl_stream(source_paths, data_dir / "train.jsonl")

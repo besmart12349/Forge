@@ -201,3 +201,90 @@ def refit_jsonl(path: pathlib.Path, count_tokens, budget: int) -> tuple[int, int
         if tmp_path is not None:
             tmp_path.unlink(missing_ok=True)
     return rows_before, rows_after
+
+
+def write_cpt_split_streams(
+    source_paths: Iterable[pathlib.Path],
+    train_path: pathlib.Path,
+    valid_path: pathlib.Path,
+    render_row: Callable[[dict, int], str],
+    max_seq_length: int,
+    fraction: float,
+    seed: int | None,
+) -> tuple[int, int]:
+    """Stream source JSONL into run-local train and validation CPT text files.
+
+    Source rows are never held in memory. The validation rows are chosen with the same
+    rules as split_rows (at least 10 rows, at least one validation row, a seeded choice)
+    but only their row numbers are kept, as a set. Both outputs are replaced atomically.
+    Returns (train_chunks, valid_chunks).
+    """
+    import random
+
+    sources = [pathlib.Path(source) for source in source_paths]
+    for source in sources:
+        if not source.is_file():
+            raise ValueError("CPT source dataset is missing: " + source.name)
+
+    def non_empty_lines():
+        for source in sources:
+            with source.open(encoding="utf-8") as handle:
+                for line_number, line in enumerate(handle, 1):
+                    if line.strip():
+                        yield source, line_number, line
+
+    total_rows = sum(1 for _ in non_empty_lines())
+    if total_rows < 10:
+        raise ValueError("Validation split needs at least 10 examples.")
+    valid_count = max(1, round(total_rows * fraction))
+    if valid_count >= total_rows:
+        raise ValueError("Validation split is too large for this dataset.")
+    valid_rows = set(random.Random(seed if seed is not None else 0).sample(range(total_rows), valid_count))
+
+    sequence_length = int(max_seq_length)
+    if isinstance(max_seq_length, bool) or sequence_length < 1:
+        raise ValueError("CPT max sequence length must be a positive integer.")
+    max_chars = max(256, min(sequence_length * 2, 32768))
+    train_path.parent.mkdir(parents=True, exist_ok=True)
+    tmp_paths: dict[str, pathlib.Path] = {}
+    counts = {"train": 0, "valid": 0}
+    sinks = {}
+    try:
+        for name, target in (("train", train_path), ("valid", valid_path)):
+            handle = tempfile.NamedTemporaryFile(
+                mode="w", encoding="utf-8", dir=target.parent,
+                prefix=target.name + ".", suffix=".tmp", delete=False,
+            )
+            sinks[name] = handle
+            tmp_paths[name] = pathlib.Path(handle.name)
+        for index, (source, line_number, line) in enumerate(non_empty_lines()):
+            try:
+                row = json.loads(line)
+            except json.JSONDecodeError as exc:
+                raise ValueError(f"{source.name}:{line_number}: invalid JSON ({exc.msg}).") from exc
+            if not isinstance(row, dict):
+                raise ValueError(f"{source.name}:{line_number}: each CPT row must be a JSON object.")
+            text = render_row(row, index + 1)
+            if not isinstance(text, str) or not text.strip():
+                raise ValueError(f"{source.name}:{line_number}: CPT text is empty.")
+            name = "valid" if index in valid_rows else "train"
+            for piece in iter_character_chunks(text, max_chars):
+                sinks[name].write(json.dumps({"text": piece}, ensure_ascii=False) + "\n")
+                counts[name] += 1
+        if counts["train"] == 0 or counts["valid"] == 0:
+            raise ValueError("CPT dataset split produced an empty train or validation set.")
+        for handle in sinks.values():
+            handle.flush()
+            os.fsync(handle.fileno())
+            handle.close()
+        os.replace(tmp_paths["train"], train_path)
+        os.replace(tmp_paths["valid"], valid_path)
+        _fsync_parent_dir(train_path)
+        tmp_paths = {}
+    finally:
+        for handle in sinks.values():
+            if not handle.closed:
+                handle.close()
+        for tmp in tmp_paths.values():
+            tmp.unlink(missing_ok=True)
+    return counts["train"], counts["valid"]

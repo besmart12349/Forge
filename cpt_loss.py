@@ -13,8 +13,9 @@ at a time. The approach follows Unsloth's chunked cross-entropy kernels, which
 are written in Triton for CUDA and cannot run on Metal, so this is a rewrite of
 the algorithm in MLX rather than a port of their kernels.
 
-Models whose LM head is not a plain float weight (quantized heads, biased
-heads, or unknown layouts) are rejected. The CPT entry point stops the run rather
+Only families on the allowlist (see PLAIN_HEAD_TYPES and TRANSFORM_HEAD_TYPES) are
+handled, and each family's output transform (soft-capping, logit scale, logit divisor)
+is applied per chunk. Quantized or biased heads and unknown layouts are rejected. The CPT entry point stops the run rather
 than silently falling back to the full-logits loss and risking a memory spike.
 """
 
@@ -36,32 +37,64 @@ def chunk_tokens_from_env() -> int:
     return max(8, min(value, 4096))
 
 
+# Families whose output is exactly a linear projection of the final hidden states (verified
+# against mlx-lm's model code). Only these use the chunked loss.
+PLAIN_HEAD_TYPES = {"llama", "qwen2", "qwen3", "phi3", "gemma3_text"}
+# Families that apply an output transform after the projection. The transform is applied
+# inside each chunk so the loss matches mlx-lm.
+TRANSFORM_HEAD_TYPES = {"gemma2", "cohere", "cohere2", "granite"}
+# Of those, these always project through the embedding matrix (mlx-lm uses as_linear unconditionally).
+ALWAYS_TIED_TYPES = {"gemma2", "cohere", "cohere2"}
+
+
+def _output_transform(kind, args):
+    """Return the post-projection logit transform for a model family, or None if unsupported."""
+    if kind in PLAIN_HEAD_TYPES:
+        return lambda logits: logits
+    if kind == "gemma2":
+        cap = float(args.final_logit_softcapping)
+        return lambda logits: mx.tanh(logits / cap) * cap
+    if kind in ("cohere", "cohere2"):
+        scale = float(args.logit_scale)
+        return lambda logits: logits * scale
+    if kind == "granite":
+        divisor = float(args.logits_scaling)
+        return lambda logits: logits / divisor
+    return None
+
+
 def head_and_backbone(model):
-    """Return (backbone, head_weight) for a plain float LM head, else None.
+    """Return (backbone, head_weight, logit_transform) for a supported LM head, else None.
 
     Handles the common mlx-lm layouts: a text model with `.model` and either
     a tied `embed_tokens` or an untied `lm_head`; multimodal wrappers expose
-    the text model as `language_model`.
+    the text model as `language_model`. Unlisted families return None so CPT
+    stops instead of optimizing a different objective.
     """
     text = getattr(model, "language_model", model)
     backbone = getattr(text, "model", None)
     args = getattr(text, "args", None)
     if backbone is None or args is None:
         return None
-    if getattr(args, "tie_word_embeddings", False):
+    kind = getattr(text, "model_type", None) or getattr(args, "model_type", None)
+    transform = _output_transform(kind, args)
+    if transform is None:
+        return None
+    tied = kind in ALWAYS_TIED_TYPES or getattr(args, "tie_word_embeddings", False)
+    if tied:
         embed = getattr(backbone, "embed_tokens", None)
         if not isinstance(embed, nn.Embedding):
             return None
-        return backbone, embed.weight
+        return backbone, embed.weight, transform
     head = getattr(text, "lm_head", None)
     if not isinstance(head, nn.Linear) or getattr(head, "bias", None) is not None:
         return None
     if getattr(head, "weight", None) is None or len(head.weight.shape) != 2:
         return None
-    return backbone, head.weight
+    return backbone, head.weight, transform
 
 
-def _chunk_loss_fn(targets, mask):
+def _chunk_loss_fn(targets, mask, transform):
     """Checkpointed loss-sum for one chunk; only weight and hidden are differentiated.
 
     Token ids and the mask are closed over rather than passed as arguments:
@@ -71,7 +104,7 @@ def _chunk_loss_fn(targets, mask):
 
     @mx.checkpoint
     def chunk_loss_sum(weight, hidden):
-        logits = (hidden @ weight.T).astype(mx.float32)
+        logits = transform((hidden @ weight.T).astype(mx.float32))
         ce = nn.losses.cross_entropy(logits, targets, reduction="none")
         return (ce * mask).sum()
 
@@ -105,7 +138,7 @@ def chunked_cpt_loss(model, batch, lengths, chunk_tokens=None):
         print(f"Forge: chunked CPT loss enabled ({chunk_tokens or chunk_tokens_from_env()} tokens per chunk).", flush=True)
         _announced = True
 
-    backbone, weight = parts
+    backbone, weight, transform = parts
     chunk = max(1, int(chunk_tokens or chunk_tokens_from_env()))
     if len(batch.shape) != 2 or len(lengths.shape) != 2 or lengths.shape[1] != 2:
         raise ValueError("Forge CPT expects batch tokens [batch, sequence] and lengths [batch, 2].")
@@ -133,7 +166,7 @@ def chunked_cpt_loss(model, batch, lengths, chunk_tokens=None):
     total = mx.array(0.0, dtype=mx.float32)
     for start in range(0, rows, chunk):
         end = min(start + chunk, rows)
-        chunk_loss = _chunk_loss_fn(flat_targets[start:end], flat_mask[start:end])
+        chunk_loss = _chunk_loss_fn(flat_targets[start:end], flat_mask[start:end], transform)
         total = total + chunk_loss(weight, flat_hidden[start:end])
     return total / mx.maximum(ntoks, 1), ntoks
 

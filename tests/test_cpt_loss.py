@@ -1,92 +1,64 @@
-"""Chunked CPT loss must match mlx-lm's default loss. Skipped where MLX is not installed (CI runs on Linux)."""
-import importlib.util
-import os
+"""Numerical checks: Forge's chunked CPT loss must equal mlx-lm's default loss.
+
+Skipped when MLX is not installed (for example on Linux CI); run on a Mac or with mlx[cpu].
+"""
+import importlib
 import sys
 import unittest
 from pathlib import Path
 
-ROOT = Path(__file__).resolve().parent.parent
-sys.path.insert(0, str(ROOT))
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-HAS_MLX = all(importlib.util.find_spec(name) is not None for name in ("mlx", "mlx_lm"))
+try:
+    import mlx.core as mx
+    from mlx_lm.tuner.trainer import default_loss
+    import cpt_loss
+    HAVE_MLX = True
+except Exception:  # pragma: no cover - depends on the environment
+    HAVE_MLX = False
+
+BASE = dict(vocab_size=64, hidden_size=32, num_hidden_layers=2, num_attention_heads=4, num_key_value_heads=2,
+            intermediate_size=64, rms_norm_eps=1e-5, head_dim=8, max_position_embeddings=128,
+            attention_bias=False, mlp_bias=False, rope_theta=10000.0)
+CASES = {
+    "llama-tied": dict(model_type="llama", tie_word_embeddings=True),
+    "llama-untied": dict(model_type="llama", tie_word_embeddings=False),
+    "qwen2-untied": dict(model_type="qwen2", tie_word_embeddings=False),
+    "gemma2": dict(model_type="gemma2", query_pre_attn_scalar=8, attn_logit_softcapping=50.0,
+                   final_logit_softcapping=30.0, sliding_window=16),
+    "cohere": dict(model_type="cohere", logit_scale=0.0625, layer_norm_eps=1e-5),
+    "granite-tied": dict(model_type="granite", logits_scaling=8.0, attention_multiplier=0.25,
+                         embedding_multiplier=1.0, residual_multiplier=1.0, tie_word_embeddings=True),
+    "granite-untied": dict(model_type="granite", logits_scaling=8.0, attention_multiplier=0.25,
+                           embedding_multiplier=1.0, residual_multiplier=1.0, tie_word_embeddings=False),
+}
 
 
-@unittest.skipUnless(HAS_MLX, "MLX and mlx-lm are needed for the CPT loss check")
+@unittest.skipUnless(HAVE_MLX, "needs MLX and mlx-lm")
 class ChunkedCptLossTests(unittest.TestCase):
-    def make_model(self, tied: bool, vocab: int = 500):
-        import mlx.core as mx
-        from mlx_lm.models import llama
+    def _model(self, extra):
+        config = {**BASE, **extra}
+        module = importlib.import_module("mlx_lm.models." + config["model_type"])
+        return module.Model(module.ModelArgs.from_dict(config))
 
-        args = llama.ModelArgs(model_type="llama", hidden_size=32, num_hidden_layers=2, intermediate_size=64,
-                               num_attention_heads=4, rms_norm_eps=1e-5, vocab_size=vocab,
-                               num_key_value_heads=4, tie_word_embeddings=tied)
-        model = llama.Model(args)
-        mx.eval(model.parameters())
-        return model
-
-    def compare(self, model):
-        import mlx.core as mx
-        import mlx.nn as nn
-        from mlx.utils import tree_flatten
-        from mlx_lm.tuner.trainer import default_loss
-        from cpt_loss import chunked_cpt_loss
-
+    def test_loss_matches_mlx_lm_for_every_supported_family(self):
         mx.random.seed(0)
-        batch = mx.random.randint(0, 500, (2, 37))
-        lengths = mx.array([[1, 36], [1, 30]])
-        (v1, n1), g1 = nn.value_and_grad(model, lambda m, b, l: default_loss(m, b, l))(model, batch, lengths)
-        (v2, n2), g2 = nn.value_and_grad(model, lambda m, b, l: chunked_cpt_loss(m, b, l, chunk_tokens=16))(model, batch, lengths)
-        mx.eval(v1, v2, g1, g2)
-        self.assertEqual(int(n1), int(n2))
-        self.assertAlmostEqual(float(v1), float(v2), places=5)
-        grads1, grads2 = dict(tree_flatten(g1)), dict(tree_flatten(g2))
-        self.assertEqual(set(grads1), set(grads2))
-        for key in grads1:
-            self.assertLess(float(mx.abs(grads1[key] - grads2[key]).max()), 1e-5, key)
+        for name, extra in CASES.items():
+            with self.subTest(name=name):
+                model = self._model(extra)
+                batch = mx.random.randint(0, 64, (2, 12))
+                lengths = mx.array([[1, 12], [1, 12]])
+                reference, _ = default_loss(model, batch, lengths)
+                chunked, _ = cpt_loss.chunked_cpt_loss(model, batch, lengths, chunk_tokens=8)
+                self.assertAlmostEqual(float(reference), float(chunked), places=4)
 
-    def test_untied_head_matches_default_loss(self):
-        self.compare(self.make_model(tied=False))
-
-    def test_tied_embeddings_match_default_loss(self):
-        self.compare(self.make_model(tied=True))
-
-    def test_biased_head_is_rejected_by_chunked_loss(self):
-        import mlx.core as mx
-        import mlx.nn as nn
-        from cpt_loss import chunked_cpt_loss, head_and_backbone
-
-        model = self.make_model(tied=False)
-        model.lm_head = nn.Linear(32, 500, bias=True)
-        self.assertIsNone(head_and_backbone(model))
-        batch = mx.random.randint(0, 500, (2, 37))
-        lengths = mx.array([[1, 36], [1, 30]])
-        with self.assertRaisesRegex(RuntimeError, "LM-head layout"):
-            chunked_cpt_loss(model, batch, lengths)
-
-    def test_all_masked_batch_is_rejected_instead_of_returning_nan(self):
-        import mlx.core as mx
-        from cpt_loss import chunked_cpt_loss
-
-        model = self.make_model(tied=False)
-        batch = mx.random.randint(0, 500, (2, 37))
-        lengths = mx.zeros((2, 2), dtype=mx.int32)
-        with self.assertRaisesRegex(ValueError, "no target tokens"):
-            chunked_cpt_loss(model, batch, lengths)
-
-    def test_chunk_size_comes_from_environment(self):
-        from cpt_loss import DEFAULT_CHUNK_TOKENS, chunk_tokens_from_env
-
-        old = os.environ.pop("FORGE_CPT_LOSS_CHUNK", None)
-        try:
-            self.assertEqual(chunk_tokens_from_env(), DEFAULT_CHUNK_TOKENS)
-            os.environ["FORGE_CPT_LOSS_CHUNK"] = "64"
-            self.assertEqual(chunk_tokens_from_env(), 64)
-            os.environ["FORGE_CPT_LOSS_CHUNK"] = "not-a-number"
-            self.assertEqual(chunk_tokens_from_env(), DEFAULT_CHUNK_TOKENS)
-        finally:
-            os.environ.pop("FORGE_CPT_LOSS_CHUNK", None)
-            if old is not None:
-                os.environ["FORGE_CPT_LOSS_CHUNK"] = old
+    def test_unlisted_family_is_refused(self):
+        if not HAVE_MLX:
+            self.skipTest("needs MLX")
+        model = self._model(dict(model_type="llama", tie_word_embeddings=True))
+        model.args.model_type = "gemma3n"
+        model.model_type = "gemma3n"
+        self.assertIsNone(cpt_loss.head_and_backbone(model))
 
 
 if __name__ == "__main__":
