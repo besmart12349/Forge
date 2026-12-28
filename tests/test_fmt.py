@@ -147,3 +147,26 @@ class KernelCheckTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class FmtFailureCleanupTests(unittest.TestCase):
+    """A failed FMT build must not leave a folder that blocks the retry. Uses fake MLX modules."""
+
+    def test_failed_build_removes_partial_output_so_retry_works(self):
+        from unittest import mock
+        with tempfile.TemporaryDirectory() as tmp:
+            kernel = Path(tmp) / "kernel"
+            kernel.mkdir()
+            (kernel / "config.json").write_text(json.dumps({"model_type": "llama"}), encoding="utf-8")
+            (kernel / "tokenizer.json").write_text("{}", encoding="utf-8")
+            output = Path(tmp) / "scratch"
+            fake_mlx = mock.MagicMock()
+            modules = {"mlx": fake_mlx, "mlx.core": fake_mlx.core, "mlx.utils": fake_mlx.utils}
+            with mock.patch.dict(sys.modules, modules), \
+                 mock.patch.object(fmt_init, "initialise", side_effect=RuntimeError("boom")):
+                with self.assertRaises(RuntimeError):
+                    fmt_init.build(str(kernel), output)
+                self.assertFalse(output.exists())
+                # A retry reaches the real failure again, not FileExistsError.
+                with self.assertRaisesRegex(RuntimeError, "boom"):
+                    fmt_init.build(str(kernel), output)

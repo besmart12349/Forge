@@ -83,6 +83,19 @@ class ForgeMcpTests(unittest.TestCase):
                 forge_mcp.call_forge("GET", path)
         self.assertEqual(self.fake.requests, [])
 
+    def test_percent_encoded_paths_cannot_reach_blocked_routes(self) -> None:
+        # %75 decodes to "u", so /api/%75pdate/ routes to /api/update/ on the server.
+        for path in ["/api/%75pdate/apply", "/api/%2e%2e/update/x", "/api/%2E%2E/api/x", "/api/jobs%2F1"]:
+            with self.assertRaises(ValueError, msg=path):
+                forge_mcp.call_forge("POST", path, confirm=True)
+        self.assertEqual(self.fake.requests, [])
+
+    def test_blocklist_also_checks_decoded_form(self) -> None:
+        with self.assertRaises(PermissionError):
+            forge_mcp._check_blocked("POST", "/api/update/apply")
+        with self.assertRaises(PermissionError):
+            forge_mcp._check_blocked("POST", "/api/update%2Fapply")
+
     def test_unknown_method_rejected(self) -> None:
         with self.assertRaises(ValueError):
             forge_mcp.call_forge("TRACE", "/api/status")

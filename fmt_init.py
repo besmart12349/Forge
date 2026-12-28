@@ -108,24 +108,29 @@ def build(kernel: str, output: Path, seed: int = 0, std: float = 0.02) -> int:
     from mlx.utils import tree_flatten
 
     output.mkdir(parents=True)
-    model = initialise(config, seed, std)
-    weights = dict(tree_flatten(model.parameters()))
-    mx.save_safetensors(str(output / "model.safetensors"), weights, metadata={"format": "mlx"})
-    (output / "config.json").write_text(json.dumps(config, indent=2) + "\n", encoding="utf-8")
-    for name in MODEL_SUPPORT_FILES:
-        if name != "config.json" and (kernel_dir / name).is_file():
-            shutil.copy2(kernel_dir / name, output / name)
-    parameters = sum(int(value.size) for value in weights.values())
-    manifest = {
-        "format": FORMAT_TAG,
-        "kernel": kernel,
-        "model_type": config["model_type"],
-        "seed": seed,
-        "init": "normal(0, " + str(std) + ") for 2-D weights; framework defaults otherwise",
-        "parameters": parameters,
-        "trained": False,
-    }
-    (output / "fmt_manifest.json").write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
+    try:
+        model = initialise(config, seed, std)
+        weights = dict(tree_flatten(model.parameters()))
+        mx.save_safetensors(str(output / "model.safetensors"), weights, metadata={"format": "mlx"})
+        (output / "config.json").write_text(json.dumps(config, indent=2) + "\n", encoding="utf-8")
+        for name in MODEL_SUPPORT_FILES:
+            if name != "config.json" and (kernel_dir / name).is_file():
+                shutil.copy2(kernel_dir / name, output / name)
+        parameters = sum(int(value.size) for value in weights.values())
+        manifest = {
+            "format": FORMAT_TAG,
+            "kernel": kernel,
+            "model_type": config["model_type"],
+            "seed": seed,
+            "init": "normal(0, " + str(std) + ") for 2-D weights; framework defaults otherwise",
+            "parameters": parameters,
+            "trained": False,
+        }
+        (output / "fmt_manifest.json").write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
+    except BaseException:
+        # Remove the half-written folder so a retry is not blocked by FileExistsError.
+        shutil.rmtree(output, ignore_errors=True)
+        raise
     return parameters
 
 

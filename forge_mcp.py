@@ -35,6 +35,7 @@ import tempfile
 import time
 from pathlib import Path
 from typing import Any
+from urllib.parse import unquote
 
 import httpx
 from mcp.server.fastmcp import FastMCP, Image
@@ -64,14 +65,19 @@ def client() -> httpx.Client:
 
 
 def _check_path(path: str) -> str:
-    if not path.startswith("/api/") or "://" in path or ".." in path or "\n" in path:
+    # Reject percent-encoding outright: Forge's router decodes it before matching, so an encoded
+    # letter or dot segment could reach a blocked route or escape /api/ while the raw text looks safe.
+    if (not path.startswith("/api/") or "://" in path or ".." in path or "\n" in path
+            or "%" in path or "\\" in path):
         raise ValueError("Path must be a relative /api/... route, such as /api/jobs.")
     return path
 
 
 def _check_blocked(method: str, path: str) -> None:
+    # Match the decoded path too, so the blocklist sees what the server will route.
+    candidates = {path, unquote(path)}
     for blocked_method, pattern in BLOCKED:
-        if (blocked_method in (None, method)) and pattern.search(path):
+        if (blocked_method in (None, method)) and any(pattern.search(p) for p in candidates):
             raise PermissionError(
                 f"{method} {path} is blocked for MCP access. It changes Forge's code or installs "
                 "system software. Use the Forge app directly for that."

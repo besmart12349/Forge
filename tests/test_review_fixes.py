@@ -756,24 +756,24 @@ class ExportGuardTests(unittest.TestCase):
     def test_base_model_export_waits_for_hub_download_then_converts(self):
         model_id = "org/not-yet-cached-model"
         self.server.DOWNLOADS.pop(model_id, None)
-        thread_args = {}
+        # Patch the job-thread helper rather than threading.Thread, which is process-global.
         with mock.patch.object(self.server.deps, "check", return_value={"ready": True, "missing": []}), \
              mock.patch.object(self.server, "_resolve_cached_model_path", return_value=None), \
              mock.patch.object(self.server, "start_model_download", return_value={"model": model_id, "status": "downloading"}), \
-             mock.patch.object(self.server.threading, "Thread") as thread_factory:
-            thread_factory.return_value.start = mock.Mock()
+             mock.patch.object(self.server, "_start_job_thread") as start_thread:
             response = self.client.post("/api/export", json={
                 "model": model_id,
                 "source_type": "base_model",
                 "format": "mlx",
                 "output_name": "auto-download-convert",
             })
-            thread_args = thread_factory.call_args.kwargs
         self.assertEqual(response.status_code, 200, response.text)
         self.assertTrue(response.json()["download_started"])
-        self.assertEqual(thread_args["target"], self.server._watch_export_download)
-        self.assertEqual(thread_args["args"][1], model_id)
-        self.assertIn("direct_export.py", thread_args["args"][2][1])
+        call = start_thread.call_args
+        self.assertEqual(call.args[1], self.server._watch_export_download)
+        watcher_args = call.args[3]
+        self.assertEqual(watcher_args[1], model_id)
+        self.assertIn("direct_export.py", watcher_args[2][1])
         export_id = response.json()["id"]
         self.server.JOBS.pop(export_id, None)
         self.server.DOWNLOADS.pop(model_id, None)
