@@ -159,7 +159,10 @@ def materialize_ternary_model(artifact_dir: str | Path, output_dir: str | Path) 
             elif kind == "ternary":
                 codes = _read_array(payload, entry["codes_storage"])
                 scales = _read_array(payload, entry["scales_storage"])
-                values = dequantize_weight(codes, scales, tuple(entry["shape"]), int(entry["group_size"]))
+                values = dequantize_weight(
+                    codes, scales, tuple(entry["shape"]), int(entry["group_size"]),
+                    scale_exponent=int(entry.get("scale_exponent", 0)),
+                )
                 # MLX's packed source weights are dequantized to dense float16
                 # before ternarization, so their reconstructed weights use F16.
                 dtype = np.dtype(np.float16) if entry.get("source_quantization") else _numpy_dtype(entry["source_dtype"])

@@ -10,7 +10,7 @@ from pathlib import Path
 
 import numpy as np
 
-from ternary_quant import FORMAT_NAME, pack_ternary_codes
+from ternary_quant import FORMAT_NAME, _artifact_payload_bytes, pack_ternary_codes
 from ternary_runtime import materialize_ternary_model
 
 
@@ -62,7 +62,7 @@ class TernaryRuntimeTests(unittest.TestCase):
             manifest_path = root / "forge_ternary.json"
             for _ in range(4):
                 manifest_path.write_text(json.dumps(manifest, separators=(",", ":")), encoding="utf-8")
-                manifest["artifact_bytes"] = sum(p.stat().st_size for p in root.rglob("*") if p.is_file())
+                manifest["artifact_bytes"] = _artifact_payload_bytes(root)
 
             result = materialize_ternary_model(root, output)
             self.assertEqual(result["tensor_count"], 2)
@@ -155,7 +155,7 @@ class TernaryRuntimeTests(unittest.TestCase):
             manifest_path = root / "forge_ternary.json"
             for _ in range(4):
                 manifest_path.write_text(json.dumps(manifest, separators=(",", ":")), encoding="utf-8")
-                manifest["artifact_bytes"] = sum(p.stat().st_size for p in root.rglob("*") if p.is_file())
+                manifest["artifact_bytes"] = _artifact_payload_bytes(root)
 
             mlx_module = types.ModuleType("mlx")
             mlx_module.__path__ = []

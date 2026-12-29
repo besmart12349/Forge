@@ -39,6 +39,23 @@ THRESHOLD_MODES = ("auto", "fixed")
 
 
 _SCAN_CHUNK_BYTES = 1 << 20
+_FP16_MAX = 65504.0
+_MAX_SCALE_EXPONENT = 120
+# Root-level files that metadata finalization rewrites after an export is verified.
+_METADATA_SIDECARS = frozenset({"README.md", "forge_model_metadata.json", "config.json"})
+
+
+def _artifact_payload_bytes(root: Path) -> int:
+    """Total bytes of an artifact, excluding the root files that metadata finalization rewrites."""
+    total = 0
+    for path in root.rglob("*"):
+        if not path.is_file():
+            continue
+        relative = path.relative_to(root)
+        if len(relative.parts) == 1 and relative.name in _METADATA_SIDECARS:
+            continue
+        total += path.stat().st_size
+    return total
 
 
 def _check_ternary_storage(
@@ -152,6 +169,9 @@ def verify_ternary_artifact(artifact_dir: str | Path) -> dict[str, Any]:
             padding = entry.get("padding")
             if not isinstance(group_size, int) or group_size not in GROUP_SIZES or not isinstance(padding, int) or padding < 0:
                 raise ValueError("Ternary tensor " + tensor_name + " has invalid group or padding metadata.")
+            scale_exponent = entry.get("scale_exponent", 0)
+            if isinstance(scale_exponent, bool) or not isinstance(scale_exponent, int) or abs(scale_exponent) > _MAX_SCALE_EXPONENT:
+                raise ValueError("Ternary tensor " + tensor_name + " has an invalid scale exponent.")
             validate_storage(entry.get("codes_storage"), tensor_name, "codes")
             validate_storage(entry.get("scales_storage"), tensor_name, "scales")
             codes = entry["codes_storage"]
@@ -184,7 +204,7 @@ def verify_ternary_artifact(artifact_dir: str | Path) -> dict[str, Any]:
         raise ValueError("The Forge Ternary matrix count does not match its tensor map.")
     if int(manifest.get("quantized_parameters", -1)) != ternary_parameters:
         raise ValueError("The Forge Ternary parameter count does not match its tensor map.")
-    total_bytes = sum(path.stat().st_size for path in root.rglob("*") if path.is_file())
+    total_bytes = _artifact_payload_bytes(root)
     if int(manifest.get("artifact_bytes", -1)) != total_bytes:
         raise ValueError("The Forge Ternary artifact byte count does not match the files on disk.")
     return {
@@ -308,7 +328,8 @@ def quantize_weight(
 
             cumulative = np.cumsum(ordered, axis=1, dtype=np.float64)
             counts = np.arange(1, group_size + 1, dtype=np.float64)[None, :]
-            candidate_scales = (cumulative / counts).astype(np.float16).astype(np.float64)
+            # Clamp before the FP16 cast: overflow to inf would turn scores into NaN.
+            candidate_scales = np.clip(cumulative / counts, -_FP16_MAX, _FP16_MAX).astype(np.float16).astype(np.float64)
             # Score using the scale after FP16 rounding, matching the values
             # that will actually be written to the artifact.
             scores = 2.0 * cumulative * candidate_scales - counts * np.square(candidate_scales)
@@ -378,15 +399,51 @@ def quantize_weight(
     }
     return packed_output, scales_output, padding, stats
 
+def _scale_exponent(array: np.ndarray) -> int:
+    """Power-of-two exponent that brings the mean nonzero magnitude close to 1.
+
+    Ternarization is scale-invariant, so normalizing by this power of two changes
+    no codes; it only keeps the FP16 group scales inside their representable range.
+    """
+    flat = np.asarray(array).reshape(-1)
+    chunk_size = 1 << 22
+    total = 0.0
+    count = 0
+    for start in range(0, flat.size, chunk_size):
+        magnitudes = np.abs(flat[start:start + chunk_size].astype(np.float64))
+        nonzero = magnitudes[magnitudes > 0]
+        total += float(nonzero.sum())
+        count += int(nonzero.size)
+    if count == 0 or not math.isfinite(total):
+        return 0
+    exponent = math.floor(math.log2(total / count))
+    return int(max(-_MAX_SCALE_EXPONENT, min(_MAX_SCALE_EXPONENT, exponent)))
+
+
+def _restore_stat_units(stats: dict[str, float], scale_exponent: int) -> dict[str, float]:
+    """Express reconstruction stats measured on normalized weights in original units."""
+    unit = 2.0 ** scale_exponent
+    restored = dict(stats)
+    restored["mse"] = stats["mse"] * unit * unit
+    restored["rmse"] = stats["rmse"] * unit
+    restored["original_l2"] = stats["original_l2"] * unit
+    restored["reconstructed_l2"] = stats["reconstructed_l2"] * unit
+    restored["dot_product"] = stats["dot_product"] * unit * unit
+    return restored
+
+
 def dequantize_weight(
     packed: np.ndarray,
     scales: np.ndarray,
     shape: tuple[int, int],
     group_size: int = 128,
+    scale_exponent: int = 0,
 ) -> np.ndarray:
     """Reference decoder for tests and future Forge runtime integrations."""
     if group_size not in GROUP_SIZES or len(shape) != 2 or any(int(dim) < 1 for dim in shape):
         raise ValueError("Invalid ternary matrix shape or group size.")
+    if isinstance(scale_exponent, bool) or not isinstance(scale_exponent, (int, np.integer)) or abs(int(scale_exponent)) > _MAX_SCALE_EXPONENT:
+        raise ValueError("Invalid ternary scale exponent.")
     count = int(shape[0]) * int(shape[1])
     padded_count = ((count + group_size - 1) // group_size) * group_size
     codes = unpack_ternary_codes(packed, padded_count)
@@ -394,6 +451,8 @@ def dequantize_weight(
     expected_scales = padded_count // group_size
     if scale_values.size != expected_scales or not np.isfinite(scale_values).all():
         raise ValueError("Ternary scale count or values do not match the packed matrix.")
+    if scale_exponent:
+        scale_values = np.ldexp(scale_values, int(scale_exponent)).astype(np.float32)
     levels = np.where(codes == 0, -1.0, np.where(codes == 2, 1.0, 0.0)).astype(np.float32)
     repeated_scales = np.repeat(scale_values, group_size)
     return (levels * repeated_scales)[:count].reshape(shape)
@@ -629,10 +688,17 @@ def quantize_model_directory(
                             # some safetensors builds; cast it explicitly before
                             # the calibration math, which is performed in FP32.
                             quant_input = value if is_source_quantized else value.astype(np.float32, copy=False)
+                            # Normalize by a power of two so FP16 group scales stay in range for
+                            # matrices with very small or very large magnitudes. The exponent is
+                            # stored per tensor and restored when the weights are decoded.
+                            scale_exponent = _scale_exponent(quant_input)
+                            normalized = np.ldexp(np.asarray(quant_input, dtype=np.float32), -scale_exponent).astype(np.float32, copy=False)
                             packed, scales_out, padding, stats = quantize_weight(
-                                quant_input, group_size=group_size, threshold_factor=threshold_factor,
+                                normalized, group_size=group_size, threshold_factor=threshold_factor,
                                 threshold_mode=threshold_mode, return_stats=True,
                             )
+                            stats = _restore_stat_units(stats, scale_exponent)
+                            del normalized
                             codes_key = key + ".__forge_ternary_codes"
                             scales_out_key = key + ".__forge_ternary_scales"
                             codes_storage = _append_array(sink, packed)
@@ -642,7 +708,7 @@ def quantize_model_directory(
                                 "codes_storage": codes_storage, "scales_storage": scales_storage,
                                 "shape": list(logical_shape), "source_dtype": source_dtype,
                                 "source_quantization": {"bits": q_bits, "group_size": q_group, "mode": q_mode} if is_source_quantized else None,
-                                "group_size": group_size, "padding": padding,
+                                "group_size": group_size, "padding": padding, "scale_exponent": scale_exponent,
                                 "threshold_mode": threshold_mode, "quality": stats, "source_shard": str(relative),
                             }
                             count = int(np.prod(logical_shape, dtype=np.int64))
@@ -738,14 +804,14 @@ def quantize_model_directory(
         result["artifact_bytes"] = 0
         for _ in range(5):
             manifest.write_text(json.dumps(result, indent=2), encoding="utf-8")
-            actual_bytes = sum(path.stat().st_size for path in stage.rglob("*") if path.is_file())
+            actual_bytes = _artifact_payload_bytes(stage)
             if actual_bytes == result["artifact_bytes"]:
                 break
             result["artifact_bytes"] = actual_bytes
         else:
             raise ValueError("Could not stabilize the Forge Ternary artifact size metadata.")
         manifest.write_text(json.dumps(result, indent=2), encoding="utf-8")
-        actual_bytes = sum(path.stat().st_size for path in stage.rglob("*") if path.is_file())
+        actual_bytes = _artifact_payload_bytes(stage)
         if actual_bytes != result["artifact_bytes"]:
             raise ValueError("The Forge Ternary artifact size changed after finalizing its manifest.")
         if destination.exists():
