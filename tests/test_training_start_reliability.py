@@ -90,7 +90,7 @@ class TrainingStartReliabilityTests(unittest.TestCase):
         def fail_worker():
             raise ValueError("simulated worker crash")
 
-        with mock.patch.object(self.server.threading.Thread, "start", side_effect=capture_and_start):
+        with mock.patch.object(self.server.threading.Thread, "start", autospec=True, side_effect=capture_and_start):
             self.server._start_job_thread(job_id, fail_worker, "test-" + job_id)
 
         self.assertEqual(len(started_threads), 1)
