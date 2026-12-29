@@ -46,7 +46,7 @@ RESETTING = False
 INFLIGHT_STARTS = 0
 PROCESS_SAMPLERS: dict[int, psutil.Process] = {}
 METRIC_HISTORY: deque[dict[str, Any]] = deque(maxlen=90)
-DEFAULT_MODEL = "mlx-community/Qwen2.5-1.5B-Instruct-4bit"
+DEFAULT_MODEL = "mlx-community/Llama-3.2-1B-Instruct-4bit"
 VISION_PROJECTS = DATA / "vision_projects"
 VISION_PROJECTS.mkdir(parents=True, exist_ok=True)
 _STATUS = {"time": 0.0, "value": None}
