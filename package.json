@@ -1,6 +1,6 @@
 {
   "name": "forge-persistent",
-  "version": "0.8.5",
+  "version": "0.9.0",
   "private": true,
   "description": "Persistent's internal model training and development engine, with the Continuum runtime for Recursive models.",
   "type": "module",

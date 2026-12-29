@@ -2,7 +2,7 @@
 # Build a drag-to-Applications Forge disk image with a custom Finder background.
 set -eu
 ROOT=$(CDPATH= cd -- "$(dirname "$0")/../.." && pwd)
-OUT=${1:-"$ROOT/Forge-0.8.5.dmg"}
+OUT=${1:-"$ROOT/Forge-0.9.0.dmg"}
 STAGE=$(mktemp -d "${TMPDIR:-/tmp}/forge-dmg.XXXXXX")
 VOLUME="ForgeBuilder-$$"
 MOUNT="/Volumes/$VOLUME"

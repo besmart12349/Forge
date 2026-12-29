@@ -1,3 +1,12 @@
+## v0.9.0: Official macOS app and Chat page refresh
+
+- **Official macOS app.** Forge is distributed as a signed macOS app. The app bundle, `package.json`, the server API version, and the DMG name (`Forge-0.9.0.dmg`) are all 0.9.0. Signing and notarization still require the configured Apple Developer ID and notary credentials.
+- **Chat page.** The former Run page is now Chat. The label changed in the sidebar, the workflow steps, the home actions, the command palette, and the Model Manager back link. The page keeps its internal route, so existing links and shortcuts still work.
+- **Chat refresh.** Refreshed the Chat layout: a header with a Chat label, softer message bubbles, a rounded composer with a focus ring, a clearer welcome state, and a tidier settings panel.
+- **Forge Ternary exports.** Exports stay valid after metadata finalization, and weights of any magnitude export without FP16 scale errors. Existing standalone Ternary exports that already had metadata applied need to be re-exported.
+- **Release announcement.** The pop-up identifies v0.9.0 and lists the previous v0.8.5 notes.
+- **Bug fixes and UI improvements.**
+
 ## v0.8.5: Official benchmark reports and interface polish
 
 - **Official Forge benchmark reports.** Completed evaluations can be exported as branded PDF score reports with the Forge logo, version, anonymous installation tag, report/run IDs, UTC timestamps, benchmark metrics, coverage, confidence intervals where available, methodology notes, and a SHA-256 integrity stamp.

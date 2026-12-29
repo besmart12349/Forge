@@ -35,7 +35,7 @@ sh packaging/macos/build-dmg.sh
 ```
 
 The first command produces `./Forge.app`; the second produces
-`./Forge-0.8.5.dmg` with a drag-to-Applications layout and the image in
+`./Forge-0.9.0.dmg` with a drag-to-Applications layout and the image in
 `dmg-background.jpg` as the Finder background. The launcher supports Apple
 silicon and Intel Macs. Forge stores its runtime source, virtual environment,
 and user data under `~/Library/Application Support/Forge/`.
@@ -72,4 +72,4 @@ sh packaging/macos/sign-and-notarize.sh
 That signs the app with the hardened runtime + the entitlements in
 `entitlements.plist`, notarizes it, staples it, builds a signed DMG,
 notarizes and staples the DMG too. The resulting
-`Forge-0.8.5.dmg` opens on any Mac with no Gatekeeper bypass.
+`Forge-0.9.0.dmg` opens on any Mac with no Gatekeeper bypass.

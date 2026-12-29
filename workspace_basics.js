@@ -145,7 +145,7 @@
     var actionGrid = node("div", "forge-overview-actions");
     addAction(actionGrid, "Prepare data", "Upload and validate datasets", "+", "prepare");
     addAction(actionGrid, "Train a model", "Configure a new fine-tune", "T", "train");
-    addAction(actionGrid, "Run inference", "Chat with a model", "↗", "run");
+    addAction(actionGrid, "Open Chat", "Talk to a local or connected model", "↗", "run");
     addAction(actionGrid, "Evaluate", "Measure model performance", "E", "evaluate");
     addAction(actionGrid, "Connections", "Manage models and runtimes", "⌘", "compute");
     addAction(actionGrid, "Export", "Fuse, quantize, or publish", "↓", "export");

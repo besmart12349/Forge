@@ -790,7 +790,7 @@
       { title:"Workspace overview", detail:"See datasets, models, system status, and recent work", group:"Navigate", icon:"⌂", action:function(){ navigate("overview"); } },
       { title:"Prepare workspace", detail:"Add datasets and choose a base model", group:"Navigate", icon:"01", action:function(){ navigate("prepare"); } },
       { title:"Configure training", detail:"Choose method, data, and training settings", group:"Navigate", icon:"02", key:"T", action:function(){ navigate("train"); } },
-      { title:"Run a model", detail:"Open local or connected model chat", group:"Navigate", icon:"03", key:"R", action:function(){ navigate("run"); } },
+      { title:"Open Chat", detail:"Talk to a local or connected model", group:"Navigate", icon:"03", key:"R", action:function(){ navigate("run"); } },
       { title:"Evaluate benchmarks", detail:"Run model evaluations and compare results", group:"Navigate", icon:"04", action:function(){ navigate("evaluate"); } },
       { title:"Export a model", detail:"Choose MLX, GGUF, Hub, or ternary export", group:"Navigate", icon:"05", action:function(){ navigate("export"); } },
       { title:"Model Manager", detail:"Browse downloaded models, inspect storage, pin, delete, and download checkpoints", group:"Navigate", icon:"M", action:function(){ navigate("compute"); } },

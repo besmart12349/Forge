@@ -4,15 +4,14 @@
 
 # Forge
 
-**Current version: v0.8.5**
+**Current version: v0.9.0**
 
-## What's new in v0.8.5
+## What's new in v0.9.0
 
-- Official benchmark reports.
-- Bug fixes and minor improvements.
-- macOS signing fix.
-- Redesigned Train page and system monitor.
-- Redesigned Export page.
+- Official macOS app: Forge is distributed as a signed macOS app.
+- Chat page: the former Run page is now Chat, with a refreshed layout, message bubbles, and composer.
+- Forge Ternary exports work for any weight magnitude and keep their metadata after export.
+- Bug fixes and UI improvements.
 
 ## Forge
 
@@ -21,7 +20,7 @@ Forge is a local-first workspace for building, training, running, evaluating, an
 ## Download the official macOS app
 
 <p align="center">
-  <a href="https://github.com/besmart12349/Forge/raw/refs/heads/main/Forge-0.8.5.dmg">
+  <a href="https://github.com/besmart12349/Forge/raw/refs/heads/main/Forge-0.9.0.dmg">
     <img src="https://img.shields.io/badge/Download-Forge%20for%20macOS-111111?style=for-the-badge&logo=apple&logoColor=white" alt="Download Forge for macOS" />
   </a><br />
   <sub>macOS 13+ · Apple silicon and Intel · Python 3.11+ and internet required on first launch.</sub>

@@ -6,21 +6,20 @@
   if (window.__forgeAnnouncement) return;
   window.__forgeAnnouncement = true;
 
-  var VERSION = "0.8.5";
+  var VERSION = "0.9.0";
   var STORAGE_KEY = "forge.announcedVersion.artwork";
   var SHOW_DELAY_MS = 900;
   var CURRENT_ITEMS = [
-    "Official benchmark reports: export completed runs as Forge-branded PDF score reports with SHA-256 integrity stamps.",
-    "Bug fixes and minor improvements across benchmark reporting and the interface.",
-    "macOS signing fix: corrected versioned app-bundle and signed DMG metadata/output for v0.8.5."
+    "Official macOS app: Forge is distributed as a signed macOS app.",
+    "Chat page: the former Run page is renamed to Chat and refreshed.",
+    "Forge Ternary exports work for any weight size and keep their metadata after export.",
+    "Bug fixes and UI improvements."
   ];
-  // Preserve the previous major-update notes exactly as published.
-  var MAJOR_VERSION = "0.8.1";
-  var MAJOR_ITEMS = [
-    "Claude desktop MCP server: Claude can drive the local Forge app.",
-    "FMT (Full Model Training): build a literal model from a kernel and train it from scratch.",
-    "Ternary 2.0: ternary model exports.",
-    "Bug fixes and stability improvements."
+  // Notes for the previous release, shown below the current ones.
+  var PREVIOUS_VERSION = "0.8.5";
+  var PREVIOUS_ITEMS = [
+    "Official benchmark reports: export completed runs as Forge-branded PDF score reports with SHA-256 integrity stamps.",
+    "Bug fixes and minor improvements across benchmark reporting and the interface."
   ];
 
   function alreadySeen() {
@@ -82,9 +81,9 @@
     var currentHeading = document.createElement("h3");
     currentHeading.textContent = "What's new in v" + VERSION;
     currentHeading.style.cssText = "margin:0 0 7px;font-size:12px;font-weight:750";
-    var majorHeading = document.createElement("h3");
-    majorHeading.textContent = "Last major update · v" + MAJOR_VERSION;
-    majorHeading.style.cssText = "margin:13px 0 7px;padding-top:11px;border-top:1px solid #e5e8e4;font-size:12px;font-weight:750";
+    var previousHeading = document.createElement("h3");
+    previousHeading.textContent = "Previous version · v" + PREVIOUS_VERSION;
+    previousHeading.style.cssText = "margin:13px 0 7px;padding-top:11px;border-top:1px solid #e5e8e4;font-size:12px;font-weight:750";
 
     var footer = document.createElement("div");
     footer.style.cssText = "display:flex;justify-content:flex-end;padding-top:2px";
@@ -103,7 +102,7 @@
     button.addEventListener("click", dismiss);
     document.addEventListener("keydown", onKey);
 
-    card.append(artwork, head, currentHeading, makeList(CURRENT_ITEMS), majorHeading, makeList(MAJOR_ITEMS), footer);
+    card.append(artwork, head, currentHeading, makeList(CURRENT_ITEMS), previousHeading, makeList(PREVIOUS_ITEMS), footer);
     return { card: card, button: button };
   }
   function show() {
