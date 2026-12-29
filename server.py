@@ -91,33 +91,72 @@ def fresh_start_guard(function):
     return wrapper
 
 
+def _mark_background_job_failed_locked(job_id: str, message: str) -> None:
+    """Record a worker failure while LOCK is held, including its durable job record."""
+    job = JOBS.get(job_id)
+    if job is not None:
+        ended = now()
+        job["status"] = "failed"
+        job["error"] = message
+        job["ended_at"] = ended
+        job.setdefault("logs", []).append({"time": ended, "text": message})
+        record_path = _job_record_path(job)
+        if record_path is not None and record_path.is_file():
+            try:
+                record = json.loads(record_path.read_text(encoding="utf-8"))
+                record.update(status="failed", error=message, ended_at=ended)
+                record_path.write_text(json.dumps(record, indent=2), encoding="utf-8")
+            except (OSError, json.JSONDecodeError):
+                pass
+    if job_id.startswith("download:"):
+        model_id = job_id[len("download:"): ]
+        download = DOWNLOADS.get(model_id)
+        if download is not None and download.get("status") == "downloading":
+            download["status"] = "failed"
+            download["error"] = message
+            download["updated_at"] = now()
+
+
 def _start_job_thread(job_id: str, target: Any, name: str, args: tuple[Any, ...] = ()) -> None:
-    """Track job workers so a fresh Forge page reload can stop and join them."""
+    """Start and track a worker; never leave a phantom queued job if startup fails."""
     holder: dict[str, threading.Thread] = {}
+
+    def remove_thread(thread: threading.Thread) -> None:
+        threads = JOB_THREADS.get(job_id)
+        if threads and thread in threads:
+            threads.discard(thread)
+            if not threads:
+                JOB_THREADS.pop(job_id, None)
 
     def run() -> None:
         try:
             target(*args)
+        except Exception as exc:
+            with LOCK:
+                _mark_background_job_failed_locked(job_id, "Background worker failed: " + str(exc))
         finally:
             thread = holder.get("thread")
-            with LOCK:
-                threads = JOB_THREADS.get(job_id)
-                if threads and thread in threads:
-                    threads.discard(thread)
-                    if not threads:
-                        JOB_THREADS.pop(job_id, None)
-                if job_id.startswith("download:"):
-                    model_id = job_id[len("download:"):]
-                    download = DOWNLOADS.get(model_id)
-                    if download and download.get("status") == "canceled":
-                        DOWNLOADS.pop(model_id, None)
+            if thread is not None:
+                with LOCK:
+                    remove_thread(thread)
+                    if job_id.startswith("download:"):
+                        model_id = job_id[len("download:"): ]
+                        download = DOWNLOADS.get(model_id)
+                        if download and download.get("status") == "canceled":
+                            DOWNLOADS.pop(model_id, None)
 
     thread = threading.Thread(target=run, name=name, daemon=True)
     holder["thread"] = thread
     with LOCK:
         JOB_THREADS.setdefault(job_id, set()).add(thread)
-    thread.start()
-
+    try:
+        thread.start()
+    except Exception as exc:
+        message = "Could not start background worker: " + str(exc)
+        with LOCK:
+            remove_thread(thread)
+            _mark_background_job_failed_locked(job_id, message)
+        raise RuntimeError(message) from exc
 
 def _job_record_path(job: dict[str, Any]) -> Path | None:
     job_id = str(job.get("id") or "")
