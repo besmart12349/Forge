@@ -68,7 +68,7 @@ class TrainingStartReliabilityTests(unittest.TestCase):
             "start",
             side_effect=RuntimeError("simulated thread resource exhaustion"),
         ):
-            with self.assertRaisesRegex(RuntimeError, "Could not start background worker"):
+            with self.assertRaisesRegex(self.server.HTTPException, "Could not start background worker"):
                 self.server._start_job_thread(job_id, lambda: None, "test-" + job_id)
 
         self.assertEqual(self.server.JOBS[job_id]["status"], "failed")
