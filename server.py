@@ -94,7 +94,7 @@ def fresh_start_guard(function):
 def _mark_background_job_failed_locked(job_id: str, message: str) -> None:
     """Record a worker failure while LOCK is held, including its durable job record."""
     job = JOBS.get(job_id)
-    if job is not None:
+    if job is not None and job.get("status") in {"queued", "running", "paused", "canceling"}:
         ended = now()
         job["status"] = "failed"
         job["error"] = message
@@ -109,7 +109,7 @@ def _mark_background_job_failed_locked(job_id: str, message: str) -> None:
             except (OSError, json.JSONDecodeError):
                 pass
     if job_id.startswith("download:"):
-        model_id = job_id[len("download:"): ]
+        model_id = job_id[len("download:"):]
         download = DOWNLOADS.get(model_id)
         if download is not None and download.get("status") == "downloading":
             download["status"] = "failed"
@@ -140,7 +140,7 @@ def _start_job_thread(job_id: str, target: Any, name: str, args: tuple[Any, ...]
                 with LOCK:
                     remove_thread(thread)
                     if job_id.startswith("download:"):
-                        model_id = job_id[len("download:"): ]
+                        model_id = job_id[len("download:"):]
                         download = DOWNLOADS.get(model_id)
                         if download and download.get("status") == "canceled":
                             DOWNLOADS.pop(model_id, None)
@@ -156,7 +156,7 @@ def _start_job_thread(job_id: str, target: Any, name: str, args: tuple[Any, ...]
         with LOCK:
             remove_thread(thread)
             _mark_background_job_failed_locked(job_id, message)
-        raise RuntimeError(message) from exc
+        raise HTTPException(503, message) from exc
 
 def _job_record_path(job: dict[str, Any]) -> Path | None:
     job_id = str(job.get("id") or "")
