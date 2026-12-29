@@ -2045,37 +2045,10 @@ function applyRemoteSettings(){$("remoteKind").value=sessionStorage.getItem("for
 }
 window.addEventListener("forge:setup",event=>{if(event.detail&&event.detail._forgeStartup)return;applyForgeProfile(event.detail)});
 applyRemoteSettings();setRuntime();loadStatus();loadModels();loadCache();loadDownloads();checkForUpdates();
-function restoreFreshForgeUi(){
- $("startTrain").disabled=true;
- const keys=["forge.datasets","forge.activeJob","forge.activeEvaluation","forge.selectedTrainMethod","forge.visionTrainingEnabled","forge.autotrain","forge.notifications","forge.notifUnread","forge.lastPage","forge.chatHasRun"];
- keys.forEach(key=>{try{localStorage.removeItem(key)}catch{}});
- activeJob=null;activeEvalId=null;selectedDataset=null;latestRuns=[];chatHasRun=false;forgeNotifications=[];forgeNotifUnread=0;forgeJobStatus={};forgeFirstJobsLoad=true;renderNotifications();
- document.querySelectorAll("#page-train input").forEach(input=>{if(input.type==="checkbox"||input.type==="radio")input.checked=input.defaultChecked;else if(input.type!=="file")input.value=input.defaultValue});
- document.querySelectorAll("#page-train select").forEach(select=>{const option=[...select.options].find(item=>item.defaultSelected);if(option)select.value=option.value;else if(!select.multiple&&select.options.length)select.selectedIndex=0});
- document.querySelectorAll(".model-id").forEach(input=>input.value=input.defaultValue);
- const runtime=$("chatRuntime");if(runtime){const option=[...runtime.options].find(item=>item.defaultSelected);if(option)runtime.value=option.value;if(typeof setRuntime==="function")setRuntime()}
- const defaultModel="mlx-community/Llama-3.2-1B-Instruct-4bit";
- ["baseModel","trainModel","chatModel","exportModel"].forEach(id=>{if($(id))$(id).value=defaultModel});
- if(typeof window.applyForgeTrainMethod==="function")window.applyForgeTrainMethod("lora",false);
- if(typeof syncTrainingModeNote==="function")syncTrainingModeNote();
-}
-window.forgeFreshReloadReady=false;
-window.forgeReloadResetPromise=(async()=>{
- restoreFreshForgeUi();
- try{
-  await api("/api/reload-reset",{method:"POST"});
-  window.forgeFreshReloadReady=true;
-  restoreFreshForgeUi();
-  await Promise.all([loadDatasets(),loadJobs(),loadMetrics()]);
-  return true;
- }catch(error){
-  const message="Fresh reload reset failed: "+(error.message||"Could not stop active Forge jobs.");
-  $("trainError").textContent=message;
-  toast(message,"error");
-  return false;
- }
-})();
-setInterval(()=>{if(window.forgeFreshReloadReady){loadJobs();loadMetrics();loadDownloads()}},2000);setInterval(()=>{loadStatus();loadModels()},15000);setInterval(checkForUpdates,10*60*1000);
+loadDatasets();loadJobs();loadMetrics();
+setInterval(()=>{loadJobs();loadMetrics();loadDownloads()},2000);
+setInterval(()=>{loadStatus();loadModels()},15000);
+setInterval(checkForUpdates,10*60*1000);
 
 /* Hugging Face Hub model picker: search public repositories and show useful metadata. */
 (function setupHubModelPicker(){
