@@ -39,9 +39,10 @@ _BOXED_CHOICE_RE = re.compile(r"\\boxed\s*\{\s*([A-J])\s*\}", re.IGNORECASE)
 _ANSWER_TAG_RE = re.compile(r"<answer>\s*([A-J])\s*</answer>", re.IGNORECASE)
 _JSON_CHOICE_RE = re.compile(r'"(?:answer|choice|label)"\s*:\s*"?([A-J])"?', re.IGNORECASE)
 
-_NUMBER = r"[-+]?\$?\d[\d,]*(?:\.\d+)?"
+_NUMBER = r"[-+]?\$?(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?"
 _HASH_RE = re.compile(r"####\s*(" + _NUMBER + ")")
-_BOXED_RE = re.compile(r"\\boxed\{([^{}]*)\}")
+_BOXED_RE = re.compile(r"\\boxed\{((?:[^{}]|\{[^{}]*\})*)\}")
+_FRACTION_RE = re.compile(r"\\[dt]?frac\{\s*(" + _NUMBER + r")\s*\}\{\s*(" + _NUMBER + r")\s*\}")
 _NUMBER_MARKER_RE = re.compile(r"answer\s*(?:is|=|:)?\s*\**\s*(" + _NUMBER + ")", re.IGNORECASE)
 _ANY_NUMBER_RE = re.compile(_NUMBER)
 
@@ -137,6 +138,14 @@ class NumberParse:
     method: str  # "boxed", "hash", "marker", "last_number", "truncated", or "unparsed"
 
 
+def _fraction_value(numerator: str, denominator: str) -> str:
+    """Decimal text for numerator/denominator, or "" when either part is not a number."""
+    top, bottom = canonical_number(numerator), canonical_number(denominator)
+    if not top or not bottom or Decimal(bottom) == 0:
+        return ""
+    return str(Decimal(top) / Decimal(bottom))
+
+
 def parse_number(text: str) -> NumberParse:
     """Read the final numeric answer from a model response, as a canonical string."""
     visible, truncated = visible_answer(text)
@@ -148,8 +157,13 @@ def parse_number(text: str) -> NumberParse:
             continue
         captured = matches[-1].group(1)
         if method == "boxed":
-            inside = _ANY_NUMBER_RE.findall(captured)
-            captured = inside[-1] if inside else ""
+            fraction = _FRACTION_RE.search(captured)
+            if fraction:
+                captured = _fraction_value(fraction.group(1), fraction.group(2))
+            else:
+                # The leading number is the answer; trailing units or notes are not.
+                inside = _ANY_NUMBER_RE.findall(captured)
+                captured = inside[0] if inside else ""
         value = canonical_number(captured)
         if value:
             return NumberParse(value, method)
@@ -412,10 +426,14 @@ def compare_predictions(rows_a: list[dict[str, Any]], rows_b: list[dict[str, Any
     by_index_b = {row["index"]: row for row in rows_b}
     pairs = []
     mismatched = 0
+    errored = 0
     for row in rows_a:
         other = by_index_b.get(row["index"])
         if other is None or other.get("expected") != row.get("expected"):
             mismatched += 1
+            continue
+        if row.get("parse") == "error" or other.get("parse") == "error":
+            errored += 1
             continue
         pairs.append((bool(row.get("correct")), bool(other.get("correct"))))
     n = len(pairs)
@@ -424,11 +442,13 @@ def compare_predictions(rows_a: list[dict[str, Any]], rows_b: list[dict[str, Any
     a_only = sum(1 for a, b in pairs if a and not b)
     b_only = sum(1 for a, b in pairs if b and not a)
     diff = (a_only - b_only) / n
-    variance = max(0.0, (a_only + b_only - (a_only - b_only) ** 2 / n)) / (n * n)
+    # Sample variance of the paired differences, divided by n for the variance of the mean.
+    variance = max(0.0, (a_only + b_only - (a_only - b_only) ** 2 / n)) / (n * (n - 1)) if n > 1 else 0.0
     half = 1.96 * math.sqrt(variance)
     return {
         "paired_examples": n,
         "unmatched_examples": mismatched,
+        "errored_examples_excluded": errored,
         "a_correct": sum(1 for a, _ in pairs if a),
         "b_correct": sum(1 for _, b in pairs if b),
         "a_only_correct": a_only,

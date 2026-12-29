@@ -200,6 +200,34 @@ for _benchmark_id, _category in {
 SUPPORTED_BENCHMARKS = tuple(BENCHMARKS)
 
 
+CODING_SAFE_IMPORTS = frozenset({
+    "math", "typing", "collections", "itertools", "functools", "heapq",
+    "bisect", "operator", "string", "re", "statistics", "fractions",
+    "decimal", "cmath",
+})
+CODING_BLOCKED_NAMES = frozenset({
+    "eval", "exec", "compile", "open", "input", "breakpoint", "globals",
+    "locals", "vars", "getattr", "setattr", "delattr", "help", "dir",
+})
+
+
+class _ConsecutiveErrorGuard:
+    """Stops a run after MAX_CONSECUTIVE_ERRORS generation failures in a row. Pass None to reset."""
+
+    def __init__(self) -> None:
+        self.run = 0
+        self.first = None
+
+    def record(self, error) -> None:
+        if error is None:
+            self.run = 0
+            return
+        self.first = self.first or str(error)
+        self.run += 1
+        if self.run >= MAX_CONSECUTIVE_ERRORS:
+            raise RuntimeError("Stopped after " + str(MAX_CONSECUTIVE_ERRORS) + " failed requests in a row. First error: " + str(self.first))
+
+
 def load_examples(benchmark: str, limit: int) -> list[dict]:
     """Return a seeded, reproducible sample of benchmark rows, in a fixed order."""
     from datasets import load_dataset
@@ -254,10 +282,11 @@ def score_output(example: Example, output: str) -> dict:
     if example.answer_type == "text":
         _, truncated = visible_answer(output)
         predicted = normalize_text(output)
+        number = parse_number(output).value
         accepted = example.extra.get("accepted_answers") or [example.gold]
         correct = any(
-            text_answers_equal(output, str(answer))
-            or (example.extra.get("relaxed_numeric") and relaxed_numeric_equal(output, str(answer)))
+            text_answers_equal(predicted, str(answer))
+            or (example.extra.get("relaxed_numeric") and relaxed_numeric_equal(number, str(answer)))
             for answer in accepted
         )
         return {
@@ -311,9 +340,9 @@ def _materialize_dataset_image(image: Any) -> Path:
 def run_qa_benchmark(request: dict, folder: Path, generate) -> dict:
     """Score a multiple-choice or numeric benchmark, item by item.
 
-    Per-item failures are recorded and counted as wrong. MAX_CONSECUTIVE_ERRORS
-    failures in a row stop the run, so a bad key or dead server fails fast
-    instead of spending an hour on errors.
+    A failed generation request is recorded and excluded from the score (coverage_rate
+    reports how many items were gradeable). A response that is graded wrong, unparsed or
+    truncated counts as wrong. MAX_CONSECUTIVE_ERRORS failures in a row stop the run.
     """
     benchmark = request["benchmark"]
     info = BENCHMARKS[benchmark]
@@ -374,7 +403,7 @@ def run_qa_benchmark(request: dict, folder: Path, generate) -> dict:
                 parsed += 1
             if not output.strip():
                 empty_outputs += 1
-            if example.subject is not None:
+            if example.subject is not None and error is None:
                 bucket = subjects.setdefault(example.subject, {"correct": 0, "total": 0})
                 bucket["total"] += 1
                 bucket["correct"] += int(graded["correct"])
@@ -452,18 +481,16 @@ def _run_humaneval_test(row: dict, completion: str, timeout: int = 15) -> tuple[
     VM/container against hostile code. Generated completions are AST-checked,
     restricted to a small builtins/import allowlist, and resource-limited.
     """
-    allowed_imports = {
-        "math", "typing", "collections", "itertools", "functools", "heapq",
-        "bisect", "operator", "string", "re", "statistics", "fractions",
-        "decimal", "cmath",
-    }
-    blocked_names = {
-        "eval", "exec", "compile", "open", "input", "breakpoint", "globals",
-        "locals", "vars", "getattr", "setattr", "delattr", "help", "dir",
-    }
+    allowed_imports = CODING_SAFE_IMPORTS
+    blocked_names = CODING_BLOCKED_NAMES
     try:
-        tree = ast.parse("def forge_candidate():\n" + (completion or "    pass"))
+        prompt_text = str(row["prompt"])
+        prompt_lines = prompt_text.count("\n")
+        # Parse prompt + completion together, so full-function answers and top-level imports are valid code.
+        tree = ast.parse(prompt_text + (completion or "    pass"))
         for node in ast.walk(tree):
+            if getattr(node, "lineno", prompt_lines + 1) <= prompt_lines:
+                continue  # the dataset prompt is trusted; only the model's code is screened
             if isinstance(node, ast.Name) and (node.id.startswith("_") or node.id in blocked_names):
                 return False, "Rejected unsafe identifier: " + node.id
             if isinstance(node, ast.Attribute) and node.attr.startswith("_"):
@@ -495,9 +522,7 @@ try:
     resource.setrlimit(resource.RLIMIT_CORE, (0, 0))
 except (ImportError, OSError, ValueError, AttributeError):
     pass
-allowed = {"math", "typing", "collections", "itertools", "functools", "heapq",
-           "bisect", "operator", "string", "re", "statistics", "fractions",
-           "decimal", "cmath"}
+allowed = __ALLOWED__
 def safe_import(name, globals=None, locals=None, fromlist=(), level=0):
     if level or name.split(".")[0] not in allowed:
         raise ImportError("Import blocked by Forge's local benchmark runner: " + name)
@@ -518,6 +543,7 @@ namespace = {"__builtins__": safe, "__name__": "__main__"}
 code = sys.stdin.read()
 exec(compile(code, "<humaneval>", "exec"), namespace, namespace)
 """
+    runner = runner.replace("__ALLOWED__", repr(sorted(CODING_SAFE_IMPORTS)))
     try:
         result = subprocess.run(
             [sys.executable, "-I", "-S", "-c", runner],
@@ -546,6 +572,7 @@ def run_humaneval_benchmark(request: dict, folder: Path, generate) -> dict:
     predictions_path = folder / request.get("predictions_file", "predictions/humaneval.jsonl")
     predictions_path.parent.mkdir(parents=True, exist_ok=True)
     max_new = int(request.get("max_new_tokens") or 1024)
+    guard = _ConsecutiveErrorGuard()
     with predictions_path.open("w", encoding="utf-8") as sink:
         for index, row in enumerate(examples):
             error = None
@@ -562,9 +589,10 @@ def run_humaneval_benchmark(request: dict, folder: Path, generate) -> dict:
                 error = str(exc)[:1200] or exc.__class__.__name__
                 errors += 1
             passed += int(correct)
+            guard.record(error)
             sink.write(json.dumps({
                 "index": index, "task_id": row.get("task_id"), "correct": correct,
-                "parse": "pass" if correct else "fail", "error": error,
+                "parse": "error" if error else ("pass" if correct else "fail"), "error": error,
                 "detail": detail, "output": output[:6000],
             }, ensure_ascii=False) + "\n")
             if (index + 1) % 10 == 0 or index + 1 == len(examples):
@@ -577,6 +605,7 @@ def run_humaneval_benchmark(request: dict, folder: Path, generate) -> dict:
     lo, hi = wilson_interval(passed, scored_total) if scored_total else (None, None)
     return {
         "benchmark": "humaneval", "name": "HumanEval", "category": "coding",
+        "reasoning_effort": request.get("reasoning_effort", "auto"),
         "dataset": "openai/openai_humaneval · openai_humaneval", "split": "test",
         "metric": "pass@1", "score": round(100 * passed / scored_total, 2) if scored_total else None,
         "ci95_low": round(100 * lo, 2) if lo is not None else None,
@@ -596,42 +625,27 @@ def run_humaneval_benchmark(request: dict, folder: Path, generate) -> dict:
 
 
 
-def run_mbpp_benchmark(request: dict, folder: Path, generate) -> dict:
-    """Evaluate MBPP pass@1 with local, resource-limited assertion tests."""
-    from datasets import load_dataset
-    started = time.monotonic()
-    started_at = time.strftime("%Y-%m-%d %H:%M:%S")
-    rows = load_dataset("google-research-datasets/mbpp", "sanitized", split="test").shuffle(seed=SHUFFLE_SEED)
-    limit = min(int(request.get("max_samples", 100)), 500)
-    examples = [dict(row) for row in rows.select(range(min(limit, len(rows))))]
-    passed = errors = 0
-    predictions_path = folder / request.get("predictions_file", "predictions/mbpp.jsonl")
-    predictions_path.parent.mkdir(parents=True, exist_ok=True)
-    with predictions_path.open("w", encoding="utf-8") as sink:
-        for index, row in enumerate(examples):
-            prompt = "Write a Python function to solve the task. Return code only.\n\n" + str(row.get("text", ""))
-            output = ""
-            try:
-                output = str(generate([{"role": "user", "content": prompt}], int(request.get("max_new_tokens") or 1024)) or "")
-                code = _human_eval_code(output, "")
-                tests = row.get("test_list") or []
-                if isinstance(tests, str):
-                    tests = [tests]
-                setup = str(row.get("test_setup_code") or "")
-                source = setup + "\n" + code + "\n" + "\n".join(str(test) for test in tests)
-                tree = ast.parse(source)
-                allowed_imports = {"math", "typing", "collections", "itertools", "functools", "heapq", "bisect", "operator", "string", "re", "statistics", "fractions", "decimal", "cmath"}
-                blocked_names = {"eval", "exec", "compile", "open", "input", "breakpoint", "globals", "locals", "vars", "getattr", "setattr", "delattr", "help", "dir"}
-                for node in ast.walk(tree):
-                    if isinstance(node, ast.Name) and (node.id.startswith("_") or node.id in blocked_names):
-                        raise ValueError("Rejected unsafe identifier: " + node.id)
-                    if isinstance(node, ast.Attribute) and node.attr.startswith("_"):
-                        raise ValueError("Rejected private attribute access.")
-                    if isinstance(node, ast.Import) and any(alias.name.split(".")[0] not in allowed_imports for alias in node.names):
-                        raise ValueError("Import is not allowed in the local MBPP runner.")
-                    if isinstance(node, ast.ImportFrom) and (not node.module or node.module.split(".")[0] not in allowed_imports):
-                        raise ValueError("Import is not allowed in the local MBPP runner.")
-                runner = r"""
+def _run_mbpp_tests(row: dict, code: str, timeout: int = 8) -> tuple[bool, str]:
+    """Grade one MBPP completion. Compile errors, blocked imports, timeouts and failed asserts are wrong answers."""
+    tests = row.get("test_list") or []
+    if isinstance(tests, str):
+        tests = [tests]
+    setup = str(row.get("test_setup_code") or "")
+    source = setup + "\n" + code + "\n" + "\n".join(str(test) for test in tests)
+    try:
+        tree = ast.parse(source)
+    except SyntaxError as exc:
+        return False, "Generated code has a syntax error: " + str(exc)
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Name) and (node.id.startswith("_") or node.id in CODING_BLOCKED_NAMES):
+            return False, "Rejected unsafe identifier: " + node.id
+        if isinstance(node, ast.Attribute) and node.attr.startswith("_"):
+            return False, "Rejected private attribute access."
+        if isinstance(node, ast.Import) and any(alias.name.split(".")[0] not in CODING_SAFE_IMPORTS for alias in node.names):
+            return False, "Import is not allowed in the local MBPP runner."
+        if isinstance(node, ast.ImportFrom) and (not node.module or node.module.split(".")[0] not in CODING_SAFE_IMPORTS):
+            return False, "Import is not allowed in the local MBPP runner."
+    runner = r"""
 import builtins, importlib, sys
 try:
     import resource
@@ -642,7 +656,7 @@ try:
     resource.setrlimit(resource.RLIMIT_CORE, (0, 0))
 except (ImportError, OSError, ValueError, AttributeError):
     pass
-allowed = {"math", "typing", "collections", "itertools", "functools", "heapq", "bisect", "operator", "string", "re", "statistics", "fractions", "decimal", "cmath"}
+allowed = __ALLOWED__
 def safe_import(name, globals=None, locals=None, fromlist=(), level=0):
     if level or name.split(".")[0] not in allowed:
         raise ImportError("Import blocked by Forge's MBPP runner: " + name)
@@ -652,15 +666,48 @@ safe = {name: getattr(builtins, name) for name in names}
 safe["__import__"] = safe_import
 exec(compile(sys.stdin.read(), "<mbpp>", "exec"), {"__builtins__": safe})
 """
-                result = subprocess.run([sys.executable, "-I", "-S", "-c", runner], input=source, text=True, capture_output=True, timeout=8)
-                correct = result.returncode == 0
-                detail = (result.stderr or result.stdout or "")[-1000:]
+    runner = runner.replace("__ALLOWED__", repr(sorted(CODING_SAFE_IMPORTS)))
+    try:
+        result = subprocess.run([sys.executable, "-I", "-S", "-c", runner], input=source, text=True, capture_output=True, timeout=timeout)
+    except subprocess.TimeoutExpired:
+        return False, "Execution timed out after " + str(timeout) + " seconds."
+    except OSError as exc:
+        return False, "Local Python execution failed: " + str(exc)
+    return result.returncode == 0, (result.stderr or result.stdout or "")[-1000:]
+
+
+def run_mbpp_benchmark(request: dict, folder: Path, generate) -> dict:
+    """Evaluate MBPP pass@1. A failed generation request is excluded; any wrong code counts as wrong."""
+    from datasets import load_dataset
+    started = time.monotonic()
+    started_at = time.strftime("%Y-%m-%d %H:%M:%S")
+    rows = load_dataset("google-research-datasets/mbpp", "sanitized", split="test").shuffle(seed=SHUFFLE_SEED)
+    limit = min(int(request.get("max_samples", 100)), 500)
+    examples = [dict(row) for row in rows.select(range(min(limit, len(rows))))]
+    passed = errors = 0
+    guard = _ConsecutiveErrorGuard()
+    predictions_path = folder / request.get("predictions_file", "predictions/mbpp.jsonl")
+    predictions_path.parent.mkdir(parents=True, exist_ok=True)
+    max_new = int(request.get("max_new_tokens") or 1024)
+    with predictions_path.open("w", encoding="utf-8") as sink:
+        for index, row in enumerate(examples):
+            prompt = "Write a Python function to solve the task. Return code only.\n\n" + str(row.get("text", ""))
+            output = ""
+            error = None
+            try:
+                output = str(generate([{"role": "user", "content": prompt}], max_new) or "")
             except Exception as exc:
-                correct, detail = False, str(exc)[:1000]
+                error = str(exc)[:1000] or exc.__class__.__name__
+            if error is None:
+                correct, detail = _run_mbpp_tests(row, _human_eval_code(output, ""))
+            else:
+                correct, detail = False, error
                 errors += 1
+            guard.record(error)
             passed += int(correct)
-            sink.write(json.dumps({"index": index, "correct": correct, "parse": "pass" if correct else "fail",
-                                   "detail": detail, "output": output[:6000]}, ensure_ascii=False) + "\n")
+            sink.write(json.dumps({"index": index, "correct": correct,
+                                   "parse": "error" if error else ("pass" if correct else "fail"),
+                                   "error": error, "detail": detail, "output": output[:6000]}, ensure_ascii=False) + "\n")
             if (index + 1) % 10 == 0 or index + 1 == len(examples):
                 sink.flush()
                 print("Iter " + str(index + 1) + "/" + str(len(examples)) + " · pass@1 " +
@@ -675,7 +722,7 @@ exec(compile(sys.stdin.read(), "<mbpp>", "exec"), {"__builtins__": safe})
             "ci95_high": round(100 * hi, 2) if hi is not None else None,
             "correct": passed, "total": total, "scored_total": scored, "errors": errors,
             "coverage_rate": round(100 * scored / total, 2) if total else 0.0,
-            "warnings": ([str(errors) + " execution error(s) excluded from pass@1."] if errors else []),
+            "warnings": ([str(errors) + " generation request(s) failed and were excluded from pass@1."] if errors else []),
             "duration_seconds": round(time.monotonic() - started, 1), "requested_samples": limit,
             "seed": SHUFFLE_SEED, "runtime": request["runtime"], "model": request["model"],
             "predictions_file": predictions_path.name, "started_at": started_at,
@@ -721,6 +768,9 @@ def run_swebench_benchmark(request: dict, folder: Path, generate) -> dict:
     examples = [dict(row) for row in rows.select(range(min(limit, len(rows))))]
     predictions_path = folder / "swebench_predictions.jsonl"
     max_new = int(request.get("max_new_tokens") or 4096)
+    guard = _ConsecutiveErrorGuard()
+    generation_errors: list[dict] = []
+    submitted_ids: list[str] = []
     model_name = str(request.get("model") or "Forge-model").replace("/", "__")
     with predictions_path.open("w", encoding="utf-8") as sink:
         for index, row in enumerate(examples):
@@ -733,8 +783,17 @@ def run_swebench_benchmark(request: dict, folder: Path, generate) -> dict:
                 "Base commit: " + str(row.get("base_commit") or "") + "\n\n"
                 "Issue:\n" + issue + "\n\nPatch:"
             )
-            output = str(generate([{"role": "user", "content": prompt}], max_new) or "")
+            try:
+                output = str(generate([{"role": "user", "content": prompt}], max_new) or "")
+            except Exception as exc:
+                # A failed generation is excluded from grading, not scored as an unresolved patch.
+                message = str(exc)[:300] or exc.__class__.__name__
+                generation_errors.append({"instance_id": instance_id, "error": message})
+                guard.record(message)
+                continue
+            guard.record(None)
             patch = _swebench_patch(output)
+            submitted_ids.append(instance_id)
             sink.write(json.dumps({
                 "instance_id": instance_id,
                 "model_name_or_path": model_name,
@@ -745,13 +804,15 @@ def run_swebench_benchmark(request: dict, folder: Path, generate) -> dict:
                 print("FORGE_PROGRESS " + str(5 + round(35 * (index + 1) / max(1, len(examples))))
                       + " Generated " + str(index + 1) + "/" + str(len(examples)) + " SWE-bench patches", flush=True)
 
+    if not submitted_ids:
+        raise RuntimeError("No SWE-bench patches were generated; every generation request failed. " + generation_errors[0]["error"])
     run_id = "forge-" + str(request.get("id") or int(time.time())) + "-" + benchmark
     harness_log = folder / "swebench-harness.log"
     command = [
         sys.executable, "-m", "swebench.harness.run_evaluation",
         "--dataset_name", dataset_name, "--split", "test",
         "--predictions_path", str(predictions_path),
-        "--instance_ids", *[str(row["instance_id"]) for row in examples],
+        "--instance_ids", *submitted_ids,
         "--max_workers", "1", "--timeout", "1800",
         "--cache_level", "env", "--run_id", run_id,
     ]
@@ -774,6 +835,9 @@ def run_swebench_benchmark(request: dict, folder: Path, generate) -> dict:
         "benchmark": benchmark, "name": info["name"], "category": "coding",
         "dataset": dataset_name, "split": "test", "metric": info["metric"],
         "score": score, "correct": resolved, "total": total, "submitted": submitted,
+        "scored_total": total, "errors": len(generation_errors),
+        "coverage_rate": round(100 * total / len(examples), 2) if examples else 0.0,
+        "warnings": ([str(len(generation_errors)) + " generation request(s) failed and were excluded from grading."] if generation_errors else []),
         "empty_patches": empty_patches,
         "duration_seconds": round(time.monotonic() - started, 1),
         "requested_samples": limit, "seed": SHUFFLE_SEED,
@@ -1036,6 +1100,7 @@ def run_bigcodebench_benchmark(request: dict, folder: Path, generate) -> dict:
     predictions_path.parent.mkdir(parents=True, exist_ok=True)
     max_new = int(request.get("max_new_tokens") or 2048)
 
+    guard = _ConsecutiveErrorGuard()
     with predictions_path.open("w", encoding="utf-8") as sink:
         for index, row in enumerate(examples):
             output = ""
@@ -1058,8 +1123,10 @@ def run_bigcodebench_benchmark(request: dict, folder: Path, generate) -> dict:
                 errors += 1
                 error = str(exc)[:1200] or exc.__class__.__name__
             passed += int(correct)
+            guard.record(error)
             sink.write(json.dumps({
                 "index": index, "task_id": row.get("task_id"), "correct": correct,
+                "parse": "error" if error else ("pass" if correct else "fail"),
                 "error": error, "detail": detail, "output": output[:8000],
             }, ensure_ascii=False) + "\n")
             if (index + 1) % 10 == 0 or index + 1 == len(examples):
@@ -1243,6 +1310,7 @@ def run_livecodebench_benchmark(request: dict, folder: Path, generate) -> dict:
     predictions_path.parent.mkdir(parents=True, exist_ok=True)
     max_new = int(request.get("max_new_tokens") or 4096)
 
+    guard = _ConsecutiveErrorGuard()
     with predictions_path.open("w", encoding="utf-8") as sink:
         for index, row in enumerate(examples):
             output = ""
@@ -1260,9 +1328,7 @@ def run_livecodebench_benchmark(request: dict, folder: Path, generate) -> dict:
             try:
                 output = str(generate([{"role": "user", "content": prompt}], max_new) or "")
                 solution = _human_eval_code(output, "")
-                if not solution:
-                    raise ValueError("The model returned an empty Python program.")
-                cases = _livecodebench_cases(row.get("private_test_cases") or row.get("public_test_cases"))
+                cases = _livecodebench_cases(row.get("private_test_cases") or row.get("public_test_cases")) if solution else []
                 for case_input, expected in cases:
                     ok, actual = _run_livecodebench_case(solution, case_input)
                     normalized_actual = re.sub(r"\s+", " ", actual).strip()
@@ -1271,14 +1337,16 @@ def run_livecodebench_benchmark(request: dict, folder: Path, generate) -> dict:
                     if not case_results[-1]:
                         break
                 correct = bool(case_results) and all(case_results)
-                detail = "Passed " + str(sum(case_results)) + "/" + str(len(cases)) + " test case(s)."
+                detail = ("Passed " + str(sum(case_results)) + "/" + str(len(cases)) + " test case(s).") if solution else "The model returned an empty Python program."
             except Exception as exc:
                 correct, detail = False, str(exc)[:1200]
                 errors += 1
                 error = str(exc)[:1200] or exc.__class__.__name__
             passed += int(correct)
+            guard.record(error)
             sink.write(json.dumps({
                 "index": index, "question_id": row.get("question_id"),
+                "parse": "error" if error else ("pass" if correct else "fail"),
                 "contest_date": row.get("contest_date"), "platform": row.get("platform"),
                 "difficulty": row.get("difficulty"), "correct": correct,
                 "error": error, "detail": detail, "output": output[:8000],
@@ -1327,7 +1395,7 @@ def run_suite(request: dict, folder: Path, generate=None) -> dict:
         raise ValueError("GDPval work-product evaluation requires a dedicated GDPval run.")
 
     started = time.monotonic()
-    started_at = time.strftime("%Y-%m-%d %H:%M:%S", time.gmtime())
+    started_at = time.strftime("%Y-%m-%d %H:%M:%S")
     results = []
     generate = generate or build_generator(request)
     predictions_dir = folder / "predictions"
@@ -1377,7 +1445,7 @@ def run_suite(request: dict, folder: Path, generate=None) -> dict:
         "requested_samples_per_benchmark": limit,
         "sample_seed": SHUFFLE_SEED,
         "started_at": started_at,
-        "finished_at": time.strftime("%Y-%m-%d %H:%M:%S", time.gmtime()),
+        "finished_at": time.strftime("%Y-%m-%d %H:%M:%S"),
         "benchmark_manifest": [
             {"benchmark": key, "name": BENCHMARKS[key]["name"], "dataset": BENCHMARKS[key].get("dataset"),
              "split": BENCHMARKS[key].get("split"), "metric": BENCHMARKS[key].get("metric"),

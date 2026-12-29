@@ -629,10 +629,16 @@ def evaluation_leaderboard(benchmark: str | None = None) -> dict[str, Any]:
             "runtime": job.get("runtime"), "score": score,
             "metric": result.get("metric") or job.get("metric"),
             "correct": result.get("correct"), "total": result.get("scored_total") or result.get("total"),
+            "samples": result.get("requested_samples"), "coverage_rate": result.get("coverage_rate"),
+            "ci95_low": result.get("ci95_low"), "ci95_high": result.get("ci95_high"),
+            "reasoning_effort": result.get("reasoning_effort"), "max_new_tokens": result.get("max_new_tokens"),
+            "prompt_version": result.get("prompt_version"),
             "created_at": job.get("created_at") or job.get("started_at"),
             "adapter_path": job.get("adapter_path"),
         })
-    entries.sort(key=lambda item: (str(item["benchmark"]), -float(item["score"])))
+    # Runs of the same benchmark are ranked only against runs of the same sample size and
+    # decoding setup: larger samples first, then score. A 25-item run cannot outrank a 500-item one.
+    entries.sort(key=lambda item: (str(item["benchmark"]), -int(item["samples"] or 0), str(item["reasoning_effort"] or ""), -float(item["score"])))
     return {"entries": entries, "benchmarks": sorted({str(item["benchmark"]) for item in entries})}
 
 

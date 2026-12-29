@@ -917,10 +917,12 @@
       if (!data.entries.length) { target.appendChild(el("div", "fl-empty", "Completed evaluation scores appear here.")); return; }
       var table = el("table", "fl-table");
       var thead = el("thead"), header = el("tr");
-      ["Benchmark","Model","Runtime","Score","Correct"].forEach(function (text) { header.appendChild(el("th","",text)); }); thead.appendChild(header);
+      ["Benchmark","Model","Runtime","Samples","Score","95% CI","Correct","Coverage"].forEach(function (text) { header.appendChild(el("th","",text)); }); thead.appendChild(header);
       var body = el("tbody");
       data.entries.forEach(function (item) {
-        var row=el("tr"); [item.benchmark,item.model,item.runtime,Number(item.score).toFixed(2)+"%",(item.correct==null?"—":item.correct+" / "+(item.total||"—"))].forEach(function (value) {row.appendChild(el("td","",value));});body.appendChild(row);
+        var ci = (item.ci95_low==null||item.ci95_high==null) ? "—" : Number(item.ci95_low).toFixed(1)+"–"+Number(item.ci95_high).toFixed(1)+"%";
+        var coverage = item.coverage_rate==null ? "—" : Number(item.coverage_rate).toFixed(0)+"%";
+        var row=el("tr"); [item.benchmark,item.model,item.runtime,(item.samples==null?"—":item.samples),Number(item.score).toFixed(2)+"%",ci,(item.correct==null?"—":item.correct+" / "+(item.total||"—")),coverage].forEach(function (value) {row.appendChild(el("td","",String(value)));});body.appendChild(row);
       });
       table.append(thead,body); target.appendChild(table);
     } catch (error) { target.replaceChildren(el("div","fl-empty",error.message)); }

@@ -2,6 +2,7 @@
 import importlib.util
 import sys
 import tempfile
+import types
 import unittest
 from pathlib import Path
 from unittest.mock import patch
@@ -281,6 +282,191 @@ class ExpandedScoringTests(unittest.TestCase):
         passed, detail = self.runner._run_bigcodebench_test(solution, "import unittest\n")
         self.assertFalse(passed)
         self.assertIn("private", detail.lower())
+
+
+
+class GradingPolicyTests(unittest.TestCase):
+    """Regression tests for grading fixes: what is excluded, what counts as wrong, and why."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.scoring = load("bench_scoring")
+        cls.runner = load("benchmark_eval")
+
+    def _fake_datasets(self, rows):
+        class FakeRows(list):
+            def shuffle(self, seed=None):
+                return self
+
+            def select(self, indices):
+                return [self[i] for i in indices]
+
+        module = types.ModuleType("datasets")
+        module.load_dataset = lambda *args, **kwargs: FakeRows(rows)
+        return patch.dict(sys.modules, {"datasets": module})
+
+    def test_humaneval_grades_full_function_answers(self):
+        row = {"prompt": "def f(x):\n    \"\"\"doc\"\"\"\n", "test": "def check(c):\n    assert c(2) == 4\n", "entry_point": "f"}
+        passed, detail = self.runner._run_humaneval_test(row, "def f(x):\n    return x * 2\n")
+        self.assertTrue(passed, detail)
+
+    def test_humaneval_allows_top_level_allowed_import(self):
+        row = {"prompt": "def f(x):\n    \"\"\"doc\"\"\"\n", "test": "def check(c):\n    assert c(2) == 4\n", "entry_point": "f"}
+        passed, detail = self.runner._run_humaneval_test(row, "import math\ndef f(x):\n    return math.floor(x) * 2\n")
+        self.assertTrue(passed, detail)
+
+    def test_mbpp_model_code_failures_are_wrong_answers_not_errors(self):
+        row = {"test_list": ["assert f(2) == 4"], "test_setup_code": ""}
+        self.assertFalse(self.runner._run_mbpp_tests(row, "def f(x:")[0])
+        self.assertFalse(self.runner._run_mbpp_tests(row, "import os\ndef f(x):\n    return 2 * x")[0])
+        self.assertFalse(self.runner._run_mbpp_tests(row, "def f(x):\n    while True:\n        pass\n", timeout=2)[0])
+        self.assertTrue(self.runner._run_mbpp_tests(row, "def f(x):\n    return x * 2")[0])
+
+    def test_mbpp_run_scores_model_syntax_errors_as_wrong(self):
+        rows = [{"text": "Double a number.", "test_list": ["assert f(2) == 4"], "test_setup_code": ""},
+                {"text": "Double a number.", "test_list": ["assert f(2) == 4"], "test_setup_code": ""}]
+
+        def generate(messages, max_tokens, image=None):
+            return "def f(x:" if messages else ""
+
+        with tempfile.TemporaryDirectory() as temp, self._fake_datasets(rows):
+            result = self.runner.run_mbpp_benchmark({
+                "max_samples": 2, "runtime": "ollama", "model": "test-model",
+                "predictions_file": "mbpp.jsonl",
+            }, Path(temp), generate)
+        self.assertEqual(result["errors"], 0)
+        self.assertEqual(result["scored_total"], 2)
+        self.assertEqual(result["correct"], 0)
+        self.assertEqual(result["score"], 0.0)
+
+    def test_mbpp_run_excludes_only_failed_generations(self):
+        rows = [{"text": "Double a number.", "test_list": ["assert f(2) == 4"], "test_setup_code": ""},
+                {"text": "Double a number.", "test_list": ["assert f(2) == 4"], "test_setup_code": ""}]
+        calls = {"count": 0}
+
+        def generate(messages, max_tokens, image=None):
+            calls["count"] += 1
+            if calls["count"] == 1:
+                raise RuntimeError("temporary endpoint failure")
+            return "def f(x):\n    return x * 2"
+
+        with tempfile.TemporaryDirectory() as temp, self._fake_datasets(rows):
+            result = self.runner.run_mbpp_benchmark({
+                "max_samples": 2, "runtime": "ollama", "model": "test-model",
+                "predictions_file": "mbpp.jsonl",
+            }, Path(temp), generate)
+        self.assertEqual(result["errors"], 1)
+        self.assertEqual(result["scored_total"], 1)
+        self.assertEqual(result["score"], 100.0)
+
+    def test_consecutive_generation_failures_stop_coding_runs(self):
+        rows = [{"text": "t", "test_list": ["assert True"], "test_setup_code": ""} for _ in range(10)]
+
+        def failed(messages, max_tokens, image=None):
+            raise RuntimeError("endpoint down")
+
+        with tempfile.TemporaryDirectory() as temp, self._fake_datasets(rows):
+            with self.assertRaisesRegex(RuntimeError, "Stopped after"):
+                self.runner.run_mbpp_benchmark({
+                    "max_samples": 10, "runtime": "ollama", "model": "test-model",
+                    "predictions_file": "mbpp.jsonl",
+                }, Path(temp), failed)
+
+    def test_text_answers_are_graded_on_the_extracted_final_answer(self):
+        example = self.scoring.prepare_example("chartqa", {"query": "q", "label": ["100"], "image": object()})
+        self.assertTrue(self.runner.score_output(example, "The value is 104.")["correct"])
+        self.assertFalse(self.runner.score_output(example, "The value is 106.")["correct"])
+
+    def test_qa_subject_scores_exclude_generation_errors(self):
+        rows = [
+            {"question": "Q1?", "choices": ["x", "y"], "answer": 0, "subject": "physics"},
+            {"question": "Q2?", "choices": ["x", "y"], "answer": 0, "subject": "physics"},
+        ]
+        calls = {"count": 0}
+
+        def flaky(messages, max_tokens, image=None):
+            calls["count"] += 1
+            if calls["count"] == 1:
+                raise RuntimeError("temporary")
+            return "A"
+
+        with tempfile.TemporaryDirectory() as temp, patch.object(self.runner, "load_examples", return_value=rows):
+            result = self.runner.run_qa_benchmark({
+                "benchmark": "mmlu", "max_samples": 2, "runtime": "ollama", "model": "test-model",
+            }, Path(temp), flaky)
+        self.assertEqual(result["score"], 100.0)
+        self.assertEqual(result["by_subject"]["physics"]["total"], 1)
+
+    def test_fraction_and_list_numbers_parse_correctly(self):
+        self.assertEqual(self.scoring.parse_number(r"Final: \boxed{\frac{3}{4}}").value, "0.75")
+        self.assertEqual(self.scoring.parse_number("Values 2,3").value, "3")
+        self.assertEqual(self.scoring.parse_number("Total is 1,234").value, "1234")
+
+    def test_paired_comparison_excludes_errored_examples(self):
+        a = [{"index": i, "expected": "A", "correct": True, "parse": "exact"} for i in range(4)]
+        b = [{"index": i, "expected": "A", "correct": i % 2 == 0, "parse": "error" if i == 3 else "exact"} for i in range(4)]
+        result = self.scoring.compare_predictions(a, b)
+        self.assertEqual(result["paired_examples"], 3)
+        self.assertEqual(result["errored_examples_excluded"], 1)
+
+    def test_paired_comparison_interval_uses_sample_variance(self):
+        import math
+        n, a_only, b_only = 100, 20, 10
+        # Build explicit pairs: 20 A-only, 10 B-only, 70 concordant.
+        a = [{"index": i, "expected": "A", "correct": i < 20 or 30 <= i < 70, "parse": "exact"} for i in range(n)]
+        b = [{"index": i, "expected": "A", "correct": 20 <= i < 30 or 30 <= i < 70, "parse": "exact"} for i in range(n)]
+        result = self.scoring.compare_predictions(a, b)
+        s2 = (a_only + b_only - (a_only - b_only) ** 2 / n)
+        expected_half = 1.96 * math.sqrt(s2 / (n * (n - 1)))
+        low, high = result["difference_ci95_points"]
+        self.assertAlmostEqual((high - low) / 2, 100 * expected_half, places=2)
+
+
+
+class SweBenchGradingTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.runner = load("benchmark_eval")
+
+    def test_failed_generations_are_excluded_from_the_harness_run(self):
+        import json as _json
+        rows = [{"instance_id": "repo__a-1", "repo": "r/a", "base_commit": "c1", "problem_statement": "bug"},
+                {"instance_id": "repo__b-2", "repo": "r/b", "base_commit": "c2", "problem_statement": "bug"}]
+        calls = {"count": 0}
+
+        def generate(messages, max_tokens, image=None):
+            calls["count"] += 1
+            if calls["count"] == 1:
+                raise RuntimeError("temporary endpoint failure")
+            return "diff --git a/x b/x\n--- a/x\n+++ b/x\n"
+
+        seen = {}
+
+        def fake_harness(command, cwd, stdout, stderr, text, check):
+            tail = command[command.index("--instance_ids") + 1:]
+            seen["instance_ids"] = tail[:next(i for i, arg in enumerate(tail) if arg.startswith("--"))]
+            report = Path(cwd) / "logs" / "evaluation" / "forge-t1-swebench_lite" / "results.json"
+            report.parent.mkdir(parents=True, exist_ok=True)
+            report.write_text(_json.dumps({"resolved_instances": 1, "total_instances": 1}), encoding="utf-8")
+            return types.SimpleNamespace(returncode=0)
+
+        docker_module = types.ModuleType("docker")
+        docker_module.from_env = lambda: types.SimpleNamespace(ping=lambda: True)
+        datasets_module = types.ModuleType("datasets")
+        datasets_module.load_dataset = lambda *a, **k: type("R", (list,), {"shuffle": lambda self, seed=None: self, "select": lambda self, idx: [self[i] for i in idx]})(rows)
+
+        with tempfile.TemporaryDirectory() as temp, \
+                patch("shutil.which", return_value="/usr/bin/docker"), \
+                patch.dict(sys.modules, {"docker": docker_module, "datasets": datasets_module}), \
+                patch.object(self.runner.subprocess, "run", side_effect=fake_harness):
+            result = self.runner.run_swebench_benchmark({
+                "benchmark": "swebench_lite", "id": "t1", "max_samples": 2,
+                "runtime": "ollama", "model": "test-model",
+            }, Path(temp), generate)
+        self.assertEqual(seen["instance_ids"], ["repo__b-2"])
+        self.assertEqual(result["errors"], 1)
+        self.assertEqual(result["scored_total"], 1)
+        self.assertEqual(result["score"], 100.0)
 
 
 
