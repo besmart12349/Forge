@@ -102,6 +102,20 @@ class TrainingStartReliabilityTests(unittest.TestCase):
         self.assertEqual(saved["status"], "failed")
         self.assertIn("simulated worker crash", saved["error"])
 
+    def test_worker_failure_does_not_overwrite_terminal_job(self):
+        job_id, record_path = self.make_queued_job()
+        self.server.JOBS[job_id]["status"] = "completed"
+        saved = json.loads(record_path.read_text(encoding="utf-8"))
+        saved["status"] = "completed"
+        record_path.write_text(json.dumps(saved), encoding="utf-8")
+
+        with self.server.LOCK:
+            self.server._mark_background_job_failed_locked(job_id, "late worker exception")
+
+        self.assertEqual(self.server.JOBS[job_id]["status"], "completed")
+        self.assertNotIn("error", self.server.JOBS[job_id])
+        self.assertEqual(json.loads(record_path.read_text(encoding="utf-8"))["status"], "completed")
+
     def test_normal_page_startup_does_not_call_destructive_reset(self):
         page = (ROOT / "index.html").read_text(encoding="utf-8")
         self.assertNotIn("forgeReloadResetPromise", page)
