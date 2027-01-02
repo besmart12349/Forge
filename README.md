@@ -20,7 +20,7 @@ Forge is a local-first workspace for building, training, running, evaluating, an
 ## Download the official macOS app
 
 <p align="center">
-  <a href="https://github.com/besmart12349/Forge/raw/refs/heads/main/Forge-0.9.0.dmg">
+  <a href="https://github.com/brennaniwells/Persistent-Forge/raw/refs/heads/main/Forge-0.9.0.dmg">
     <img src="https://img.shields.io/badge/Download-Forge%20for%20macOS-111111?style=for-the-badge&logo=apple&logoColor=white" alt="Download Forge for macOS" />
   </a><br />
   <sub>macOS 13+ · Apple silicon and Intel · Python 3.11+ and internet required on first launch.</sub>
@@ -47,7 +47,7 @@ This approval is generally only required the first time you launch the app. Only
 Clone the repository and launch Forge:
 
 ```bash
-git clone https://github.com/besmart12349/Forge.git
+git clone https://github.com/brennaniwells/Persistent-Forge.git
 cd Forge
 npm install
 npm run setup:python
@@ -110,7 +110,7 @@ npm run check
 
 Forge's local workspace data is stored in `forge-data/`. Training and export support varies by model architecture and runtime. Experimental Forge Ternary files are not standard MLX-LM or Transformers checkpoints.
 
-Report bugs and feature requests through [GitHub Issues](https://github.com/besmart12349/Forge/issues).
+Report bugs and feature requests through [GitHub Issues](https://github.com/brennaniwells/Persistent-Forge/issues).
 
 ---
 
